@@ -72,6 +72,14 @@ welcome-app .ob-cta-btn:hover:not(:disabled) {
   background: white;
 }
 
+welcome-app .ob-migration-btn {
+  background: #e9e9e9;
+}
+
+welcome-app .ob-cta-btn.ob-migration-btn:hover {
+  background: #d9d9d9;
+}
+
 /* Step dot indicator */
 
 welcome-app .ob-step-dots {

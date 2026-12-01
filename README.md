@@ -80,6 +80,12 @@ The DA App SDK handles authentication for all extensions. When EW loads an exten
 
 No separate login flow is needed — the user is already authenticated in EW.
 
+### Welcome migration status
+
+Append `&experimentId=<OF1 experiment ID>` to the configured welcome URL to enable migration polling. It targets production by default; add `&environment=<EMA environment ID>` for a run in a different environment. The welcome page keeps its lesson-only behavior without an experiment ID.
+
+The welcome iframe uses the DA SDK's IMS-authenticated fetch to read `https://aemcoder.adobe.io/api/auto/status/:experimentId/report/content`, which proxies the private OF1 Replica report. For the report and status routes, the EMA gateway must allow the welcome iframe's origin (`https://aemsitestrail--ew-extensions--adobe-rnd.aem.page` for the current configuration) and pass its IMS `Authorization` header through to the router.
+
 ## CI
 
 Linting (ESLint + Stylelint) runs on every push that touches `apps/`. E2e tests (Playwright) are available locally — see `test/e2e/README.md` for the tiered test strategy.

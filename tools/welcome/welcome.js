@@ -9,6 +9,17 @@ import {
   parseWelcomeBlock,
   getContentUrl,
 } from './utils.js';
+import { getMigrationConfig, pollMigration } from './migration.js';
+
+const MIGRATION_MESSAGES = {
+  checking: 'Checking whether your migrated site is ready.',
+  retrying: 'Could not check your migration status. Checking again shortly.',
+  inaccessible: 'This migration is not accessible. Check that you are signed in with the right Adobe account.',
+  invalid: 'This welcome page is not configured for a valid migration.',
+  failed: 'Your migration did not complete.',
+  cancelled: 'Your migration was cancelled.',
+  ready: 'Your migrated site is ready.',
+};
 
 class WelcomeApp extends LitElement {
   static properties = {
@@ -19,6 +30,7 @@ class WelcomeApp extends LitElement {
     _activeStep: { state: true },
     _completedSteps: { state: true },
     _done: { state: true },
+    _migration: { state: true },
   };
 
   constructor() {
@@ -38,7 +50,28 @@ class WelcomeApp extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     this._loadContent();
-    DA_SDK.then(({ actions }) => { this._actions = actions; });
+    const controller = new AbortController();
+    this._migrationPoll = controller;
+    let config;
+    try {
+      config = getMigrationConfig(window.location.search);
+      this._migration = config ? { state: 'checking' } : null;
+    } catch {
+      this._migration = { state: 'invalid' };
+    }
+
+    DA_SDK.then(({ actions }) => {
+      if (controller.signal.aborted) return;
+      this._actions = actions;
+      if (config) {
+        pollMigration(config, actions.daFetch, (update) => { this._migration = update; }, controller.signal);
+      }
+    });
+  }
+
+  disconnectedCallback() {
+    this._migrationPoll.abort();
+    super.disconnectedCallback();
   }
 
   async _loadContent() {
@@ -181,6 +214,18 @@ class WelcomeApp extends LitElement {
       </div>`;
   }
 
+  _renderMigrationStatus() {
+    if (!this._migration) return html``;
+    const { state, url } = this._migration;
+    return html`
+      <div class="ob-lessons-card">
+        <p class="ob-lessons-label" role="status">${MIGRATION_MESSAGES[state]}</p>
+        ${state === 'ready' ? html`
+          <a class="ob-cta-btn ob-migration-btn" href=${url} target="_top">Open your migrated site</a>
+        ` : ''}
+      </div>`;
+  }
+
   _renderCompletion() {
     return html`
       <div class="ob-ready-check">
@@ -213,7 +258,10 @@ class WelcomeApp extends LitElement {
           ${showDots ? this._renderStepDots() : ''}
           ${heroContent}
         </div>
-        <div class="ob-bottom-card">${this._renderLessonsList()}</div>
+        <div class="ob-bottom-card">
+          ${this._renderLessonsList()}
+          ${this._renderMigrationStatus()}
+        </div>
       </div>`;
   }
 }
