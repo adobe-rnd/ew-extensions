@@ -787,6 +787,8 @@ export async function fetchSkillFileFromAo(skillName, path = 'SKILL.md', skillId
  * skill server-side. A 409 with needs_confirmation means a skill of that name
  * already exists for this user (not auto-overwritten here).
  */
+export const SKILL_NAME_REQUIRED_MSG = 'Skill file has no frontmatter name. Add a "name:" line between --- markers at the top of the file.';
+
 // TODO: org-scope create needs an admin-gated scope selector in the UI; defaults to owner.
 export async function uploadSkillFileToAo(file, scope = 'owner') {
   const ctx = await aoAuthContext();
@@ -794,16 +796,16 @@ export async function uploadSkillFileToAo(file, scope = 'owner') {
 
   if (ctx.bridge) {
     try {
-      const form = new FormData();
-      form.append('file', file, file.name);
-      // Display title comes from the skill's frontmatter `name`, NOT the
-      // filename — a bare SKILL.md would otherwise surface as "SKILL" on the
-      // card. Fall back to omitting it (bridge then uses the parsed name).
+      // The bridge only accepts a file named SKILL.md and derives the skill
+      // from its frontmatter `name`, so check that up front and rename.
       let displayTitle = '';
       try {
         displayTitle = String(parseFrontmatter(await file.text())?.fields?.name || '').trim();
-      } catch { /* no readable frontmatter — let the bridge derive the name */ }
-      if (displayTitle) form.append('display_title', displayTitle);
+      } catch { /* unreadable frontmatter, handled below */ }
+      if (!displayTitle) return { ok: false, error: SKILL_NAME_REQUIRED_MSG };
+      const form = new FormData();
+      form.append('file', file, 'SKILL.md');
+      form.append('display_title', displayTitle);
       if (scope === 'org') form.append('scope', 'org');
       const resp = await fetch(`${ctx.base}/api/v1/skills`, {
         method: 'POST',
@@ -817,9 +819,9 @@ export async function uploadSkillFileToAo(file, scope = 'owner') {
       if (!resp.ok) {
         const body = await resp.json().catch(() => ({}));
         if (resp.status === 409) {
-          return { ok: false, error: body?.detail || `A skill named "${file.name}" already exists.` };
+          return { ok: false, error: body?.detail || body?.error || `A skill named "${displayTitle}" already exists.` };
         }
-        return { ok: false, error: body?.detail || `Upload failed (${resp.status})` };
+        return { ok: false, error: body?.detail || body?.error || `Upload failed (${resp.status})` };
       }
       return { ok: true };
     } catch (err) {
