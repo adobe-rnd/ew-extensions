@@ -82,9 +82,9 @@ No separate login flow is needed — the user is already authenticated in EW.
 
 ### Welcome migration status
 
-Append `&experimentId=<OF1 experiment ID>` to the configured welcome URL to enable migration polling. It targets production by default; add `&environment=<EMA environment ID>` for a run in a different environment. The welcome page keeps its lesson-only behavior without an experiment ID.
+Append `&experimentId=<OF1 experiment ID>` to the configured welcome URL to enable migration polling. Requests go to `labs.of1.live` by default. Use `&environment=dev` for shared dev or `&environment=dev-bosschae` for the personal test worker. To wait for a specific migration attempt instead of the latest available report, add `&attempt=<number>`. Without an experiment ID, Welcome shows only the lessons.
 
-The welcome iframe uses the DA SDK's IMS-authenticated fetch to read `https://aemcoder.adobe.io/api/auto/status/:experimentId/report/content`, which proxies the private OF1 Replica report. For the report and status routes, the EMA gateway must allow the welcome iframe's origin (`https://aemsitestrail--ew-extensions--adobe-rnd.aem.page` for the current configuration) and pass its IMS `Authorization` header through to the router.
+Welcome uses the DA SDK to request `/api/experiments/:id/replica/report.json` directly. The selected Labs worker must allow the iframe's origin and the `Authorization` header in CORS, and authenticate the DA SDK's IMS bearer token for the report. The standard Labs route requires a Labs session cookie, which the cross-site iframe cannot use.
 
 ## CI
 

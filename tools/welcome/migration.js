@@ -1,4 +1,8 @@
-const EMA_ORIGIN = 'https://aemcoder.adobe.io';
+const LABS_ORIGINS = new Map([
+  ['prod', 'https://labs.of1.live'],
+  ['dev', 'https://dev-labs.of1.live'],
+  ['dev-bosschae', 'https://of1-labs-service-dev-bosschae.franklin-prod.workers.dev'],
+]);
 const POLL_INTERVAL_MS = 30_000;
 
 export function getMigrationConfig(search) {
@@ -8,7 +12,16 @@ export function getMigrationConfig(search) {
   const experimentId = params.get('experimentId');
   if (!/^[\w-]+$/.test(experimentId)) throw new Error('Invalid migration experiment ID');
 
-  return { experimentId, environment: params.get('environment') || 'prod' };
+  const attempt = params.get('attempt');
+  if (attempt !== null && !/^[1-9]\d{0,4}$/.test(attempt)) throw new Error('Invalid migration attempt');
+
+  const origin = LABS_ORIGINS.get(params.get('environment') || 'prod');
+  if (!origin) throw new Error('Invalid Labs environment');
+
+  const reportUrl = new URL(`/api/experiments/${encodeURIComponent(experimentId)}/replica/report.json`, origin);
+  if (attempt) reportUrl.searchParams.set('attempt', attempt);
+
+  return { experimentId, attempt, reportUrl: reportUrl.href };
 }
 
 function getCanvasUrl({ previewUrl, pages, sourceUrl }) {
@@ -34,41 +47,28 @@ function getCanvasUrl({ previewUrl, pages, sourceUrl }) {
   return url.href;
 }
 
-export function pollMigration({ experimentId, environment }, daFetch, onUpdate, signal) {
-  // The EMA router exchanges the DA SDK's IMS token for a Labs session server-side.
-  const statusUrl = new URL(`/api/auto/status/${encodeURIComponent(experimentId)}`, EMA_ORIGIN);
-  const reportUrl = new URL(`${statusUrl.pathname}/report/content`, EMA_ORIGIN);
-  [statusUrl, reportUrl].forEach((url) => url.searchParams.set('environment', environment));
-  const request = (url) => daFetch(url.href, {
-    signal, cache: 'no-store', credentials: 'omit', redirect: 'error',
-  });
-
+export function pollMigration({ experimentId, attempt, reportUrl }, daFetch, onUpdate, signal) {
   async function check() {
-    const response = await request(reportUrl);
-    if (response.status === 404) return { state: 'checking' };
+    const response = await daFetch(reportUrl, {
+      signal, cache: 'no-store', credentials: 'omit', redirect: 'error',
+    });
+    if (response.status === 404) {
+      const { error } = await response.json();
+      return { state: error === 'report_not_found' ? 'checking' : 'inaccessible' };
+    }
     if (response.status === 401 || response.status === 403) return { state: 'inaccessible' };
     if (response.status === 400) return { state: 'invalid' };
     if (!response.ok) throw new Error(`Migration report request returned ${response.status}`);
 
-    const { json: report, html } = await response.json();
-    if (!report && typeof html === 'string') return { state: 'checking' };
+    const report = await response.json();
     const outcome = report?.facts?.outcome;
     if (report?.schemaVersion !== 1 || report.experimentId !== experimentId
+      || (attempt && report.attempt !== Number(attempt))
       || !['running', 'ready', 'failed', 'cancelled'].includes(outcome)) {
       throw new Error('Unexpected migration report');
     }
     if (outcome === 'running') return { state: 'checking' };
 
-    // The last report can belong to a prior attempt, or precede the run's terminal status.
-    const statusResponse = await request(statusUrl);
-    if ([401, 403, 404].includes(statusResponse.status)) return { state: 'inaccessible' };
-    if (!statusResponse.ok) throw new Error(`Migration status request returned ${statusResponse.status}`);
-
-    const { status, stardustReplicaRun } = await statusResponse.json();
-    const latestAttempt = stardustReplicaRun?.attempt;
-    if (status !== outcome || (latestAttempt != null && latestAttempt !== report.attempt)) {
-      return { state: 'checking' };
-    }
     return outcome === 'ready' ? { state: 'ready', url: getCanvasUrl(report.facts) } : { state: outcome };
   }
 

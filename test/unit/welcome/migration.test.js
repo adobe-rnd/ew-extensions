@@ -2,23 +2,21 @@ import { expect } from '@esm-bundle/chai';
 import { getMigrationConfig, pollMigration } from '../../../tools/welcome/migration.js';
 
 const EXPERIMENT_ID = '834dd136-d30d-4000-9d51-8925c1dc169c';
-const STATUS_URL = `https://aemcoder.adobe.io/api/auto/status/${EXPERIMENT_ID}`;
+const REPORT_PATH = `/api/experiments/${EXPERIMENT_ID}/replica/report.json`;
 
 function report(outcome, attempt = 1, facts = {}) {
   return Response.json({
-    json: {
-      schemaVersion: 1,
-      experimentId: EXPERIMENT_ID,
-      attempt,
-      facts: { outcome, previewUrl: 'https://main--834dd136--aemcoder.aem.page/', ...facts },
-    },
+    schemaVersion: 1,
+    experimentId: EXPERIMENT_ID,
+    attempt,
+    facts: { outcome, previewUrl: 'https://main--834dd136--aemcoder.aem.page/', ...facts },
   });
 }
 
-function runPoll(responses, onUpdate) {
+function runPoll(responses, onUpdate, extraParams = '') {
   const controller = new AbortController();
   const requests = [];
-  const config = getMigrationConfig(`?experimentId=${EXPERIMENT_ID}&environment=dev`);
+  const config = getMigrationConfig(`?experimentId=${EXPERIMENT_ID}${extraParams}`);
   const daFetch = async (url, options) => {
     requests.push({ url, options });
     return responses.shift();
@@ -33,24 +31,22 @@ describe('welcome migration status', () => {
     expect(() => getMigrationConfig('?experimentId=../test')).to.throw('Invalid migration experiment ID');
     expect(getMigrationConfig(`?experimentId=${EXPERIMENT_ID}`)).to.deep.equal({
       experimentId: EXPERIMENT_ID,
-      environment: 'prod',
+      attempt: null,
+      reportUrl: `https://labs.of1.live${REPORT_PATH}`,
     });
+    expect(() => getMigrationConfig(`?experimentId=${EXPERIMENT_ID}&environment=https://example.com`))
+      .to.throw('Invalid Labs environment');
   });
 
-  it('waits for the ready report to agree with the current run and attempt', async () => {
+  it('polls the raw Labs report until the requested attempt is ready', async () => {
     const originalTimeout = window.setTimeout;
     window.setTimeout = (callback, delay, ...args) => (
       originalTimeout(callback, delay === 30_000 ? 0 : delay, ...args)
     );
     const responses = [
-      new Response(null, { status: 404 }),
-      report('running'),
-      report('ready'),
-      Response.json({ status: 'running', stardustReplicaRun: { attempt: 2 } }),
-      report('ready'),
-      Response.json({ status: 'ready', stardustReplicaRun: { attempt: 2 } }),
+      Response.json({ error: 'report_not_found' }, { status: 404 }),
+      report('running', 2),
       report('ready', 2),
-      Response.json({ status: 'ready', stardustReplicaRun: { attempt: 2 } }),
     ];
     const updates = [];
     let poll;
@@ -59,26 +55,16 @@ describe('welcome migration status', () => {
         poll = runPoll(responses, (update) => {
           updates.push(update);
           if (update.state === 'ready') resolve();
-        });
+        }, '&environment=dev-bosschae&attempt=2');
       });
 
       expect(updates).to.deep.equal([
         { state: 'checking' },
         { state: 'checking' },
-        { state: 'checking' },
-        { state: 'checking' },
         { state: 'ready', url: 'https://da.live/canvas#/aemcoder/834dd136/index' },
       ]);
-      expect(poll.requests.map(({ url }) => url)).to.deep.equal([
-        `${STATUS_URL}/report/content?environment=dev`,
-        `${STATUS_URL}/report/content?environment=dev`,
-        `${STATUS_URL}/report/content?environment=dev`,
-        `${STATUS_URL}?environment=dev`,
-        `${STATUS_URL}/report/content?environment=dev`,
-        `${STATUS_URL}?environment=dev`,
-        `${STATUS_URL}/report/content?environment=dev`,
-        `${STATUS_URL}?environment=dev`,
-      ]);
+      const reportUrl = `https://of1-labs-service-dev-bosschae.franklin-prod.workers.dev${REPORT_PATH}?attempt=2`;
+      expect(poll.requests.map(({ url }) => url)).to.deep.equal([reportUrl, reportUrl, reportUrl]);
     } finally {
       poll?.controller.abort();
       window.setTimeout = originalTimeout;
@@ -97,7 +83,7 @@ describe('welcome migration status', () => {
       ],
     });
     const update = await new Promise((resolve) => {
-      runPoll([ready, Response.json({ status: 'ready' })], resolve);
+      runPoll([ready], resolve);
     });
 
     expect(update).to.deep.equal({
@@ -115,13 +101,12 @@ describe('welcome migration status', () => {
   });
 
   it('ignores a report received after polling is aborted', async () => {
-    const controller = new AbortController();
     let finish;
-    const daFetch = () => new Promise((resolve) => { finish = resolve; });
+    const response = new Promise((resolve) => { finish = resolve; });
     const updates = [];
-    pollMigration({ experimentId: EXPERIMENT_ID, environment: 'prod' }, daFetch, (update) => {
+    const { controller } = runPoll([response], (update) => {
       updates.push(update);
-    }, controller.signal);
+    });
 
     controller.abort();
     finish(report('running'));
