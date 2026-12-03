@@ -175,8 +175,8 @@ class NxSkillsEditor extends LitElement {
     _canWrite: { state: true },
     _confirmDialog: { state: true },
     _configError: { state: true },
-    chatImportUrl: { type: String, attribute: 'chat-import-url' },
-    chatAoImportUrl: { type: String, attribute: 'chat-ao-import-url' },
+    chatUtilsUrl: { type: String, attribute: 'chat-utils-url' },
+    _chatEl: { state: true },
     chatAgentId: { type: String, attribute: 'chat-agent-id' },
   };
 
@@ -191,12 +191,9 @@ class NxSkillsEditor extends LitElement {
 
   _editorTriggerSelector = null; // CSS selector for the element that opened the drawer
 
-  _chatLoaded = false;
+  _chatUtils = null; // da-nx nx2/utils/chat.js module, once imported
 
-  // The chat module currently imported ('' until one loads). Tracked so the
-  // CMA flip (da-agent nx-chat ↔ CMA nx-chat-ao) re-imports the right
-  // component.
-  _loadedChatUrl = '';
+  _chatKey = null; // org/site the mounted chat element was created for
 
   // Marketplace/plugins (bridge-only, Claude marketplace concept) require the
   // site to resolve to the CMA bridge harness (resolveCmaHarness: ew.coworker
@@ -360,12 +357,10 @@ class NxSkillsEditor extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     this.shadowRoot.adoptedStyleSheets = [styles, catalogStyles, editorStyles, toolsStyles];
-    this._isChatOpen = this.chatImportUrl
+    this._isChatOpen = this.chatUtilsUrl
       ? sessionStorage.getItem('nx-skills-editor-chat-open') === '1'
       : false;
-    // Defer the chat import until _reload resolves the harness, so a CMA
-    // site loads nx-chat-ao directly instead of flashing the
-    // da-agent nx-chat first.
+    // The chat mounts after _reload (org/site known), via da-nx loadChat().
 
     // BroadcastChannel listeners (future da-nx + cross-tab)
     this._unsubBC = [
@@ -734,10 +729,8 @@ class NxSkillsEditor extends LitElement {
     } finally {
       if (!silent) this._isLoading = false;
       if (showRefreshIndicator) this._refreshingCount = Math.max(0, this._refreshingCount - 1);
-      // Load the chat in `finally` so a restored-open chat always mounts even if
-      // the config/harness load above threw. _ensureChatLoaded falls back to
-      // the da-agent nx-chat when the harness is unresolved (legacy path must
-      // keep working); on success it picks nx-chat-ao for CMA sites. Idempotent.
+      // Mount a restored-open chat even if the config load above threw;
+      // da-nx's loadChat() picks the element and harness. Idempotent.
       if (this._isChatOpen) this._ensureChatLoaded();
     }
   }
@@ -875,23 +868,24 @@ class NxSkillsEditor extends LitElement {
     if (!this._isFormDirty) this._clearForm();
   }
 
-  // The chat component to mount: nx-chat-ao (CMA) on the alt harness, else the
-  // da-agent nx-chat. Falls back to the da-agent URL if the AO one wasn't
-  // provided.
-  _activeChatImportUrl() {
-    return isSkillsBackendCma() && this.chatAoImportUrl
-      ? this.chatAoImportUrl
-      : this.chatImportUrl;
-  }
-
+  // Mount the chat exactly like da-live canvas/browse: da-nx's loadChat()
+  // returns nx-chat or nx-chat-ao with the resolved harness (legacy /
+  // coworker / cma, ?nx-chat-ao override). Re-created when org/site changes.
   async _ensureChatLoaded() {
-    const url = this._activeChatImportUrl();
-    if (!url) return;
-    if (this._loadedChatUrl !== url) {
-      await import(url);
-      this._loadedChatUrl = url;
+    const url = this.chatUtilsUrl;
+    const key = this._org && this._site ? `${this._org}/${this._site}` : null;
+    if (!url || !key || this._chatKey === key) return;
+    this._chatKey = key;
+    try {
+      this._chatUtils ??= await import(url);
+      const chat = await this._chatUtils.loadChat({ context: { org: this._org, site: this._site } });
+      if (this._chatKey !== key) return;
+      if (this.chatAgentId) chat.setAttribute('agent-id', this.chatAgentId);
+      this._chatEl = chat;
+    } catch {
+      this._chatKey = null;
+      this._setStatus('Chat is not available', STATUS_TYPE.ERR);
     }
-    this._chatLoaded = true;
   }
 
   async _toggleChat() {
@@ -1803,17 +1797,15 @@ class NxSkillsEditor extends LitElement {
     // closed (that also imports + mounts nx-chat), wait for Lit to render, then
     // prefer the shadow-DOM chat and fall back to a document-level one
     // (canvas/browse mount nx-chat at the document level).
-    if (this.chatImportUrl && !this._isChatOpen) await this._toggleChat();
+    if (this.chatUtilsUrl && !this._isChatOpen) await this._toggleChat();
     await this.updateComplete;
-    // The drawer mounts nx-chat (da-agent) or nx-chat-ao (CMA) depending on the
-    // harness, so match either.
-    const chat = this.shadowRoot.querySelector('nx-chat, nx-chat-ao')
-      ?? document.querySelector('nx-chat, nx-chat-ao');
-    if (!chat) {
+    const setPromptEvent = this._chatUtils?.CHAT_EVENT?.SET_PROMPT;
+    if (!this._chatEl || !setPromptEvent) {
       this._setStatus('Chat is not available', STATUS_TYPE.ERR);
       return;
     }
-    chat.setPrompt(prompt, { autoSend: true });
+    // Same contract canvas uses; whichever chat element is mounted handles it.
+    document.dispatchEvent(new CustomEvent(setPromptEvent, { detail: { text: prompt, autoSend: true } }));
     this._setStatus('Sent to chat');
   }
 
@@ -2265,13 +2257,8 @@ class NxSkillsEditor extends LitElement {
       catalogFilter: this._catalogFilter,
       isChatOpen: this._isChatOpen,
       chatAgentId: this.chatAgentId,
-      chatCma: isSkillsBackendCma(),
+      chatEl: this._chatEl,
       marketplaceAvailable: this._marketplaceAvailable,
-      // `{ key, harness }` is the da-nx nx-chat-ao contract.
-      chatHarnessConfig: {
-        key: this._org && this._site ? `${this._org}/${this._site}` : null,
-        harness: isSkillsBackendCma() ? 'cma' : 'coworker',
-      },
       isEditorOpen: this._isEditorOpen,
       isFormDirty: this._isFormDirty,
       isFormEdit: this._isFormEdit,

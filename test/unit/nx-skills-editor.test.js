@@ -162,109 +162,87 @@ describe('NxSkillsEditor._reload — CMA harness detection', () => {
     expect(calls.some((c) => c.u.includes('/api/v1/mcp-servers'))).to.be.false;
   });
 
-  // ─── chat harness selection (legacy da-agent must keep working) ──────────
-  const CHAT_URL = 'https://da.live/nx2/blocks/chat/chat.js';
-  const CHAT_AO_URL = 'https://da.live/nx2/blocks/chat-ao/chat-ao.js';
-
-  // The stub LitElement does no attribute↔property reflection, so set the
-  // import-url properties directly. _isChatOpen stays false (element never
-  // connected), so _reload's finally does NOT trigger a real dynamic import of
-  // the external da.live URL — we only assert the selection logic.
-  function makeChatEditor(org, site) {
-    const el = makeEditor(org, site);
-    el._isChatOpen = false; // guard: keep _reload's finally from importing a real URL
-    el.chatImportUrl = CHAT_URL;
-    el.chatAoImportUrl = CHAT_AO_URL;
-    return el;
-  }
-
-  it('legacy: with no CMA flag, the drawer selects the da-agent chat URL', async () => {
-    stubFetch({ orgFlags: [], siteFlags: [] });
-    const el = makeChatEditor('ew-unflagged', 'site-chat-1');
-
-    await el._reload();
-
-    expect(el._activeChatImportUrl()).to.equal(CHAT_URL);
-    expect(el._buildViewModel().chatHarnessConfig.harness).to.equal('coworker');
-  });
-
-  it('CMA: the drawer selects nx-chat-ao and passes { key, harness: "cma" } in harnessConfig', async () => {
-    stubFetch({ orgFlags: [], siteFlags: [{ key: 'ew.coworker', value: 'cma' }] });
-    const el = makeChatEditor('ew-site-flagged', 'site-chat-2');
-
-    await el._reload();
-
-    expect(el._activeChatImportUrl()).to.equal(CHAT_AO_URL);
-    const cfg = el._buildViewModel().chatHarnessConfig;
-    expect(cfg.key).to.equal('ew-site-flagged/site-chat-2');
-    expect(cfg.harness).to.equal('cma');
-  });
-
-  it('a legacy ew.altHarness value does NOT select the chat-ao harness (#192 - the flag is gone)', async () => {
-    stubFetch({ orgFlags: [], siteFlags: [{ key: 'ew.altHarness', value: 'cma-key' }] });
-    const el = makeChatEditor('ew-legacy-site', 'site-chat-2b');
-
-    await el._reload();
-
-    expect(el._activeChatImportUrl()).to.equal(CHAT_URL);
-    const cfg = el._buildViewModel().chatHarnessConfig;
-    expect(cfg.harness).to.equal('coworker');
-    expect(cfg.altHarness).to.equal(undefined);
-    expect(cfg.activationKey).to.equal(undefined);
-  });
-
-  it('falls back to the da-agent chat URL when no chat-ao URL is provided', async () => {
-    stubFetch({ orgFlags: [], siteFlags: [{ key: 'ew.coworker', value: 'cma' }] });
-    const el = makeEditor('ew-site-flagged', 'site-chat-3');
-    el._isChatOpen = false;
-    el.chatImportUrl = CHAT_URL; // chatAoImportUrl intentionally unset
-
-    await el._reload();
-
-    expect(el._activeChatImportUrl()).to.equal(CHAT_URL);
-  });
 });
 
 /**
- * Pure regression guard for the drawer branching: the legacy da-agent path
- * must keep mounting <nx-chat>, and only the CMA harness mounts <nx-chat-ao>.
- * da-lit is stubbed (html -> { strings, values }), so flatten the template to
- * text and assert on the tag it renders.
+ * The drawer chat is mounted exactly like da-live canvas/browse: import da-nx's
+ * nx2/utils/chat.js and mount whatever loadChat() returns (it owns nx-chat vs
+ * nx-chat-ao and the harness). A data: URL module stands in for da-nx here.
  */
-describe('renderChatDrawer — harness branching', () => {
-  function flattenTemplate(node) {
-    if (node == null || typeof node === 'boolean' || typeof node === 'function') return '';
-    if (typeof node === 'string' || typeof node === 'number') return String(node);
-    if (Array.isArray(node)) return node.map(flattenTemplate).join('');
-    if (node.strings) {
-      return node.strings.reduce((acc, s, i) => acc + s + flattenTemplate(node.values[i]), '');
+describe('NxSkillsEditor — chat via da-nx loadChat()', () => {
+  const FAKE_CHAT_UTILS = `data:text/javascript,${encodeURIComponent(`
+    export const CHAT_EVENT = { SET_PROMPT: 'nx-set-prompt' };
+    export const calls = [];
+    export async function loadChat(opts) {
+      calls.push(opts);
+      const el = document.createElement('div');
+      el.className = 'fake-chat';
+      return el;
     }
-    return '';
+  `)}`;
+
+  function makeEditor(org, site) {
+    const el = document.createElement('nx-skills-editor');
+    el._hash = { value: { org, site } };
+    el.chatUtilsUrl = FAKE_CHAT_UTILS;
+    el.chatAgentId = 'skills-engineer';
+    return el;
   }
 
-  const baseVm = {
-    isChatOpen: true,
-    chatAgentId: 'skills-engineer',
-    chatHarnessConfig: { key: 'org/site', harness: 'cma' },
-    onToggleChat() {},
-  };
-
-  it('mounts the legacy da-agent nx-chat when CMA is off', () => {
-    const out = flattenTemplate(renderChatDrawer({ ...baseVm, chatCma: false }));
-    expect(out).to.include('<nx-chat ');
-    expect(out).to.not.include('nx-chat-ao');
+  it('mounts the element loadChat() returns, with the org/site context and agent id', async () => {
+    const el = makeEditor('org-a', 'site-a');
+    await el._ensureChatLoaded();
+    const { calls } = await import(FAKE_CHAT_UTILS);
+    expect(calls.at(-1)).to.deep.equal({ context: { org: 'org-a', site: 'site-a' } });
+    expect(el._chatEl.className).to.equal('fake-chat');
+    expect(el._chatEl.getAttribute('agent-id')).to.equal('skills-engineer');
   });
 
-  it('mounts nx-chat-ao when CMA is on', () => {
-    const out = flattenTemplate(renderChatDrawer({ ...baseVm, chatCma: true }));
-    expect(out).to.include('nx-chat-ao');
+  it('creates the chat once per org/site and again when it changes', async () => {
+    const el = makeEditor('org-b', 'site-b');
+    const { calls } = await import(FAKE_CHAT_UTILS);
+    const before = calls.length;
+    await el._ensureChatLoaded();
+    await el._ensureChatLoaded();
+    expect(calls.length - before).to.equal(1);
+    el._hash = { value: { org: 'org-b', site: 'site-c' } };
+    await el._ensureChatLoaded();
+    expect(calls.length - before).to.equal(2);
+    expect(calls.at(-1).context.site).to.equal('site-c');
   });
 
-  it('mounts no chat element while the drawer is closed (either harness)', () => {
-    const legacyClosed = flattenTemplate(renderChatDrawer({ ...baseVm, isChatOpen: false, chatCma: false }));
-    const cmaClosed = flattenTemplate(renderChatDrawer({ ...baseVm, isChatOpen: false, chatCma: true }));
-    expect(legacyClosed).to.not.include('<nx-chat');
-    expect(cmaClosed).to.not.include('<nx-chat');
+  it('sends a prompt via the nx-set-prompt document event (same contract as canvas)', async () => {
+    const el = makeEditor('org-d', 'site-d');
+    el._isChatOpen = true;
+    await el._ensureChatLoaded();
+    el._formPromptBody = 'Summarize this page';
+    el._setStatus = () => {}; // toast needs real Lit; not under test here
+    const received = [];
+    const listener = (e) => received.push(e.detail);
+    document.addEventListener('nx-set-prompt', listener);
+    await el._onRunPrompt();
+    document.removeEventListener('nx-set-prompt', listener);
+    expect(received).to.deep.equal([{ text: 'Summarize this page', autoSend: true }]);
+  });
+});
+
+describe('renderChatDrawer', () => {
+  function values(node) {
+    if (node == null || typeof node !== 'object') return [];
+    if (Array.isArray(node)) return node.flatMap(values);
+    if (node.values) return [...node.values, ...node.values.flatMap(values)];
+    return [];
+  }
+
+  const chatEl = document.createElement('div');
+  const baseVm = { chatEl, onToggleChat() {} };
+
+  it('renders the loadChat() element while the drawer is open', () => {
+    expect(values(renderChatDrawer({ ...baseVm, isChatOpen: true }))).to.include(chatEl);
+  });
+
+  it('renders no chat while the drawer is closed', () => {
+    expect(values(renderChatDrawer({ ...baseVm, isChatOpen: false }))).to.not.include(chatEl);
   });
 });
 
@@ -491,5 +469,27 @@ describe('NxSkillsEditor — MCP harness snapshot', () => {
     const el = makeEditor('old-org', 'old-site');
     expect(el._restoreDataSnapshot()).to.equal(true);
     expect(el._mcpCma).to.equal(null);
+  });
+});
+
+describe('resolveChatUrl (mirrors da-live getNx)', () => {
+  let resolveChatUrl;
+  before(async () => { ({ resolveChatUrl } = await import('../../blocks/skills/skills.js')); });
+  const at = (href) => new URL(href);
+  const P = '/nx2/utils/chat.js';
+
+  it('prod host without ?nx uses da.live', () => {
+    expect(resolveChatUrl(P, at('https://da.live/apps/skills'))).to.equal(`https://da.live${P}`);
+  });
+  it('non-prod host without ?nx uses the main da-nx branch', () => {
+    expect(resolveChatUrl(P, at('http://localhost:3000/apps/skills'))).to.equal(`https://main--da-nx--adobe.aem.live${P}`);
+    expect(resolveChatUrl(P, at('https://main--da-live--adobe.aem.page/apps/skills'))).to.equal(`https://main--da-nx--adobe.aem.live${P}`);
+  });
+  it('?nx=local uses localhost:6456 and ?nx=<branch> that branch', () => {
+    expect(resolveChatUrl(P, at('http://localhost:3000/x?nx=local'))).to.equal(`http://localhost:6456${P}`);
+    expect(resolveChatUrl(P, at('https://da.live/x?nx=feat-a'))).to.equal(`https://feat-a--da-nx--adobe.aem.live${P}`);
+  });
+  it('ignores an unsafe ?nx value', () => {
+    expect(resolveChatUrl(P, at('https://da.live/x?nx=evil.com/%2F'))).to.equal(`https://da.live${P}`);
   });
 });

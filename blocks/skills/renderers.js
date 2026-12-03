@@ -443,20 +443,12 @@ export function renderTopNav(vm) {
 }
 
 export function renderChatDrawer(vm) {
-  // CMA sites get nx-chat-ao (which routes to the bridge via its
-  // harnessConfig); everything else gets the da-agent nx-chat. The editor
-  // imports the matching component before this renders (_ensureChatLoaded).
-  const chatEl = vm.chatCma
-    ? html`<nx-chat-ao
-        agent-id=${vm.chatAgentId || nothing}
-        .harnessConfig=${vm.chatHarnessConfig}
-      ></nx-chat-ao>`
-    : html`<nx-chat agent-id=${vm.chatAgentId || nothing}></nx-chat>`;
+  // The element comes from da-nx's loadChat() (nx-chat or nx-chat-ao).
   return html`
     <div class="chat-drawer" aria-hidden=${vm.isChatOpen ? 'false' : 'true'}
       ?inert=${!vm.isChatOpen}
       @nx-panel-close=${(e) => { e.stopPropagation(); vm.onToggleChat(); }}>
-      ${vm.isChatOpen ? chatEl : nothing}
+      ${vm.isChatOpen && vm.chatEl ? vm.chatEl : nothing}
     </div>
   `;
 }
