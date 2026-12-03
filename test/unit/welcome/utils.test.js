@@ -250,6 +250,25 @@ describe('getContentUrl', () => {
       expect(url.searchParams.get('fromPreviewUrl')).to.equal('https://feature-review--migrated--aemcoder.aem.page');
     });
 
+    it('forwards a configured run ID alongside the site preview', () => {
+      const runId = '6863dee2-673a-493b-872f-e780b055ebd6';
+      const url = new URL(getTransferUrl(
+        { org: 'aemcoder', repo: 'migrated' },
+        `?content=https://example.com/welcome&runId=${runId}&experimentId=other`,
+      ));
+      expect(Object.fromEntries(url.searchParams)).to.deep.equal({
+        fromPreviewUrl: 'https://main--migrated--aemcoder.aem.page',
+        runId,
+      });
+    });
+
+    it('uses the existing Welcome experiment ID when runId is not set', () => {
+      const experimentId = '6863dee2-673a-493b-872f-e780b055ebd6';
+      const url = new URL(getTransferUrl({ org: 'aemcoder', repo: 'migrated' }, `?experimentId=${experimentId}`));
+      expect(url.searchParams.get('runId')).to.equal(experimentId);
+      expect(url.searchParams.has('experimentId')).to.be.false;
+    });
+
     it('does not link without a valid site context', () => {
       expect(getTransferUrl()).to.be.null;
       expect(getTransferUrl({ org: 'aemcoder', repo: 'migrated.example/path' })).to.be.null;

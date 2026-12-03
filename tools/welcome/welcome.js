@@ -42,7 +42,7 @@ class WelcomeApp extends LitElement {
     this._loadContent();
     DA_SDK.then(({ actions, context }) => {
       this._actions = actions;
-      this._transferUrl = getTransferUrl(context);
+      this._transferUrl = getTransferUrl(context, window.location.search);
     });
   }
 

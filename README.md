@@ -80,6 +80,8 @@ The DA App SDK handles authentication for all extensions. When EW loads an exten
 
 No separate login flow is needed — the user is already authenticated in EW.
 
+For a migrated site, append `&runId=<full migration ID>` to the configured Welcome URL (or keep its existing `experimentId` parameter). The **Make it Yours** link forwards that ID as `runId` alongside `fromPreviewUrl`. Without an ID, the link uses only the site preview URL.
+
 ## CI
 
 Linting (ESLint + Stylelint) runs on every push that touches `apps/`. E2e tests (Playwright) are available locally — see `test/e2e/README.md` for the tiered test strategy.
