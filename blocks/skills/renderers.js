@@ -171,17 +171,16 @@ function renderSkillCard(vm, id) {
       @keydown=${(e) => vm.onCardKeydown(e, () => vm.onViewSkill(id))}
     >
       <header class="plugin-card-top">
-        <span class="plugin-card-pill">${SKILL_ICON}</span>
+        <span class="plugin-card-pill ${isPersonal ? 'is-personal' : ''}">${SKILL_ICON}</span>
         <div class="plugin-card-identity">
           <span class="plugin-card-name">${displayName}</span>
         </div>
       </header>
+      <p class="plugin-card-desc">${vm.skillDescriptions[id] || ''}</p>
       <footer class="plugin-card-meta">
-        ${usedBy.length ? html`
-          ${usedBy.map((name) => html`<span class="plugin-card-count">⚡ ${name}</span>`)}
-        ` : nothing}
-        ${isPersonal ? html`<span class="plugin-card-badge">Personal</span>` : nothing}
-        <span class="plugin-card-count" title="Line count">${lineCount} lines</span>
+        ${isPersonal ? html`<span class="plugin-card-badge is-personal">Personal</span>` : nothing}
+        ${usedBy.map((name) => html`<span class="plugin-card-count">⚡ ${name}</span>`)}
+        ${lineCount ? html`<span class="plugin-card-count is-end" title="Line count">${lineCount} lines</span>` : nothing}
       </footer>
     </article>
   `;
@@ -207,13 +206,14 @@ function renderSkillRow(vm, id) {
       <div class="catalog-row-body">
         <div class="catalog-row-title-line">
           <span class="catalog-row-name">${displayName}</span>
-          ${isPersonal ? html`<span class="catalog-row-meta">Personal</span>` : nothing}
+          ${isPersonal ? html`<span class="plugin-card-badge is-personal">Personal</span>` : nothing}
           ${usedBy.length ? html`
             <span class="catalog-row-meta">⚡ ${usedBy[0]}${usedBy.length > 1 ? ` +${usedBy.length - 1}` : ''}</span>
           ` : nothing}
         </div>
+        ${vm.skillDescriptions[id] ? html`<span class="catalog-row-desc">${vm.skillDescriptions[id]}</span>` : nothing}
       </div>
-      <span class="catalog-row-meta" title="Line count">${lineCount} lines</span>
+      ${lineCount ? html`<span class="catalog-row-meta" title="Line count">${lineCount} lines</span>` : nothing}
       ${DRILL_CHEVRON}
     </div>
   `;
@@ -675,19 +675,28 @@ export function renderAgentForm(vm) {
 export function renderPromptForm(vm) {
   return html`
     <form class="form" @submit=${(e) => e.preventDefault()}>
-      <input type="text" placeholder="Title" aria-label="Prompt title"
-        .value=${vm.formPromptTitle}
-        @input=${(e) => vm.setFormPromptTitle(e.target.value)}
-      >
-      <input type="text" placeholder="Category (e.g. Review, Workflow…)" aria-label="Prompt category"
-        list="category-list"
-        .value=${vm.formPromptCategory}
-        @input=${(e) => vm.setFormPromptCategory(e.target.value)}
-      >
-      <input type="url" placeholder="Icon URL" aria-label="Prompt icon URL"
-        .value=${vm.formPromptIcon}
-        @input=${(e) => vm.setFormPromptIcon(e.target.value)}
-      >
+      <label class="form-field">
+        <span class="form-label">Title</span>
+        <input type="text" placeholder="Title" aria-label="Prompt title"
+          .value=${vm.formPromptTitle}
+          @input=${(e) => vm.setFormPromptTitle(e.target.value)}
+        >
+      </label>
+      <label class="form-field">
+        <span class="form-label">Category</span>
+        <input type="text" placeholder="Category (e.g. Review, Workflow…)" aria-label="Prompt category"
+          list="category-list"
+          .value=${vm.formPromptCategory}
+          @input=${(e) => vm.setFormPromptCategory(e.target.value)}
+        >
+      </label>
+      <label class="form-field">
+        <span class="form-label">Icon URL</span>
+        <input type="url" placeholder="https://…" aria-label="Prompt icon URL"
+          .value=${vm.formPromptIcon}
+          @input=${(e) => vm.setFormPromptIcon(e.target.value)}
+        >
+      </label>
       <datalist id="category-list">
         ${CATEGORY_OPTIONS.map((c) => html`<option value=${c}></option>`)}
       </datalist>
@@ -1333,8 +1342,8 @@ function renderMcpCard(vm, s, isBuiltin) {
         ${transport ? html`<span class="plugin-card-badge">${transport}</span>` : nothing}
       </header>
       <footer class="plugin-card-meta">
-        <span class="skill-detail-badge plugin-card-badge">${scopeLabel}</span>
-        <span class="plugin-card-count">${toolCount} tools</span>
+        <span class="plugin-card-badge is-${scopeLabel.toLowerCase().replace(/[^a-z]/g, '')}">${scopeLabel}</span>
+        <span class="plugin-card-count is-end">${toolCount} ${toolCount === 1 ? 'tool' : 'tools'}</span>
         ${canDelete ? html`
           <button type="button" class="plugin-card-action is-uninstall"
             aria-label="Delete MCP server ${key}"
