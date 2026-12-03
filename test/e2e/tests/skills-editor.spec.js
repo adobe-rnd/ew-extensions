@@ -29,7 +29,7 @@ const HAS_AUTH = process.env.DA_AUTH_OK === '1';
  * Minimum required catalog tabs. The test reads actual tab names from the DOM
  * so it can't go stale, but we still assert these are present at minimum.
  */
-const REQUIRED_TAB_NAMES = ['Skills', 'Prompts', 'Agents', 'Integrations', 'Memory', 'Experience Context'];
+const REQUIRED_TAB_NAMES = ['Skills', 'Prompts', 'Agents', 'Integrations', 'Experience Context'];
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -174,7 +174,7 @@ test.describe('Top-nav pill UI', () => {
     await expect(page.getByRole('button', { name: 'Open Assistant' })).toBeVisible();
 
     // All catalog tabs visible
-    for (const name of ['Prompts', 'Agents', 'Skills', 'Integrations', 'Memory', 'Experience Context']) {
+    for (const name of ['Prompts', 'Agents', 'Skills', 'Integrations', 'Experience Context']) {
       await expect(page.getByRole('tab', { name })).toBeVisible();
     }
     await expect(page.getByRole('tab', { name: 'Enterprise Context', exact: true })).not.toBeAttached();
@@ -1312,7 +1312,8 @@ test.describe('Performance UX', () => {
 
 // ─── Memory ──────────────────────────────────────────────────────────────────
 
-test.describe('Memory', () => {
+// Memory tab is hidden (HIDDEN_TABS in constants.js); re-enable with the tab.
+test.describe.skip('Memory', () => {
   test('Memory tab shows empty state when no memory file exists', async ({ page }) => {
     test.setTimeout(30000);
 

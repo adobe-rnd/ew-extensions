@@ -7,6 +7,7 @@ import {
   BUILTIN_TOOL_DETAILS,
   BUILTIN_TOOL_IDS,
   CATALOG_TABS,
+  HIDDEN_TABS,
   CATEGORY_OPTIONS,
   KNOWN_CATEGORY_CLASSES,
   STATUS,
@@ -403,7 +404,9 @@ function renderPluginDetail(vm) {
 
 // ─── tab items (static, computed once at module load) ─────────────────────────
 
-const TAB_ITEMS = CATALOG_TABS.map((t) => ({ ...t, icon: TAB_ICON_MAP[t.id] }));
+const TAB_ITEMS = CATALOG_TABS
+  .filter((t) => !HIDDEN_TABS.has(t.id))
+  .map((t) => ({ ...t, icon: TAB_ICON_MAP[t.id] }));
 
 // Split-left glyph — same asset and relative path the canvas header uses, so it
 // resolves against the da-live page origin (no inlined SVG, no da-nx dependency).

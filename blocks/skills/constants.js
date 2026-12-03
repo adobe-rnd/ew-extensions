@@ -28,6 +28,9 @@ const CATALOG_TABS = [
   { id: TAB_CONTEXT, label: 'Experience Context' },
 ];
 
+// Tabs kept in code but not shown or restorable (Memory is disabled for now).
+const HIDDEN_TABS = new Set([TAB_MEMORY]);
+
 const TAB_LABEL_MAP = Object.fromEntries(CATALOG_TABS.map((t) => [t.id, t.label]));
 
 const TAB_DESCRIPTIONS = {
@@ -168,6 +171,7 @@ export {
   BUILTIN_TOOL_DETAILS,
   BUILTIN_TOOL_IDS,
   CATALOG_TABS,
+  HIDDEN_TABS,
   CATEGORY_OPTIONS,
   CHAT_DRAWER_WIDTH,
   DEP_TREE_MAX_TOOLS,
