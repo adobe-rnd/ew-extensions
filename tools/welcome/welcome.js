@@ -44,6 +44,7 @@ class WelcomeApp extends LitElement {
     this._completedSteps = new Set();
     this._done = false;
     this._actions = null;
+    this._migrationStatusTab = null;
   }
 
   createRenderRoot() { return this; }
@@ -215,6 +216,30 @@ class WelcomeApp extends LitElement {
       </div>`;
   }
 
+  _openMigrationStatus(event) {
+    if (event.defaultPrevented || event.button !== 0
+      || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+
+    if (this._migrationStatusTab && !this._migrationStatusTab.closed) {
+      event.preventDefault();
+      this._migrationStatusTab.focus();
+      return;
+    }
+
+    const tab = window.open();
+    if (!tab) return;
+
+    // Keep a handle for reuse without exposing an opener or referrer to the status page.
+    tab.opener = null;
+    const link = tab.document.createElement('a');
+    link.href = event.currentTarget.href;
+    link.rel = 'noreferrer';
+    tab.document.body.append(link);
+    link.click();
+    this._migrationStatusTab = tab;
+    event.preventDefault();
+  }
+
   _renderMigrationStatus() {
     if (!this._migration) return html``;
     const { state, url, sourceHostname, statusUrl } = this._migration;
@@ -226,7 +251,8 @@ class WelcomeApp extends LitElement {
         <p class="ob-lessons-label ob-migration-status" role="status">${message}</p>
         ${state === 'running' ? html`
           <a class="ob-cta-btn ob-migration-btn" href=${statusUrl} target="_blank" rel="noopener noreferrer"
-            aria-label="View migration status (opens in a new tab)">View migration status</a>
+            aria-label="View migration status (opens in a separate tab)"
+            @click=${this._openMigrationStatus}>View migration status</a>
         ` : ''}
         ${state === 'ready' ? html`
           <a class="ob-cta-btn ob-migration-btn" href=${url} target="_top">Open your migrated site</a>
