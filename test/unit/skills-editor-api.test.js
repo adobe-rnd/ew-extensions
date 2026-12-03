@@ -18,6 +18,7 @@ import {
   fetchSkillFileFromAo,
   fetchSkillFileResultFromAo,
   uploadSkillFileToAo,
+  SKILL_NAME_REQUIRED_MSG,
   updateSkillOnAo,
   removePersonalSkillSource,
   registerMcpServer,
@@ -508,6 +509,30 @@ describe('AO / bridge backend switch', () => {
       // display_title comes from the frontmatter name, not the filename ("SKILL")
       expect(calls[0].opts.body.get('display_title')).to.equal('my-skill');
       expect(calls[0].opts.headers['x-user-id']).to.equal('user-123');
+    });
+
+    it('uploadSkillFileToAo renames any .md file to SKILL.md for the bridge', async () => {
+      const file = new File(['---\nname: brand-voice\n---\n# Body'], 'brand-voice.md', { type: 'text/markdown' });
+      const calls = trackFetch(() => ({ ok: true, json: async () => ({}) }));
+      const result = await uploadSkillFileToAo(file);
+      expect(result.ok).to.be.true;
+      expect(calls[0].opts.body.get('file').name).to.equal('SKILL.md');
+      expect(calls[0].opts.body.get('display_title')).to.equal('brand-voice');
+    });
+
+    it('uploadSkillFileToAo rejects a file without a frontmatter name before uploading', async () => {
+      const file = new File(['# Just a body'], 'notes.md', { type: 'text/markdown' });
+      const calls = trackFetch(() => ({ ok: true, json: async () => ({}) }));
+      const result = await uploadSkillFileToAo(file);
+      expect(result).to.deep.equal({ ok: false, error: SKILL_NAME_REQUIRED_MSG });
+      expect(calls).to.have.length(0);
+    });
+
+    it('uploadSkillFileToAo surfaces the bridge error field', async () => {
+      const file = new File(['---\nname: x\n---\n'], 'SKILL.md', { type: 'text/markdown' });
+      trackFetch(() => ({ ok: false, status: 400, json: async () => ({ error: 'bad skill' }) }));
+      const result = await uploadSkillFileToAo(file);
+      expect(result).to.deep.equal({ ok: false, error: 'bad skill' });
     });
 
     it('removePersonalSkillSource resolves skill_id then DELETEs /api/v1/skills/:skillId', async () => {

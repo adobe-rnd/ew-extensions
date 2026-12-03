@@ -33,7 +33,7 @@ const TAB_LABEL_MAP = Object.fromEntries(CATALOG_TABS.map((t) => [t.id, t.label]
 const TAB_DESCRIPTIONS = {
   [TAB_PROMPTS]: 'Reusable prompt templates you can send to the assistant.',
   [TAB_AGENTS]: 'Agent presets with bundled skills and MCP server access.',
-  [TAB_SKILLS]: 'Markdown instructions that guide the assistant\'s behavior.',
+  [TAB_SKILLS]: 'Markdown instructions that guide the assistant\'s behavior. Upload any .md file with name and description frontmatter.',
   [TAB_MCPS]: 'Model Context Protocol servers that give the assistant access to external tools.',
   [TAB_MARKETPLACE]: 'Discover and install 1st and 3rd party plugins.',
   [TAB_CONTEXT]: 'Brand governance context and enterprise content checks.',
