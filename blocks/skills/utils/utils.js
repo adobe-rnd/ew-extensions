@@ -61,26 +61,30 @@ export class HashController {
   }
 }
 
+async function fetchStyleSheet(path) {
+  const resp = await fetch(path);
+  if (!resp.ok) throw new Error(`Could not load ${path} (${resp.status})`);
+  const sheet = new CSSStyleSheet();
+  sheet.path = path;
+  sheet.replaceSync(await resp.text());
+  return sheet;
+}
+
+// Safari has no CSS module scripts: the import() rejects (it doesn't throw),
+// so the fallback has to hang off the promise, not a try/catch.
 export const loadStyle = (() => {
   const cache = {};
 
   return (supplied) => {
     const path = supplied.replace('.js', '.css');
-
-    try {
-      cache[path] ??= import(path, { with: { type: 'css' } })
-        .then(({ default: sheet }) => sheet);
-    } catch {
-      cache[path] ??= new Promise((resolve) => {
-        (async () => {
-          const resp = await fetch(path);
-          const text = await resp.text();
-          const sheet = new CSSStyleSheet();
-          sheet.path = path;
-          sheet.replaceSync(text);
-          resolve(sheet);
-        })();
-      });
+    if (!cache[path]) {
+      let attempt;
+      try {
+        attempt = import(path, { with: { type: 'css' } }).then(({ default: sheet }) => sheet);
+      } catch {
+        attempt = Promise.reject();
+      }
+      cache[path] = attempt.catch(() => fetchStyleSheet(path));
     }
     return cache[path];
   };

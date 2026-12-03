@@ -436,6 +436,9 @@ class NxSkillsEditor extends LitElement {
       }
       // Restore panel state after data is available (must come after _reload)
       await this._restoreNavState();
+      this._historyKey = this._navKey();
+      history.replaceState(this._historyState(), '');
+      this._historyReady = true;
     }
     if (changed?.has('_catalogTab') && this._catalogTab === 'memory' && this._memory === null) {
       this._loadMemory();
@@ -501,6 +504,7 @@ class NxSkillsEditor extends LitElement {
         });
       }
     }
+    if (this._historyReady && !this._applyingHistory) this._syncHistory();
     // Persist navigation state when structural nav properties change.
     // We skip this during the initial load cycle (before _loadedKey is set) to
     // avoid overwriting a saved state with the blank initial state.
@@ -974,35 +978,136 @@ class NxSkillsEditor extends LitElement {
       this._clearForm();
       this._isEditorOpen = newTab === 'memory' || newTab === TAB_CONTEXT;
     }
-
-    this._pushTabState(newTab);
   }
 
-  _pushTabState(tab) {
-    // Merge with existing page state so we don't blow away the app's own history data.
-    history.pushState({ ...history.state, skillsEditorTab: tab }, '');
+  // ─── browser history ──────────────────────────────────────────────────────
+  // One entry per tab/detail the user opens; Back/Forward replay them.
+
+  _navView() {
+    if (!this._isEditorOpen) return null;
+    const tab = this._catalogTab;
+    if (tab === 'skills') {
+      if (this._viewingSkillId && !this._isFormEdit) return { type: 'skill-view', id: this._viewingSkillId };
+      if (this._isFormEdit && this._formSkillId) return { type: 'skill-edit', id: this._formSkillId };
+      return { type: 'new' };
+    }
+    if (tab === 'agents') {
+      if (this._isAgentViewTools && this._selectedAgentId) return { type: 'agent-view', id: this._selectedAgentId };
+      return { type: 'new' };
+    }
+    if (tab === 'prompts') {
+      return this._isFormPromptEdit ? { type: 'prompt', id: this._formPromptOriginalTitle } : { type: 'new' };
+    }
+    if (tab === 'mcps') {
+      if (this._editingMcpKey) return { type: 'mcp-edit', id: this._editingMcpKey };
+      if (this._viewingMcpServerId) return { type: 'mcp-view', id: this._viewingMcpServerId };
+      return { type: 'new' };
+    }
+    if (tab === 'marketplace' && this._viewingPluginName) return { type: 'plugin-view', id: this._viewingPluginName };
+    return null;
   }
 
-  _onPopstate(e) {
-    const { skillsEditorTab } = e.state || {};
+  _navKey() {
+    return JSON.stringify([this._catalogTab, this._navView()]);
+  }
+
+  _historyState(prev) {
+    return {
+      ...history.state,
+      skillsEditorTab: this._catalogTab,
+      skillsEditorView: this._navView(),
+      skillsEditorPrev: prev ?? null,
+    };
+  }
+
+  _syncHistory() {
+    const key = this._navKey();
+    if (key === this._historyKey) return;
+    // In-app "back" to the entry we came from: step history back instead of
+    // stacking a duplicate (popstate then re-applies the same state).
+    if (!this._navView() && history.state?.skillsEditorPrev === key) {
+      this._historyKey = key;
+      history.back();
+      return;
+    }
+    history.pushState(this._historyState(this._historyKey), '');
+    this._historyKey = key;
+  }
+
+  async _applyHistoryView(view) {
+    const id = view?.id;
+    switch (view?.type) {
+      case 'skill-view':
+        if (id in this._skills) this._onViewSkill(id);
+        break;
+      case 'skill-edit':
+        if (id in this._skills) await this._onEditSkill(id);
+        break;
+      case 'agent-view': {
+        const agent = [...BUILTIN_AGENTS, ...(this._agents || [])].find((a) => a.id === id);
+        if (agent) this._onSelectAgent(agent);
+        break;
+      }
+      case 'prompt': {
+        const row = (this._prompts || []).find((p) => p.title === id);
+        if (row) this._openEditor(row);
+        break;
+      }
+      case 'mcp-edit': {
+        const row = (this._mcpRows || []).find((r) => r.key === id);
+        if (row) this._onEditMcp(row);
+        break;
+      }
+      case 'mcp-view':
+        if ((this._builtinMcpServers || []).some((s) => s.id === id)
+          || BUILTIN_MCP_SERVERS.some((s) => s.id === id)) this._onViewMcpTools(id);
+        break;
+      case 'plugin-view':
+        this._onViewPlugin(id);
+        break;
+      case 'new': {
+        // Only an unsaved draft is worth replaying; a blank form lands on the list.
+        const saved = this._dirtyForms[this._catalogTab];
+        if (saved) {
+          this._restoreForm(saved);
+          this._isFormDirty = true;
+          this._isEditorOpen = true;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  async _onPopstate(e) {
+    const { skillsEditorTab, skillsEditorView } = e.state || {};
     if (!skillsEditorTab || HIDDEN_TABS.has(skillsEditorTab)) return;
+    if (JSON.stringify([skillsEditorTab, skillsEditorView ?? null]) === this._navKey()) {
+      this._historyKey = this._navKey();
+      return;
+    }
+    this._applyingHistory = true;
+    try {
+      // Snapshot current dirty edits before leaving
+      if (this._isFormDirty) this._dirtyForms[this._catalogTab] = this._captureForm();
 
-    // Snapshot current dirty edits before leaving
-    if (this._isFormDirty) this._dirtyForms[this._catalogTab] = this._captureForm();
-
-    this._isFormDirty = false;
-    this._statusMsg = '';
-    this._catalogTab = skillsEditorTab;
-    this._promptSearch = '';
-    this._catalogFilter = 'all'; // filter is tab-local; reset on back/forward
-
-    const saved = this._dirtyForms[skillsEditorTab];
-    if (saved) {
-      this._restoreForm(saved);
-      this._isFormDirty = true;
-    } else {
+      this._isFormDirty = false;
+      this._statusMsg = '';
+      if (skillsEditorTab !== this._catalogTab) {
+        this._promptSearch = '';
+        this._catalogFilter = 'all'; // filter is tab-local; reset on back/forward
+      }
+      this._catalogTab = skillsEditorTab;
       this._clearForm();
-      this._isEditorOpen = skillsEditorTab === 'memory';
+      this._clearMcpForm();
+      this._isAgentViewTools = false;
+      this._isEditorOpen = skillsEditorTab === TAB_CONTEXT;
+      await this._applyHistoryView(skillsEditorView);
+    } finally {
+      this._historyKey = this._navKey();
+      await this.updateComplete;
+      this._applyingHistory = false;
     }
   }
 
