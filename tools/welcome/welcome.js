@@ -13,6 +13,7 @@ import { getMigrationConfig, pollMigration } from './migration.js';
 
 const MIGRATION_MESSAGES = {
   checking: 'Checking whether your migrated site is ready.',
+  running: 'Migration in progress.',
   retrying: 'Could not check your migration status. Checking again shortly.',
   inaccessible: 'This migration is not accessible. Check that you are signed in with the right Adobe account.',
   invalid: 'This welcome page is not configured for a valid migration.',

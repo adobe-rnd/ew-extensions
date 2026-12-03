@@ -38,7 +38,7 @@ describe('welcome migration status', () => {
       .to.throw('Invalid Labs environment');
   });
 
-  it('polls the raw Labs report until the requested attempt is ready', async () => {
+  it('distinguishes a missing report from a running attempt and keeps polling until ready', async () => {
     const originalTimeout = window.setTimeout;
     window.setTimeout = (callback, delay, ...args) => (
       originalTimeout(callback, delay === 30_000 ? 0 : delay, ...args)
@@ -60,7 +60,7 @@ describe('welcome migration status', () => {
 
       expect(updates).to.deep.equal([
         { state: 'checking' },
-        { state: 'checking' },
+        { state: 'running' },
         { state: 'ready', url: 'https://da.live/canvas#/aemcoder/834dd136/index' },
       ]);
       const reportUrl = `https://of1-labs-service-dev-bosschae.franklin-prod.workers.dev${REPORT_PATH}?attempt=2`;

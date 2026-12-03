@@ -67,8 +67,6 @@ export function pollMigration({ experimentId, attempt, reportUrl }, daFetch, onU
       || !['running', 'ready', 'failed', 'cancelled'].includes(outcome)) {
       throw new Error('Unexpected migration report');
     }
-    if (outcome === 'running') return { state: 'checking' };
-
     return outcome === 'ready' ? { state: 'ready', url: getCanvasUrl(report.facts) } : { state: outcome };
   }
 
@@ -85,7 +83,7 @@ export function pollMigration({ experimentId, attempt, reportUrl }, daFetch, onU
     }
     if (signal.aborted) return;
     onUpdate(update);
-    if (!signal.aborted && (update.state === 'checking' || update.state === 'retrying')) {
+    if (!signal.aborted && ['checking', 'running', 'retrying'].includes(update.state)) {
       timer = window.setTimeout(poll, POLL_INTERVAL_MS);
     }
   }
