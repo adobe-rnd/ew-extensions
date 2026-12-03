@@ -220,24 +220,21 @@ class WelcomeApp extends LitElement {
     if (event.defaultPrevented || event.button !== 0
       || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
 
-    if (this._migrationStatusTab && !this._migrationStatusTab.closed) {
-      event.preventDefault();
-      this._migrationStatusTab.focus();
-      return;
-    }
-
-    const tab = window.open();
+    const opener = this.querySelector('.ob-migration-tab-opener')?.contentWindow;
+    if (!opener) return;
+    // Let the browser activate the named tab, without making Welcome the status page's opener.
+    this._migrationStatusTabName ||= `ew-migration-status-${crypto.randomUUID()}`;
+    const tab = opener.open('', this._migrationStatusTabName);
     if (!tab) return;
+    event.preventDefault();
+    if (tab === this._migrationStatusTab) return;
 
-    // Keep a handle for reuse without exposing an opener or referrer to the status page.
-    tab.opener = null;
     const link = tab.document.createElement('a');
     link.href = event.currentTarget.href;
     link.rel = 'noreferrer';
     tab.document.body.append(link);
     link.click();
     this._migrationStatusTab = tab;
-    event.preventDefault();
   }
 
   _renderMigrationStatus() {
@@ -248,6 +245,8 @@ class WelcomeApp extends LitElement {
       : MIGRATION_MESSAGES[state];
     return html`
       <div class="ob-lessons-card">
+        <iframe class="ob-migration-tab-opener" hidden
+          sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe>
         <p class="ob-lessons-label ob-migration-status" role="status">${message}</p>
         ${state === 'running' ? html`
           <a class="ob-cta-btn ob-migration-btn" href=${statusUrl} target="_blank" rel="noopener noreferrer"
