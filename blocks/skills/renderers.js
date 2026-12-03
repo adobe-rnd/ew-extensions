@@ -578,6 +578,7 @@ function renderMarketplaceTabContent(vm) {
 
 function catalogCount(vm, tab) {
   if (tab === TAB_SKILLS) return { label: 'Installed', n: Object.keys(vm.skills).length };
+  if (tab === TAB_MARKETPLACE && vm.marketplaceAvailable) return { label: 'Installed', n: (vm.plugins || []).length };
   if (tab === TAB_MCPS && vm.mcpCma != null) {
     const n = (vm.mcpCma ? (vm.builtinMcpServers || []).length : BUILTIN_MCP_SERVERS.length)
       + (vm.mcpRows || []).length;
@@ -603,7 +604,7 @@ function renderNewButton(vm, tab) {
 
 function renderCatalogView(vm) {
   const { catalogTab: tab } = vm;
-  const showSearch = [TAB_SKILLS, TAB_PROMPTS, TAB_MCPS].includes(tab);
+  const showSearch = [TAB_SKILLS, TAB_PROMPTS, TAB_MCPS, TAB_MARKETPLACE].includes(tab);
   const tabLabel = TAB_LABEL_MAP[tab] || '';
   const tabDesc = TAB_DESCRIPTIONS[tab] || '';
   const count = catalogCount(vm, tab);
@@ -983,8 +984,6 @@ export function renderMcpToolsList(vm) {
     return 'Server reported 0 tools';
   };
 
-  const bridge = (vm.builtinMcpServers || []).find((s) => s.id === serverId);
-  const removable = Boolean(bridge && (bridge.scope === 'user' || bridge.scope === 'org'));
   const isBroken = source === 'error' || source === 'disconnected';
 
   return html`
@@ -1002,16 +1001,10 @@ export function renderMcpToolsList(vm) {
           <div class="empty ${isBroken ? 'empty-err' : ''}">${emptyMsg()}</div>
           ${source === 'disconnected' ? html`
             <div class="mcp-tools-actions">
-              <button type="button" data-variant="secondary"
+              <button type="button" class="skill-detail-action-btn"
                 ?disabled=${vm.isSaveBusy}
                 @click=${() => vm.onRetryMcpTools?.()}
               >Retry connection</button>
-              ${removable ? html`
-                <button type="button" data-variant="negative"
-                  ?disabled=${vm.isSaveBusy}
-                  @click=${() => vm.onDeleteMcpDirect({ key: bridge.key })}
-                >Remove server</button>
-              ` : nothing}
             </div>
           ` : nothing}
         `
@@ -1544,30 +1537,36 @@ function renderMarketplaceInstalledCard(vm, installed) {
       @keydown=${(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); vm.onViewPlugin(name); } }}
     >
       <header class="plugin-card-top">
-        <span class="plugin-card-pill">${PLUGIN_ICON}</span>
+        <span class="plugin-card-pill">${view?.isAdobe ? ADOBE_LOGO : PLUGIN_ICON}</span>
         <div class="plugin-card-identity">
           <span class="plugin-card-name">${name}</span>
-          <span class="plugin-card-source" title=${description || nothing}>${description}</span>
           ${renderPluginSourceLine(view)}
         </div>
-        <span class="plugin-card-badge">${enabled ? 'Enabled' : 'Disabled'}</span>
       </header>
+      ${description ? html`<p class="plugin-card-desc">${description}</p>` : nothing}
       <footer class="plugin-card-meta">
-        <span class="plugin-card-count"
-          title=${resolved ? nothing : 'Could not resolve this plugin\'s repository - its skills/MCP servers are not available yet'}
-        >${resolved ? statusLabel : 'Not yet available'}</span>
-        <button type="button" class="plugin-card-action"
-          aria-label="${enabled ? 'Disable' : 'Enable'} plugin ${name}"
-          data-testid="plugin-toggle-btn"
-          ?disabled=${isBusy}
-          @click=${(e) => { e.stopPropagation(); vm.onTogglePlugin(ref, !enabled); }}
-        >${enabled ? 'Disable' : 'Enable'}</button>
-        <button type="button" class="plugin-card-action is-uninstall"
-          aria-label="Uninstall plugin ${name}"
-          data-testid="plugin-uninstall-btn"
-          ?disabled=${isBusy}
-          @click=${(e) => { e.stopPropagation(); vm.onUninstallPlugin(ref); }}
-        >${TRASH_ICON}</button>
+        ${resolved ? html`
+          <span class="plugin-card-badge ${enabled ? 'is-personal' : 'is-builtin'}">${enabled ? 'Enabled' : 'Disabled'}</span>
+          <span class="plugin-card-count">${statusLabel}</span>
+        ` : html`
+          <span class="plugin-card-badge is-warn"
+            title="Could not resolve this plugin's repository - its skills/MCP servers are not available yet"
+          >Not yet available</span>
+        `}
+        <span class="plugin-card-actions">
+          <button type="button" class="plugin-card-action"
+            aria-label="${enabled ? 'Disable' : 'Enable'} plugin ${name}"
+            data-testid="plugin-toggle-btn"
+            ?disabled=${isBusy}
+            @click=${(e) => { e.stopPropagation(); vm.onTogglePlugin(ref, !enabled); }}
+          >${enabled ? 'Disable' : 'Enable'}</button>
+          <button type="button" class="plugin-card-action is-uninstall"
+            aria-label="Uninstall plugin ${name}"
+            data-testid="plugin-uninstall-btn"
+            ?disabled=${isBusy}
+            @click=${(e) => { e.stopPropagation(); vm.onUninstallPlugin(ref); }}
+          >${TRASH_ICON}</button>
+        </span>
       </footer>
     </article>
   `;
@@ -1585,17 +1584,17 @@ function renderMarketplaceCatalogCard(vm, entry) {
       @keydown=${(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); vm.onViewPlugin(entry.name); } }}
     >
       <header class="plugin-card-top">
-        <span class="plugin-card-pill">${PLUGIN_ICON}</span>
+        <span class="plugin-card-pill">${view?.isAdobe ? ADOBE_LOGO : PLUGIN_ICON}</span>
         <div class="plugin-card-identity">
           <span class="plugin-card-name">${entry.name}</span>
-          <span class="plugin-card-source" title=${entry.description || nothing}>${entry.description}</span>
           ${renderPluginSourceLine(view)}
         </div>
       </header>
+      ${entry.description ? html`<p class="plugin-card-desc">${entry.description}</p>` : nothing}
       <footer class="plugin-card-meta">
         ${entry.version ? html`<span class="plugin-card-count">v${entry.version}</span>` : nothing}
         ${installed ? html`
-          <span class="plugin-card-badge">Installed</span>
+          <span class="plugin-card-badge is-personal is-end">Installed</span>
         ` : html`
           <button type="button" class="plugin-card-action"
             aria-label="Install plugin ${entry.name}"
@@ -1716,10 +1715,47 @@ export function renderMarketplacePluginDetail(vm) {
       <div class="plugin-detail-meta">
         ${authorText ? html`<span class="plugin-detail-tag">by ${authorText}</span>` : nothing}
         ${view.isInstalled && !view.resolved ? html`<span class="plugin-detail-tag is-warn">Not yet available</span>` : nothing}
-        ${view.isInstalled && view.resolved ? html`<span class="plugin-detail-tag">${view.skillCount} Skill${view.skillCount === 1 ? '' : 's'}${view.mcpCount ? ` \u00b7 ${view.mcpCount} MCP${view.mcpCount === 1 ? '' : 's'}` : ''}</span>` : nothing}
+        ${view.isInstalled && view.resolved && view.mcpCount ? html`<span class="plugin-detail-tag">${view.mcpCount} MCP${view.mcpCount === 1 ? '' : 's'}</span>` : nothing}
       </div>
       ${view.description ? html`<div class="skill-detail-description">${view.description}</div>` : html`<div class="empty">No description provided.</div>`}
       ${view.repository ? html`<p class="plugin-detail-repo"><a href=${view.repository} target="_blank" rel="noopener noreferrer">${view.repository}</a></p>` : nothing}
+      ${renderPluginSkillsSection(vm, view)}
+    </div>
+  `;
+}
+
+function renderPluginSkillsSection(vm, view) {
+  const state = vm.pluginSkills?.[view.name];
+  // Fetched list carries descriptions; the installed cache only has names.
+  const skills = state?.ok && state.skills.length
+    ? state.skills
+    : (view.resolvedSkillNames || []).map((name) => ({ name, description: '' }));
+  let body;
+  if (skills.length) {
+    body = html`
+      <div class="catalog-list" role="list" aria-label="Skills in ${view.name}">
+        ${skills.map((s) => html`
+          <div class="catalog-row is-static" role="listitem">
+            <span class="catalog-row-pill">${SKILL_ICON}</span>
+            <div class="catalog-row-body">
+              <span class="catalog-row-name">${s.name}</span>
+              ${s.description ? html`<span class="catalog-row-desc is-wrapping">${s.description}</span>` : nothing}
+            </div>
+          </div>
+        `)}
+      </div>
+    `;
+  } else if (!state || state.loading) {
+    body = html`<div class="empty" aria-live="polite">Loading skills…</div>`;
+  } else if (!state.ok) {
+    body = html`<div class="empty">Couldn't load this plugin's skills. Try again later.</div>`;
+  } else {
+    body = html`<div class="empty">This plugin doesn't ship any skills.</div>`;
+  }
+  return html`
+    <div class="plugin-detail-skills">
+      <h3 class="detail-section-h">Skills ${skills.length ? html`<span class="detail-section-count">${skills.length}</span>` : nothing}</h3>
+      ${body}
     </div>
   `;
 }
@@ -1776,10 +1812,10 @@ function renderMarketplaceSources(vm) {
         <button type="submit" class="plugin-card-action"
           data-testid="marketplace-source-add-btn"
           ?disabled=${busy || !(vm.marketplaceSourceInput || '').trim()}
-        >Add Marketplace</button>
+        >+ Add marketplace</button>
       </form>
       <p class="marketplace-source-warning" data-testid="marketplace-source-warning">
-        Only add sources you trust — skills and MCP servers a source lists can be installed into users’ sessions for this site.
+        Only add sources you trust: skills and MCP servers a source lists can be installed into users’ sessions for this site.
       </p>
     ` : html`
       <p class="marketplace-source-admin-note" data-testid="marketplace-source-admin-note">
@@ -1799,28 +1835,35 @@ function renderMarketplaceSources(vm) {
  * renderTopNav hides this tab entirely off the CMA harness.
  */
 export function renderMarketplaceCatalog(vm) {
-  const installed = vm.plugins || [];
-  const catalog = vm.marketplaceCatalog || [];
+  const q = (vm.promptSearch || '').trim().toLowerCase();
+  const matches = (name, desc) => !q || `${name} ${desc}`.toLowerCase().includes(q);
+  const installed = (vm.plugins || []).filter((p) => matches(
+    p?.manifest?.name || p?.ref || '',
+    p?.manifest?.description || '',
+  ));
+  const catalog = (vm.marketplaceCatalog || []).filter((e) => matches(e.name, e.description));
   const isGrid = vm.catalogViewMode === 'grid';
 
   return html`
-    <h3 class="section-h">Marketplace sources</h3>
-    ${renderMarketplaceSources(vm)}
+    <div class="marketplace-toolbar">
+      <div class="marketplace-sources-wrap">
+        <span class="marketplace-sources-label">Sources</span>
+        ${renderMarketplaceSources(vm)}
+      </div>
+      ${renderViewToggle(vm)}
+    </div>
     ${vm.marketplaceCatalogError ? html`
       <div class="empty">
         Could not load the marketplace catalog.
         <button type="button" class="plugin-card-action" @click=${() => vm.onRetryMarketplace()}>Retry</button>
       </div>
     ` : nothing}
-    <div class="catalog-toolbar" role="toolbar" aria-label="Plugin view controls">
-      ${renderViewToggle(vm)}
-    </div>
     <h3 class="section-h">Installed (${installed.length})</h3>
-    ${!installed.length ? html`<div class="empty">No plugins installed yet</div>` : nothing}
+    ${!installed.length ? html`<div class="empty">${q ? 'No installed plugins match your search' : 'No plugins installed yet'}</div>` : nothing}
     ${installed.length && isGrid ? html`<div class="plugin-grid">${installed.map((p) => renderMarketplaceInstalledCard(vm, p))}</div>` : nothing}
     ${installed.length && !isGrid ? html`<div class="catalog-list">${installed.map((p) => renderMarketplaceInstalledRow(vm, p))}</div>` : nothing}
     <h3 class="section-h">Browse marketplace (${catalog.length})</h3>
-    ${!catalog.length && !vm.marketplaceCatalogError ? html`<div class="empty">Loading\u2026</div>` : nothing}
+    ${!catalog.length && !vm.marketplaceCatalogError ? html`<div class="empty">${q ? 'No plugins match your search' : 'Loading\u2026'}</div>` : nothing}
     ${catalog.length && isGrid ? html`<div class="plugin-grid">${catalog.map((entry) => renderMarketplaceCatalogCard(vm, entry))}</div>` : nothing}
     ${catalog.length && !isGrid ? html`<div class="catalog-list">${catalog.map((entry) => renderMarketplaceCatalogRow(vm, entry))}</div>` : nothing}
   `;

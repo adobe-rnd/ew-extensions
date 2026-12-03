@@ -37,6 +37,8 @@ import {
   setMcpServerEnabled,
   deleteMcpServer,
   fetchMarketplaceCatalog,
+  fetchMarketplacePluginSkills,
+  mergeMarketplacePluginView,
   loadInstalledPlugins,
   loadMarketplaceSources,
   addMarketplaceSource,
@@ -60,6 +62,7 @@ import {
 } from './skills-editor-api.js';
 import {
   BUILTIN_AGENTS,
+  BUILTIN_MCP_SERVERS,
   BUILTIN_TOOL_IDS,
   FRESH_FORM_STATE,
   HIDDEN_TABS,
@@ -117,6 +120,7 @@ class NxSkillsEditor extends LitElement {
     _marketplaceSourceInput: { state: true },
     _marketplaceSourceBusy: { state: true },
     _viewingPluginName: { state: true },
+    _pluginSkills: { state: true },
     _canManageSources: { state: true },
     _pluginBusyRef: { state: true },
     _agentRows: { state: true },
@@ -244,6 +248,7 @@ class NxSkillsEditor extends LitElement {
     this._marketplaceSourceInput = '';
     this._marketplaceSourceBusy = false;
     this._viewingPluginName = null;
+    this._pluginSkills = {};
     this._canManageSources = false;
     this._pluginBusyRef = {};
     this._agentRows = [];
@@ -502,7 +507,8 @@ class NxSkillsEditor extends LitElement {
     if (changed && this._loadedKey) {
       const itemChanged = (changed.has('_formSkillId') && this._isFormEdit)
         || (changed.has('_formPromptTitle') && this._isFormPromptEdit)
-        || changed.has('_editingMcpKey');
+        || changed.has('_editingMcpKey')
+        || changed.has('_viewingMcpServerId');
       if (changed.has('_isEditorOpen') || changed.has('_catalogTab') || itemChanged) {
         this._saveNavState();
       }
@@ -597,6 +603,9 @@ class NxSkillsEditor extends LitElement {
       } else if (tab === 'mcps' && this._editingMcpKey) {
         payload.itemType = 'mcp';
         payload.itemId = this._editingMcpKey;
+      } else if (tab === 'mcps' && this._viewingMcpServerId) {
+        payload.itemType = 'mcp-view';
+        payload.itemId = this._viewingMcpServerId;
       }
     }
 
@@ -625,22 +634,24 @@ class NxSkillsEditor extends LitElement {
       return;
     }
 
-    if (!itemId) {
-      this._isEditorOpen = true;
-      return;
-    }
+    // Reopen only an item that still exists; a blank "new" form or an item
+    // that was added/removed since lands on the list instead.
+    if (!itemId) return;
 
     if (itemType === 'skill-view') {
-      this._onViewSkill(itemId);
+      if (itemId in this._skills) this._onViewSkill(itemId);
     } else if (itemType === 'skill') {
-      await this._onEditSkill(itemId);
+      if (itemId in this._skills) await this._onEditSkill(itemId);
     } else if (itemType === 'prompt') {
       const row = (this._prompts || []).find((p) => p.title === itemId);
       if (row) this._openEditor(row);
     } else if (itemType === 'mcp') {
       const row = (this._mcpRows || []).find((r) => r.key === itemId);
       if (row) this._onEditMcp(row);
-      else { this._editingMcpKey = itemId; this._isEditorOpen = true; }
+    } else if (itemType === 'mcp-view') {
+      const known = (this._builtinMcpServers || []).some((s) => s.id === itemId)
+        || BUILTIN_MCP_SERVERS.some((s) => s.id === itemId);
+      if (known) this._onViewMcpTools(itemId);
     }
   }
 
@@ -1060,8 +1071,10 @@ class NxSkillsEditor extends LitElement {
       this._setStatus(result.error || 'Failed to upload skill', STATUS_TYPE.ERR);
       return;
     }
-    this._setStatus('Skill uploaded');
+    this._viewingSkillId = null;
+    this._isEditorOpen = false;
     await this._reload();
+    this._setStatus('Skill uploaded');
   }
 
   _openNewMcpEditor() {
@@ -1747,6 +1760,8 @@ class NxSkillsEditor extends LitElement {
       this._mcpHeaders = [];
       this._editingMcpKey = null;
       this._clearDirty();
+      this._clearMcpForm();
+      this._isEditorOpen = false;
       this._setStatus(isUpdate ? 'MCP server updated' : 'MCP server registered');
     }
     this._isSaveBusy = false;
@@ -1764,8 +1779,12 @@ class NxSkillsEditor extends LitElement {
       this._setStatus(result.error || 'Failed to remove MCP server', STATUS_TYPE.ERR);
       return;
     }
-    if (this._editingMcpKey === key) this._closeEditor();
+    if (this._editingMcpKey === key || this._viewingMcpServerId === key) {
+      this._clearMcpForm();
+      this._isEditorOpen = false;
+    }
     await this._reload();
+    this._setStatus('MCP server removed');
   }
 
   async _onRetryMcpTools() {
@@ -1896,6 +1915,16 @@ class NxSkillsEditor extends LitElement {
     this._viewingPluginName = ref;
     this._catalogTab = 'marketplace';
     this._isEditorOpen = true;
+    this._loadPluginSkills(ref);
+  }
+
+  async _loadPluginSkills(ref) {
+    if (this._pluginSkills[ref]?.ok || this._pluginSkills[ref]?.loading) return;
+    const view = mergeMarketplacePluginView(ref, this._plugins, this._marketplaceCatalog);
+    if (!view) return;
+    this._pluginSkills = { ...this._pluginSkills, [ref]: { loading: true, skills: [] } };
+    const result = await fetchMarketplacePluginSkills(view);
+    this._pluginSkills = { ...this._pluginSkills, [ref]: { ...result, loading: false } };
   }
 
   _openMarketplaceTab() {
@@ -2164,6 +2193,7 @@ class NxSkillsEditor extends LitElement {
       marketplaceSourceBusy: this._marketplaceSourceBusy,
       canManageSources: this._canManageSources,
       viewingPluginName: this._viewingPluginName,
+      pluginSkills: this._pluginSkills,
       pluginBusyRef: this._pluginBusyRef,
       agentRows: this._agentRows,
       mcpRows: this._mcpRows,

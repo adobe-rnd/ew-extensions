@@ -31,6 +31,7 @@ import {
   uninstallPlugin,
   fetchMarketplaceCatalog,
   __resetMarketplaceCatalogCacheForTests,
+  fetchMarketplacePluginSkills,
   parseMarketplaceSourceInput,
   loadMarketplaceSources,
   addMarketplaceSource,
@@ -1157,5 +1158,56 @@ describe('CMA harness resolution (ew.coworker=cma + entitlement)', () => {
     expect(await resolveCmaHarness({ 'ew.coworker': 'true' })).to.equal(false);
     expect(await resolveCmaHarness({ 'ew.coworker': 'CMA' })).to.equal(false);
     expect(await resolveCmaHarness({})).to.equal(false);
+  });
+});
+
+describe('fetchMarketplacePluginSkills', () => {
+  let originalFetch;
+  beforeEach(() => {
+    originalFetch = window.fetch;
+    __resetMarketplaceCatalogCacheForTests();
+  });
+  afterEach(() => { window.fetch = originalFetch; });
+
+  const src = { sourceOwner: 'adobe', sourceRepo: 'skills', sourcePath: './plugins/aem/p1' };
+
+  it('lists skills under <source>/skills/*/SKILL.md with frontmatter name and description', async () => {
+    const urls = [];
+    window.fetch = async (url) => {
+      urls.push(url);
+      if (url.includes('/git/trees/main')) {
+        return {
+          ok: true,
+          json: async () => ({
+            tree: [
+              { path: 'plugins/aem/p1/skills/alpha/SKILL.md' },
+              { path: 'plugins/aem/p1/skills/alpha/ref.md' },
+              { path: 'plugins/aem/p1/skills/beta/nested/SKILL.md' },
+              { path: 'plugins/aem/p2/skills/gamma/SKILL.md' },
+            ],
+          }),
+        };
+      }
+      if (url.endsWith('/alpha/SKILL.md')) {
+        return { ok: true, text: async () => '---\nname: Alpha\ndescription: Does alpha things\n---\n# A' };
+      }
+      return { ok: false, status: 404 };
+    };
+    const result = await fetchMarketplacePluginSkills(src);
+    expect(result).to.deep.equal({ ok: true, skills: [{ name: 'Alpha', description: 'Does alpha things' }] });
+    expect(urls[1]).to.equal('https://raw.githubusercontent.com/adobe/skills/main/plugins/aem/p1/skills/alpha/SKILL.md');
+  });
+
+  it('returns ok:false when the repo tree is unavailable (e.g. rate limited)', async () => {
+    window.fetch = async () => ({ ok: false, status: 403 });
+    expect(await fetchMarketplacePluginSkills(src)).to.deep.equal({ ok: false, skills: [] });
+  });
+
+  it('rejects unsafe source paths without fetching', async () => {
+    let called = false;
+    window.fetch = async () => { called = true; return { ok: false }; };
+    const result = await fetchMarketplacePluginSkills({ ...src, sourcePath: '../../etc' });
+    expect(result.ok).to.equal(false);
+    expect(called).to.equal(false);
   });
 });

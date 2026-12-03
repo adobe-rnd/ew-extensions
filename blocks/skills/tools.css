@@ -181,7 +181,6 @@
 .mcp-tools-section .mcp-tools-actions {
   display: flex;
   gap: var(--s2-spacing-100);
-  margin-top: var(--s2-spacing-100);
 }
 
 /* ─── MCP server info (read-only built-in view) ─────────────────────────────── */
