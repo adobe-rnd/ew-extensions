@@ -8,6 +8,7 @@ import {
   isComplete,
   parseWelcomeBlock,
   getContentUrl,
+  getTransferUrl,
   DEFAULT_CONTENT_URL,
 } from '../../../tools/welcome/utils.js';
 
@@ -234,6 +235,25 @@ describe('getContentUrl', () => {
   it('returns the default when no content param is present', () => {
     expect(getContentUrl('')).to.equal(DEFAULT_CONTENT_URL);
     expect(getContentUrl('?foo=bar')).to.equal(DEFAULT_CONTENT_URL);
+  });
+
+  describe('getTransferUrl', () => {
+    it('passes the current site preview in the transfer query', () => {
+      const url = getTransferUrl({ org: 'aemcoder', repo: 'migrated', path: '/products' });
+      expect(url).to.equal('https://aemcoder.adobe.io/transfer?fromPreviewUrl=https%3A%2F%2Fmain--migrated--aemcoder.aem.page');
+    });
+
+    it('uses the editor site branch rather than the plugin ref', () => {
+      const url = new URL(getTransferUrl({
+        org: 'aemcoder', site: 'migrated', branch: 'Feature/Review', ref: 'aemsitestrail',
+      }));
+      expect(url.searchParams.get('fromPreviewUrl')).to.equal('https://feature-review--migrated--aemcoder.aem.page');
+    });
+
+    it('does not link without a valid site context', () => {
+      expect(getTransferUrl()).to.be.null;
+      expect(getTransferUrl({ org: 'aemcoder', repo: 'migrated.example/path' })).to.be.null;
+    });
   });
 
   it('returns the content param when it is a valid https URL', () => {

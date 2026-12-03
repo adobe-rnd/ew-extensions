@@ -72,6 +72,20 @@ welcome-app .ob-cta-btn:hover:not(:disabled) {
   background: white;
 }
 
+welcome-app .ob-transfer-btn {
+  background: #3b63fb;
+  color: white;
+}
+
+welcome-app .ob-cta-btn.ob-transfer-btn:hover {
+  background: #274dea;
+}
+
+welcome-app .ob-transfer-btn:focus-visible {
+  outline: 2px solid #274dea;
+  outline-offset: 2px;
+}
+
 /* Step dot indicator */
 
 welcome-app .ob-step-dots {

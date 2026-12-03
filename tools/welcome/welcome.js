@@ -8,6 +8,7 @@ import {
   isComplete,
   parseWelcomeBlock,
   getContentUrl,
+  getTransferUrl,
 } from './utils.js';
 
 class WelcomeApp extends LitElement {
@@ -19,6 +20,7 @@ class WelcomeApp extends LitElement {
     _activeStep: { state: true },
     _completedSteps: { state: true },
     _done: { state: true },
+    _transferUrl: { state: true },
   };
 
   constructor() {
@@ -38,7 +40,10 @@ class WelcomeApp extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     this._loadContent();
-    DA_SDK.then(({ actions }) => { this._actions = actions; });
+    DA_SDK.then(({ actions, context }) => {
+      this._actions = actions;
+      this._transferUrl = getTransferUrl(context);
+    });
   }
 
   async _loadContent() {
@@ -213,7 +218,15 @@ class WelcomeApp extends LitElement {
           ${showDots ? this._renderStepDots() : ''}
           ${heroContent}
         </div>
-        <div class="ob-bottom-card">${this._renderLessonsList()}</div>
+        <div class="ob-bottom-card">
+          ${this._renderLessonsList()}
+          ${this._transferUrl ? html`
+            <div class="ob-lessons-card">
+              <a class="ob-cta-btn ob-transfer-btn" href=${this._transferUrl} target="_blank"
+                rel="noopener noreferrer" aria-label="Make it Yours (opens in a new tab)">Make it Yours</a>
+            </div>
+          ` : ''}
+        </div>
       </div>`;
   }
 }

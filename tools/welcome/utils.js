@@ -18,6 +18,17 @@ export function getContentUrl(search = '') {
   return DEFAULT_CONTENT_URL;
 }
 
+export function getTransferUrl({ org, repo, site = repo, branch = 'main' } = {}) {
+  const isHostPart = (value) => typeof value === 'string' && /^[a-z0-9][a-z0-9-]*$/i.test(value);
+  const ref = typeof branch === 'string' && branch.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+  if (![org, site, ref].every(isHostPart)) return null;
+
+  const previewUrl = `https://${ref}--${site.toLowerCase()}--${org.toLowerCase()}.aem.page`;
+  const transferUrl = new URL('https://aemcoder.adobe.io/transfer');
+  transferUrl.searchParams.set('fromPreviewUrl', previewUrl);
+  return transferUrl.href;
+}
+
 export function storageKey(url) {
   return `da-onboarding-${url}`;
 }
