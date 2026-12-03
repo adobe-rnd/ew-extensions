@@ -62,6 +62,7 @@ import {
   BUILTIN_AGENTS,
   BUILTIN_TOOL_IDS,
   FRESH_FORM_STATE,
+  HIDDEN_TABS,
   STATUS,
   STATUS_TYPE,
   TAB_CONTEXT,
@@ -389,7 +390,7 @@ class NxSkillsEditor extends LitElement {
     // (_restoreNavState, which also reopens a detail/item) still runs later in
     // updated(); this just prevents the visible Skills→tab jump.
     const savedTab = history.state?.skillsEditorTab;
-    if (savedTab && savedTab !== this._catalogTab) this._catalogTab = savedTab;
+    if (savedTab && !HIDDEN_TABS.has(savedTab) && savedTab !== this._catalogTab) this._catalogTab = savedTab;
     history.replaceState({ ...history.state, skillsEditorTab: this._catalogTab }, '');
   }
 
@@ -615,7 +616,7 @@ class NxSkillsEditor extends LitElement {
 
     const { tab, editorOpen, itemType, itemId } = payload;
 
-    if (tab) this._catalogTab = tab;
+    if (tab && !HIDDEN_TABS.has(tab)) this._catalogTab = tab;
 
     if (!editorOpen) return;
 
@@ -973,7 +974,7 @@ class NxSkillsEditor extends LitElement {
 
   _onPopstate(e) {
     const { skillsEditorTab } = e.state || {};
-    if (!skillsEditorTab) return;
+    if (!skillsEditorTab || HIDDEN_TABS.has(skillsEditorTab)) return;
 
     // Snapshot current dirty edits before leaving
     if (this._isFormDirty) this._dirtyForms[this._catalogTab] = this._captureForm();

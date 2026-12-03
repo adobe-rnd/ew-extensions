@@ -556,7 +556,7 @@ describe('AO / bridge backend switch', () => {
     });
 
     it('uploadSkillFileToAo passes scope:org in the multipart body when requested', async () => {
-      const file = new File(['# Body'], 'my-skill.md', { type: 'text/markdown' });
+      const file = new File(['---\nname: my-skill\n---\n# Body'], 'my-skill.md', { type: 'text/markdown' });
       const calls = trackFetch(() => ({ ok: true, json: async () => ({ id: 'skill-uuid-3' }) }));
       const result = await uploadSkillFileToAo(file, 'org');
       expect(result.ok).to.be.true;

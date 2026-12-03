@@ -7,6 +7,7 @@ import {
   BUILTIN_TOOL_DETAILS,
   BUILTIN_TOOL_IDS,
   CATALOG_TABS,
+  HIDDEN_TABS,
   CATEGORY_OPTIONS,
   KNOWN_CATEGORY_CLASSES,
   STATUS,
@@ -69,7 +70,7 @@ function editorTitle(vm, tab) {
   if (tab === TAB_MCPS) {
     if (vm.viewingMcpServerId && !vm.editingMcpKey) return vm.viewingMcpServerId;
     if (vm.editingMcpKey) return `Edit: ${vm.editingMcpKey}`;
-    return 'Register MCP Server';
+    return 'Add Server';
   }
   if (tab === TAB_MEMORY) return 'Project Memory';
   return '';
@@ -171,17 +172,16 @@ function renderSkillCard(vm, id) {
       @keydown=${(e) => vm.onCardKeydown(e, () => vm.onViewSkill(id))}
     >
       <header class="plugin-card-top">
-        <span class="plugin-card-pill">${SKILL_ICON}</span>
+        <span class="plugin-card-pill ${isPersonal ? 'is-personal' : ''}">${SKILL_ICON}</span>
         <div class="plugin-card-identity">
           <span class="plugin-card-name">${displayName}</span>
         </div>
       </header>
+      <p class="plugin-card-desc">${vm.skillDescriptions[id] || ''}</p>
       <footer class="plugin-card-meta">
-        ${usedBy.length ? html`
-          ${usedBy.map((name) => html`<span class="plugin-card-count">⚡ ${name}</span>`)}
-        ` : nothing}
-        ${isPersonal ? html`<span class="plugin-card-badge">Personal</span>` : nothing}
-        <span class="plugin-card-count" title="Line count">${lineCount} lines</span>
+        ${isPersonal ? html`<span class="plugin-card-badge is-personal">Personal</span>` : nothing}
+        ${usedBy.map((name) => html`<span class="plugin-card-count">⚡ ${name}</span>`)}
+        ${lineCount ? html`<span class="plugin-card-count is-end" title="Line count">${lineCount} lines</span>` : nothing}
       </footer>
     </article>
   `;
@@ -207,13 +207,14 @@ function renderSkillRow(vm, id) {
       <div class="catalog-row-body">
         <div class="catalog-row-title-line">
           <span class="catalog-row-name">${displayName}</span>
-          ${isPersonal ? html`<span class="catalog-row-meta">Personal</span>` : nothing}
+          ${isPersonal ? html`<span class="plugin-card-badge is-personal">Personal</span>` : nothing}
           ${usedBy.length ? html`
             <span class="catalog-row-meta">⚡ ${usedBy[0]}${usedBy.length > 1 ? ` +${usedBy.length - 1}` : ''}</span>
           ` : nothing}
         </div>
+        ${vm.skillDescriptions[id] ? html`<span class="catalog-row-desc">${vm.skillDescriptions[id]}</span>` : nothing}
       </div>
-      <span class="catalog-row-meta" title="Line count">${lineCount} lines</span>
+      ${lineCount ? html`<span class="catalog-row-meta" title="Line count">${lineCount} lines</span>` : nothing}
       ${DRILL_CHEVRON}
     </div>
   `;
@@ -363,7 +364,6 @@ function renderPluginDetail(vm) {
   const title = agent.label || agent.name || agent.preset?.name || agent.id;
   const description = agent.description || agent.preset?.description || '';
   const skillIds = agentSkillIds(agent);
-  const isGrid = vm.catalogViewMode === 'grid';
 
   return html`
     <div class="skill-detail">
@@ -389,20 +389,13 @@ function renderPluginDetail(vm) {
 
       ${skillIds.length ? html`
         <div class="plugin-detail-skills">
-          <div class="plugin-detail-skills-header">
-            <span class="skill-detail-section-label">Skills ${skillIds.length}</span>
-            ${renderViewToggle(vm)}
-          </div>
-          ${isGrid ? html`
-            <div class="plugin-grid">${skillIds.map((id) => renderSkillCard(vm, id))}</div>
-          ` : html`
-            <div class="catalog-list">${skillIds.map((id) => renderSkillRow(vm, id))}</div>
-          `}
+          <h3 class="detail-section-h">Skills <span class="detail-section-count">${skillIds.length}</span></h3>
+          <div class="catalog-list">${skillIds.map((id) => renderSkillRow(vm, id))}</div>
         </div>
       ` : nothing}
 
       <div class="plugin-detail-skills">
-        <span class="skill-detail-section-label">Dependencies</span>
+        <h3 class="detail-section-h">Dependencies</h3>
         ${renderDepTree(vm, agent, isBuiltin)}
       </div>
     </div>
@@ -411,7 +404,9 @@ function renderPluginDetail(vm) {
 
 // ─── tab items (static, computed once at module load) ─────────────────────────
 
-const TAB_ITEMS = CATALOG_TABS.map((t) => ({ ...t, icon: TAB_ICON_MAP[t.id] }));
+const TAB_ITEMS = CATALOG_TABS
+  .filter((t) => !HIDDEN_TABS.has(t.id))
+  .map((t) => ({ ...t, icon: TAB_ICON_MAP[t.id] }));
 
 // Split-left glyph — same asset and relative path the canvas header uses, so it
 // resolves against the da-live page origin (no inlined SVG, no da-nx dependency).
@@ -506,6 +501,18 @@ function renderDetailView(vm) {
     `;
   }
 
+  const mcpDrillDown = isMcp && vm.viewingMcpServerId && !vm.editingMcpKey;
+  if (mcpDrillDown) {
+    return html`
+      <div class="detail-view">
+        <button type="button" class="detail-back-btn"
+          @click=${() => vm.onCloseEditor()}
+        >${BACK_ARROW_ICON}<span>${TAB_LABEL_MAP[tab] || 'Integrations'}</span></button>
+        ${renderMcpDetail(vm)}
+      </div>
+    `;
+  }
+
   const pluginDrillDown = isAgent && vm.isAgentViewTools && vm.selectedAgentId;
   if (pluginDrillDown) {
     return html`
@@ -545,10 +552,7 @@ function renderDetailView(vm) {
         ${isPrompt ? renderPromptForm(vm) : nothing}
         ${isMcp && (vm.editingMcpKey || !vm.viewingMcpServerId)
       ? renderMcpForm(vm) : nothing}
-        ${isMcp && vm.viewingMcpServerId && !vm.editingMcpKey
-      ? renderMcpServerInfo(vm) : nothing}
-        ${isMcp && (vm.viewingMcpServerId || vm.editingMcpKey)
-      ? renderMcpToolsList(vm) : nothing}
+        ${isMcp && vm.editingMcpKey ? renderMcpToolsList(vm) : nothing}
         ${isMemory ? html`
           <p class="form-hint">.da/agent/memory.md</p>
           ${renderMemoryContent(vm)}
@@ -572,11 +576,37 @@ function renderMarketplaceTabContent(vm) {
   return renderMarketplaceCatalog(vm);
 }
 
+function catalogCount(vm, tab) {
+  if (tab === TAB_SKILLS) return { label: 'Installed', n: Object.keys(vm.skills).length };
+  if (tab === TAB_MCPS && vm.mcpCma != null) {
+    const n = (vm.mcpCma ? (vm.builtinMcpServers || []).length : BUILTIN_MCP_SERVERS.length)
+      + (vm.mcpRows || []).length;
+    return { label: 'Connected', n };
+  }
+  return null;
+}
+
+function renderNewButton(vm, tab) {
+  const action = TAB_ACTIONS[tab];
+  if (!action) return nothing;
+  return html`
+    <button type="button" class="new-btn"
+      ?disabled=${action.disabled
+        || (action.canWriteKey && !vm[action.canWriteKey])
+        || (action.requiresKey && !vm[action.requiresKey])}
+      @click=${() => {
+    if (action.opener && typeof vm[action.opener] === 'function') vm[action.opener]();
+  }}
+    >${ACTION_ICONS[action.icon] ? html`<span class="new-btn-icon">${ACTION_ICONS[action.icon]}</span>` : nothing}${action.btnLabel}</button>
+  `;
+}
+
 function renderCatalogView(vm) {
   const { catalogTab: tab } = vm;
   const showSearch = [TAB_SKILLS, TAB_PROMPTS, TAB_MCPS].includes(tab);
   const tabLabel = TAB_LABEL_MAP[tab] || '';
   const tabDesc = TAB_DESCRIPTIONS[tab] || '';
+  const count = catalogCount(vm, tab);
 
   return html`
     <div class="catalog-scroll">
@@ -586,29 +616,23 @@ function renderCatalogView(vm) {
             <h2 class="tab-title">${tabLabel}</h2>
             ${tabDesc ? html`<p class="tab-description">${tabDesc}</p>` : nothing}
           </div>
-          ${TAB_ACTIONS[tab] ? html`
-            <button type="button" class="new-btn"
-              ?disabled=${TAB_ACTIONS[tab].disabled
-                || (TAB_ACTIONS[tab].canWriteKey && !vm[TAB_ACTIONS[tab].canWriteKey])
-                || (TAB_ACTIONS[tab].requiresKey && !vm[TAB_ACTIONS[tab].requiresKey])}
-              @click=${() => {
-        const { opener } = TAB_ACTIONS[tab];
-        if (opener && typeof vm[opener] === 'function') vm[opener]();
-      }}
-            >${ACTION_ICONS[TAB_ACTIONS[tab].icon] ? html`<span class="new-btn-icon">${ACTION_ICONS[TAB_ACTIONS[tab].icon]}</span>` : nothing}${TAB_ACTIONS[tab].btnLabel}</button>
-          ` : nothing}
+          ${showSearch ? nothing : renderNewButton(vm, tab)}
         </div>
+        ${count ? html`<span class="count-badge">${count.label}: ${count.n}</span>` : nothing}
       </header>
       ${showSearch ? html`
-        <div class="list-search">
-          ${SEARCH_ICON}
-          <input
-            type="search"
-            placeholder="Search ${tabLabel.toLowerCase()}…"
-            aria-label="Search ${tabLabel.toLowerCase()}"
-            .value=${vm.promptSearch}
-            @input=${(e) => vm.setPromptSearch(e.target.value)}
-          >
+        <div class="search-row">
+          <div class="list-search">
+            ${SEARCH_ICON}
+            <input
+              type="search"
+              placeholder="Search ${tabLabel.toLowerCase()}…"
+              aria-label="Search ${tabLabel.toLowerCase()}"
+              .value=${vm.promptSearch}
+              @input=${(e) => vm.setPromptSearch(e.target.value)}
+            >
+          </div>
+          ${renderNewButton(vm, tab)}
         </div>
       ` : nothing}
       ${tab === TAB_SKILLS ? renderSkillsCatalog(vm) : nothing}
@@ -675,19 +699,28 @@ export function renderAgentForm(vm) {
 export function renderPromptForm(vm) {
   return html`
     <form class="form" @submit=${(e) => e.preventDefault()}>
-      <input type="text" placeholder="Title" aria-label="Prompt title"
-        .value=${vm.formPromptTitle}
-        @input=${(e) => vm.setFormPromptTitle(e.target.value)}
-      >
-      <input type="text" placeholder="Category (e.g. Review, Workflow…)" aria-label="Prompt category"
-        list="category-list"
-        .value=${vm.formPromptCategory}
-        @input=${(e) => vm.setFormPromptCategory(e.target.value)}
-      >
-      <input type="url" placeholder="Icon URL" aria-label="Prompt icon URL"
-        .value=${vm.formPromptIcon}
-        @input=${(e) => vm.setFormPromptIcon(e.target.value)}
-      >
+      <label class="form-field">
+        <span class="form-label">Title</span>
+        <input type="text" placeholder="Title" aria-label="Prompt title"
+          .value=${vm.formPromptTitle}
+          @input=${(e) => vm.setFormPromptTitle(e.target.value)}
+        >
+      </label>
+      <label class="form-field">
+        <span class="form-label">Category</span>
+        <input type="text" placeholder="Category (e.g. Review, Workflow…)" aria-label="Prompt category"
+          list="category-list"
+          .value=${vm.formPromptCategory}
+          @input=${(e) => vm.setFormPromptCategory(e.target.value)}
+        >
+      </label>
+      <label class="form-field">
+        <span class="form-label">Icon URL</span>
+        <input type="url" placeholder="https://…" aria-label="Prompt icon URL"
+          .value=${vm.formPromptIcon}
+          @input=${(e) => vm.setFormPromptIcon(e.target.value)}
+        >
+      </label>
       <datalist id="category-list">
         ${CATEGORY_OPTIONS.map((c) => html`<option value=${c}></option>`)}
       </datalist>
@@ -850,20 +883,56 @@ export function renderMcpForm(vm) {
   `;
 }
 
-export function renderMcpServerInfo(vm) {
-  const serverId = vm.viewingMcpServerId;
+function mcpServerById(vm, serverId) {
   const builtin = BUILTIN_MCP_SERVERS.find((s) => s.id === serverId);
   const bridge = (vm.builtinMcpServers || []).find((s) => s.id === serverId);
-  const server = builtin || bridge;
+  let scope = 'Built-in';
+  if (!builtin && bridge?.scope === 'user') scope = 'Personal';
+  else if (!builtin && bridge?.scope === 'org') scope = 'Org';
+  return { server: builtin || bridge, bridge, scope };
+}
+
+export function renderMcpServerInfo(vm) {
+  const { server, scope } = mcpServerById(vm, vm.viewingMcpServerId);
   if (!server) return nothing;
-  // Scope-aware badge: agent/preset → built-in; user → personal; org → org.
-  let label = 'built-in';
-  if (!builtin && bridge?.scope === 'user') label = 'personal';
-  else if (!builtin && bridge?.scope === 'org') label = 'org';
   return html`
-    <div class="mcp-server-info">
-      <p class="mcp-server-desc">${server.description || server.url || ''}</p>
-      <span class="badge">${label}</span>
+    <dl class="detail-props">
+      ${server.url ? html`<div><dt>Source</dt><dd>${server.url}</dd></div>` : nothing}
+      ${server.description && server.description !== server.url
+    ? html`<div><dt>Description</dt><dd>${server.description}</dd></div>` : nothing}
+      <div><dt>Scope</dt><dd>${scope}</dd></div>
+    </dl>
+  `;
+}
+
+function renderMcpDetail(vm) {
+  const serverId = vm.viewingMcpServerId;
+  const { server, bridge, scope } = mcpServerById(vm, serverId);
+  if (!server) return html`<div class="empty">Integration not found.</div>`;
+  const removable = Boolean(bridge && (bridge.scope === 'user' || bridge.scope === 'org'));
+  return html`
+    <div class="skill-detail">
+      <header class="skill-detail-header">
+        <div class="skill-detail-identity">
+          <span class="skill-detail-icon">${MCP_ICON}</span>
+          <div>
+            <span class="skill-detail-name">${serverId}<span class="detail-name-meta">HTTP</span></span>
+            <span class="plugin-card-badge is-${scope.toLowerCase().replace(/[^a-z]/g, '')}">${scope}</span>
+          </div>
+        </div>
+        ${removable ? html`
+          <div class="skill-detail-actions">
+            <button type="button" class="skill-detail-action-btn is-negative"
+              ?disabled=${vm.isSaveBusy}
+              @click=${() => vm.onDeleteMcpDirect({ key: bridge.key || bridge.id })}
+            >Remove</button>
+          </div>
+        ` : nothing}
+      </header>
+      <hr class="detail-divider">
+      ${renderMcpServerInfo(vm)}
+      <hr class="detail-divider">
+      ${renderMcpToolsList(vm)}
     </div>
   `;
 }
@@ -920,7 +989,7 @@ export function renderMcpToolsList(vm) {
 
   return html`
     <div class="mcp-tools-section">
-      <h4 class="tools-selector-heading">Tools (${tools.length})</h4>
+      <h3 class="detail-section-h">Tools <span class="detail-section-count">${tools.length}</span></h3>
       ${tools.length > 6 ? html`
         <input type="search" class="tools-search-input"
           placeholder="Filter tools…" aria-label="Filter tools"
@@ -949,22 +1018,14 @@ export function renderMcpToolsList(vm) {
       : html`
           <ul class="tools-group-list" aria-label="Tools for ${serverId}">
             ${filtered.map((t) => {
-        const key = `${serverId}/${t.name}`;
-        const isEnabled = overrides[key] !== false;
+        // Per-tool toggles were dropped from the UI; a tool already disabled
+        // via the config sheet still shows as such.
+        const isEnabled = overrides[`${serverId}/${t.name}`] !== false;
         return html`
-                <li class="tool-item ${isEnabled ? 'is-active' : ''}">
-                  <label class="tool-label-wrap" title=${t.name}>
-                    <input type="checkbox" class="tool-checkbox"
-                      .checked=${isEnabled}
-                      @change=${(e) => vm.onToggleToolEnabled(serverId, t.name, e.target.checked)}
-                    >
-                    <div class="tool-text">
-                      <span class="tool-label">${t.name}</span>
-                      ${t.description ? html`
-                        <span class="tool-desc">${t.description}</span>
-                      ` : nothing}
-                    </div>
-                  </label>
+                <li class="tool-item ${isEnabled ? 'is-active' : 'is-disabled'}" title=${t.name}>
+                  <span class="tool-label">${t.name}</span>
+                  ${!isEnabled ? html`<span class="plugin-card-badge is-builtin">Disabled</span>` : nothing}
+                  ${t.description ? html`<span class="tool-desc">${t.description}</span>` : nothing}
                 </li>
               `;
       })}
@@ -1122,12 +1183,12 @@ export function renderSkillsCatalog(vm) {
         class="filter-chip ${vm.catalogFilter === 'all' ? 'is-active' : ''}"
         aria-pressed=${vm.catalogFilter === 'all' ? 'true' : 'false'}
         @click=${() => vm.setCatalogFilter('all')}
-      >All</button>
+      >All (${ids.length})</button>
       <button type="button"
         class="filter-chip ${vm.catalogFilter === 'personal' ? 'is-active' : ''}"
         aria-pressed=${vm.catalogFilter === 'personal' ? 'true' : 'false'}
         @click=${() => vm.setCatalogFilter('personal')}
-      >Personal</button>
+      >Personal (${ids.filter((id) => vm.skillScopes[id] === AO_SCOPE_PERSONAL).length})</button>
       ${renderViewToggle(vm)}
     </div>
     ${!filtered.length ? html`<div class="empty">No skills found</div>` : nothing}
@@ -1328,13 +1389,13 @@ function renderMcpCard(vm, s, isBuiltin) {
         <span class="plugin-card-pill">${MCP_ICON}</span>
         <div class="plugin-card-identity">
           <span class="plugin-card-name">${key || '(unnamed)'}</span>
-          <span class="plugin-card-source" title=${desc || nothing}>${desc}</span>
         </div>
-        ${transport ? html`<span class="plugin-card-badge">${transport}</span>` : nothing}
       </header>
+      ${desc ? html`<p class="plugin-card-desc plugin-card-url" title=${desc}>${desc}</p>` : nothing}
       <footer class="plugin-card-meta">
-        <span class="skill-detail-badge plugin-card-badge">${scopeLabel}</span>
-        <span class="plugin-card-count">${toolCount} tools</span>
+        <span class="plugin-card-badge is-${scopeLabel.toLowerCase().replace(/[^a-z]/g, '')}">${scopeLabel}</span>
+        ${transport ? html`<span class="plugin-card-count">${transport}</span>` : nothing}
+        <span class="plugin-card-count is-end">${toolCount} ${toolCount === 1 ? 'tool' : 'tools'}</span>
         ${canDelete ? html`
           <button type="button" class="plugin-card-action is-uninstall"
             aria-label="Delete MCP server ${key}"
@@ -1634,7 +1695,7 @@ export function renderMarketplacePluginDetail(vm) {
         <div class="skill-detail-identity">
           <span class="skill-detail-icon">${view.isAdobe ? ADOBE_LOGO : PLUGIN_ICON}</span>
           <div>
-            <span class="skill-detail-name">${view.name}</span>
+            <span class="skill-detail-name">${view.name}${view.version ? html`<span class="detail-name-meta">v${view.version}</span>` : nothing}${view.isInstalled ? html`<span class="plugin-detail-tag ${view.enabled ? 'is-ok' : ''}">${view.enabled ? 'Active' : 'Disabled'}</span>` : nothing}</span>
             ${view.sourceOwner ? html`<span class="plugin-detail-source">
               ${view.sourceOwner}/${view.sourceRepo}${view.builtIn ? html` <span class="plugin-src-builtin">Built-in</span>` : nothing}
             </span>` : nothing}
@@ -1642,20 +1703,18 @@ export function renderMarketplacePluginDetail(vm) {
         </div>
         <div class="skill-detail-actions">
           ${view.isInstalled ? html`
-            <button type="button" class="plugin-card-action" ?disabled=${isBusy}
+            <button type="button" class="skill-detail-action-btn" ?disabled=${isBusy}
               @click=${() => vm.onTogglePlugin(ref, !view.enabled)}>${view.enabled ? 'Disable' : 'Enable'}</button>
             <button type="button" class="skill-detail-action-btn is-negative" ?disabled=${isBusy}
               @click=${() => vm.onUninstallPlugin(ref)}>Uninstall</button>
           ` : html`
-            <button type="button" class="plugin-card-action" ?disabled=${isBusy}
+            <button type="button" class="skill-detail-action-btn is-accent" ?disabled=${isBusy}
               @click=${() => vm.onInstallPlugin({ name: view.name, description: view.description, version: view.version, author: view.author, repository: view.repository })}>Install</button>
           `}
         </div>
       </header>
       <div class="plugin-detail-meta">
-        ${view.version ? html`<span class="plugin-detail-tag">v${view.version}</span>` : nothing}
         ${authorText ? html`<span class="plugin-detail-tag">by ${authorText}</span>` : nothing}
-        ${view.isInstalled ? html`<span class="plugin-detail-tag">${view.enabled ? 'Enabled' : 'Disabled'}</span>` : nothing}
         ${view.isInstalled && !view.resolved ? html`<span class="plugin-detail-tag is-warn">Not yet available</span>` : nothing}
         ${view.isInstalled && view.resolved ? html`<span class="plugin-detail-tag">${view.skillCount} Skill${view.skillCount === 1 ? '' : 's'}${view.mcpCount ? ` \u00b7 ${view.mcpCount} MCP${view.mcpCount === 1 ? '' : 's'}` : ''}</span>` : nothing}
       </div>

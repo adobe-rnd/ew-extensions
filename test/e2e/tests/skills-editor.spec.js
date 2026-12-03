@@ -29,7 +29,7 @@ const HAS_AUTH = process.env.DA_AUTH_OK === '1';
  * Minimum required catalog tabs. The test reads actual tab names from the DOM
  * so it can't go stale, but we still assert these are present at minimum.
  */
-const REQUIRED_TAB_NAMES = ['Skills', 'Prompts', 'Agents', 'MCPs', 'Memory', 'Experience Context'];
+const REQUIRED_TAB_NAMES = ['Skills', 'Prompts', 'Agents', 'Integrations', 'Experience Context'];
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -174,7 +174,7 @@ test.describe('Top-nav pill UI', () => {
     await expect(page.getByRole('button', { name: 'Open Assistant' })).toBeVisible();
 
     // All catalog tabs visible
-    for (const name of ['Prompts', 'Agents', 'Skills', 'MCPs', 'Memory', 'Experience Context']) {
+    for (const name of ['Prompts', 'Agents', 'Skills', 'Integrations', 'Experience Context']) {
       await expect(page.getByRole('tab', { name })).toBeVisible();
     }
     await expect(page.getByRole('tab', { name: 'Enterprise Context', exact: true })).not.toBeAttached();
@@ -783,13 +783,13 @@ test.describe('Agents', () => {
 
 // ─── MCPs ────────────────────────────────────────────────────────────────────
 
-test.describe('MCPs', () => {
+test.describe('Integrations', () => {
   test('MCPs tab shows built-in MCP servers', async ({ page }) => {
     test.setTimeout(30000);
     await page.goto(getSkillsLabURL(TEST_ORG, TEST_SITE));
     await waitForReady(page);
 
-    await page.getByRole('tab', { name: 'MCPs' }).click();
+    await page.getByRole('tab', { name: 'Integrations' }).click();
 
     const catalog = page.getByRole('region', { name: 'Catalog' });
     await expect(catalog.getByTestId('mcp-builtin-card').first()).toBeVisible({ timeout: 10000 });
@@ -800,7 +800,7 @@ test.describe('MCPs', () => {
     await page.goto(getSkillsLabURL(TEST_ORG, TEST_SITE));
     await waitForReady(page);
 
-    await page.getByRole('tab', { name: 'MCPs' }).click();
+    await page.getByRole('tab', { name: 'Integrations' }).click();
 
     const builtinCard = page.getByTestId('mcp-builtin-card').first();
     await expect(builtinCard).toBeVisible({ timeout: 10000 });
@@ -812,12 +812,12 @@ test.describe('MCPs', () => {
     await page.goto(getSkillsLabURL(TEST_ORG, TEST_SITE));
     await waitForReady(page);
 
-    await page.getByRole('tab', { name: 'MCPs' }).click();
-    await page.getByRole('button', { name: '+ Register MCP' }).click();
+    await page.getByRole('tab', { name: 'Integrations' }).click();
+    await page.getByRole('button', { name: '+ Add server' }).click();
 
     // Detail view opens in "Register MCP Server" mode — no editing label
     await expect(page.locator('.detail-view')).toBeVisible({ timeout: 5000 });
-    await expect(page.locator('.editor-title')).toContainText('Register MCP Server');
+    await expect(page.locator('.editor-title')).toContainText('Add Server');
     await expect(page.getByLabel('MCP server id')).toBeVisible();
     await expect(page.getByLabel('MCP server URL')).toBeVisible();
     await expect(page.getByLabel('MCP server description')).toBeVisible();
@@ -828,8 +828,8 @@ test.describe('MCPs', () => {
     await page.goto(getSkillsLabURL(TEST_ORG, TEST_SITE));
     await waitForReady(page);
 
-    await page.getByRole('tab', { name: 'MCPs' }).click();
-    await page.getByRole('button', { name: '+ Register MCP' }).click();
+    await page.getByRole('tab', { name: 'Integrations' }).click();
+    await page.getByRole('button', { name: '+ Add server' }).click();
 
     await expect(page.getByLabel('MCP server description')).toBeVisible({ timeout: 5000 });
   });
@@ -844,7 +844,7 @@ test.describe('MCPs', () => {
     await page.goto(getSkillsLabURL(TEST_ORG, TEST_SITE));
     await waitForReady(page);
 
-    await page.getByRole('tab', { name: 'MCPs' }).click();
+    await page.getByRole('tab', { name: 'Integrations' }).click();
 
     // Open editor for an existing custom MCP via ⋮ → Edit
     const customCard = page.getByTestId('mcp-card').first();
@@ -857,8 +857,8 @@ test.describe('MCPs', () => {
     await expect(page.locator('.editor-title')).toContainText('Edit:');
 
     // Now click "+ Register MCP" — editor title must switch to Register mode
-    await page.getByRole('button', { name: '+ Register MCP' }).click();
-    await expect(page.locator('.editor-title')).toContainText('Register MCP Server');
+    await page.getByRole('button', { name: '+ Add server' }).click();
+    await expect(page.locator('.editor-title')).toContainText('Add Server');
     await expect(page.getByLabel('MCP server id')).not.toHaveAttribute('readonly');
   });
 
@@ -868,7 +868,7 @@ test.describe('MCPs', () => {
     await page.goto(getSkillsLabURL(TEST_ORG, TEST_SITE));
     await waitForReady(page);
 
-    await page.getByRole('tab', { name: 'MCPs' }).click();
+    await page.getByRole('tab', { name: 'Integrations' }).click();
 
     const customCard = page.getByTestId('mcp-card').first();
     const hasCustom = await customCard.isVisible({ timeout: 2000 }).catch(() => false);
@@ -888,7 +888,7 @@ test.describe('MCPs', () => {
     await page.goto(getSkillsLabURL(TEST_ORG, TEST_SITE));
     await waitForReady(page);
 
-    await page.getByRole('tab', { name: 'MCPs' }).click();
+    await page.getByRole('tab', { name: 'Integrations' }).click();
     const builtinCard = page.getByTestId('mcp-builtin-card').first();
     await expect(builtinCard).toBeVisible({ timeout: 10000 });
     await expect(builtinCard.getByTestId('mcp-delete-btn')).not.toBeVisible();
@@ -904,7 +904,7 @@ test.describe('MCPs', () => {
     await page.goto(getSkillsLabURL(TEST_ORG, TEST_SITE));
     await waitForReady(page);
 
-    await page.getByRole('tab', { name: 'MCPs' }).click();
+    await page.getByRole('tab', { name: 'Integrations' }).click();
     const customCard = page.getByTestId('mcp-card').first();
     await expect(customCard).toBeVisible({ timeout: 10000 });
     await expect(customCard.getByTestId('mcp-delete-btn')).toBeVisible();
@@ -920,7 +920,7 @@ test.describe('MCPs', () => {
     await page.goto(getSkillsLabURL(TEST_ORG, TEST_SITE));
     await waitForReady(page);
 
-    await page.getByRole('tab', { name: 'MCPs' }).click();
+    await page.getByRole('tab', { name: 'Integrations' }).click();
     const customCard = page.getByTestId('mcp-card').first();
     await expect(customCard).toBeVisible({ timeout: 10000 });
 
@@ -943,7 +943,7 @@ test.describe('MCPs', () => {
     await page.goto(getSkillsLabURL(TEST_ORG, TEST_SITE));
     await waitForReady(page);
 
-    await page.getByRole('tab', { name: 'MCPs' }).click();
+    await page.getByRole('tab', { name: 'Integrations' }).click();
     const customCard = page.getByTestId('mcp-card').first();
     await expect(customCard).toBeVisible({ timeout: 10000 });
 
@@ -965,7 +965,7 @@ test.describe('MCPs', () => {
     await page.goto(getSkillsLabURL(TEST_ORG, TEST_SITE));
     await waitForReady(page);
 
-    await page.getByRole('tab', { name: 'MCPs' }).click();
+    await page.getByRole('tab', { name: 'Integrations' }).click();
     const customCard = page.getByTestId('mcp-card').first();
     await expect(customCard).toBeVisible({ timeout: 10000 });
 
@@ -995,7 +995,7 @@ test.describe('Accessibility — keyboard primary actions', () => {
     await page.goto(getSkillsLabURL(TEST_ORG, TEST_SITE));
     await waitForReady(page);
 
-    await page.getByRole('tab', { name: 'MCPs' }).click();
+    await page.getByRole('tab', { name: 'Integrations' }).click();
     const builtinCard = page.getByTestId('mcp-builtin-card').first();
     await expect(builtinCard).toBeVisible({ timeout: 10000 });
 
@@ -1011,7 +1011,7 @@ test.describe('Accessibility — keyboard primary actions', () => {
     await page.goto(getSkillsLabURL(TEST_ORG, TEST_SITE));
     await waitForReady(page);
 
-    await page.getByRole('tab', { name: 'MCPs' }).click();
+    await page.getByRole('tab', { name: 'Integrations' }).click();
     const builtinCard = page.getByTestId('mcp-builtin-card').first();
     await expect(builtinCard).toBeVisible({ timeout: 10000 });
 
@@ -1037,7 +1037,7 @@ test.describe('Accessibility — keyboard primary actions', () => {
 
     await page.goto(getSkillsLabURL(TEST_ORG, TEST_SITE));
     await waitForReady(page);
-    await page.getByRole('tab', { name: 'MCPs' }).click();
+    await page.getByRole('tab', { name: 'Integrations' }).click();
 
     const customCard = page.getByTestId('mcp-card').first();
     await expect(customCard).toBeVisible({ timeout: 10000 });
@@ -1065,7 +1065,7 @@ test.describe('Accessibility — keyboard primary actions', () => {
 
     await page.goto(getSkillsLabURL(TEST_ORG, TEST_SITE));
     await waitForReady(page);
-    await page.getByRole('tab', { name: 'MCPs' }).click();
+    await page.getByRole('tab', { name: 'Integrations' }).click();
 
     const customCard = page.getByTestId('mcp-card').first();
     const moreButton = customCard.getByRole('button', { name: /^More actions for / });
@@ -1296,7 +1296,7 @@ test.describe('Performance UX', () => {
     await waitForReady(page);
     expect(mcpToolsCalls).toBe(0);
 
-    await page.getByRole('tab', { name: 'MCPs' }).click();
+    await page.getByRole('tab', { name: 'Integrations' }).click();
 
     // Wait for the mcp-tools fetch to fire, proving lazy loading works.
     await expect.poll(() => mcpToolsCalls, { timeout: 10000 }).toBeGreaterThan(0);
@@ -1312,7 +1312,8 @@ test.describe('Performance UX', () => {
 
 // ─── Memory ──────────────────────────────────────────────────────────────────
 
-test.describe('Memory', () => {
+// Memory tab is hidden (HIDDEN_TABS in constants.js); re-enable with the tab.
+test.describe.skip('Memory', () => {
   test('Memory tab shows empty state when no memory file exists', async ({ page }) => {
     test.setTimeout(30000);
 
@@ -1424,8 +1425,8 @@ test.describe('Cross-tab regression', () => {
     await waitForReady(page);
 
     // Visit MCPs tab and open the Register MCP editor
-    await page.getByRole('tab', { name: 'MCPs' }).click();
-    await page.getByRole('button', { name: '+ Register MCP' }).click();
+    await page.getByRole('tab', { name: 'Integrations' }).click();
+    await page.getByRole('button', { name: '+ Add server' }).click();
     await expect(page.getByLabel('MCP server id')).toBeVisible({ timeout: 5000 });
 
     // Switch to Skills tab

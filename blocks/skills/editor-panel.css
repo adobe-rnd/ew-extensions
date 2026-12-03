@@ -5,10 +5,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: var(--s2-spacing-100) var(--s2-spacing-200);
-  border-bottom: 1px solid var(--s2-gray-200);
-  min-height: var(--ew-spacing-700);
-  background: light-dark(var(--s2-gray-25), var(--s2-gray-50));
+  padding: var(--s2-spacing-100) var(--s2-spacing-400) var(--s2-spacing-200);
 }
 
 .dirty-notice {
@@ -23,8 +20,8 @@
 
 .editor-title {
   margin: 0;
-  font-size: var(--s2-body-size-m);
-  font-weight: var(--s2-heading-font-weight);
+  font-size: var(--s2-heading-size-m, 24px);
+  font-weight: 700;
   color: var(--s2-gray-900);
 }
 
@@ -37,7 +34,7 @@
 
 .editor-body {
   min-width: 0;
-  padding: var(--s2-spacing-200);
+  padding: var(--s2-spacing-100) var(--s2-spacing-400) var(--s2-spacing-300);
 }
 
 /* ─── form ────────────────────────────────────────────────────────────────────── */
@@ -51,10 +48,10 @@
 .form input:not([type="checkbox"]),
 .form textarea {
   width: 100%;
-  padding: var(--s2-spacing-100);
+  padding: var(--s2-spacing-100) var(--s2-spacing-150, 12px);
   border: 1px solid var(--s2-gray-300);
-  border-radius: var(--s2-corner-radius-200);
-  background: transparent;
+  border-radius: var(--s2-corner-radius-400, 8px);
+  background: light-dark(white, var(--s2-gray-75));
   color: var(--s2-gray-900);
   font-family: inherit;
   font-size: var(--s2-body-size-s);
@@ -90,6 +87,9 @@
 }
 
 .is-suggestion > textarea { border-radius: calc(var(--s2-corner-radius-200) - 2px); }
+
+.form input:not([type="checkbox"]):hover,
+.form textarea:hover { border-color: var(--s2-gray-400); }
 
 .form input:not([type="checkbox"]):focus,
 .form textarea:focus {
@@ -189,8 +189,9 @@
   display: flex;
   flex-direction: column;
   gap: var(--s2-spacing-75);
-  padding: var(--s2-spacing-200) var(--s2-spacing-200);
+  padding: var(--s2-spacing-200) var(--s2-spacing-400);
   border-top: 1px solid var(--s2-gray-200);
+  background: light-dark(white, var(--s2-gray-50));
 }
 
 /* ─── editor actions ──────────────────────────────────────────────────────────── */
@@ -203,54 +204,56 @@
 }
 
 .editor-actions button {
-  padding: var(--s2-spacing-75) var(--s2-spacing-200);
-  border: 1px solid transparent;
-  border-radius: var(--s2-corner-radius-200);
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 var(--s2-spacing-300);
+  border: none;
+  border-radius: 18px;
   font-family: inherit;
-  font-size: var(--s2-body-size-s);
-  font-weight: var(--s2-heading-font-weight);
+  font-size: var(--s2-body-size-m);
+  font-weight: 700;
   cursor: pointer;
   outline: none;
-  transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+  transition: background 0.125s, color 0.125s, transform 0.125s;
 }
 
 .editor-actions button:focus-visible {
-  outline: 2px solid var(--s2-blue-900);
-  outline-offset: 2px;
+  outline: 2px solid var(--s2-blue-800);
+  outline-offset: 4px;
 }
 
 .editor-actions button:disabled {
-  opacity: 0.5;
+  opacity: 0.4;
   cursor: default;
 }
 
+.editor-actions button:active:not(:disabled) { transform: scale(0.97); }
+
 .editor-actions button[data-variant="accent"] {
-  background: var(--s2-gray-200);
-  color: var(--s2-gray-900);
+  background: var(--s2-blue-900);
+  color: white;
 }
 
-.editor-actions button[data-variant="accent"]:hover:not(:disabled) {
-  background: var(--s2-gray-300);
-}
+.editor-actions button[data-variant="accent"]:hover:not(:disabled) { background: var(--s2-blue-1000); }
 
 .editor-actions button[data-variant="secondary"] {
-  background: var(--s2-gray-200);
-  color: var(--s2-gray-900);
+  background: var(--s2-gray-100);
+  color: var(--s2-gray-800);
 }
 
 .editor-actions button[data-variant="secondary"]:hover:not(:disabled) {
-  background: var(--s2-gray-300);
+  background: var(--s2-gray-200);
+  color: var(--s2-gray-900);
 }
 
 .editor-actions button[data-variant="negative"] {
-  background: transparent;
-  color: light-dark(var(--s2-red-900), var(--s2-red-700));
-  border: 1px solid light-dark(var(--s2-red-400), var(--s2-red-600));
+  margin-left: auto;
+  background: var(--s2-red-900);
+  color: white;
 }
 
-.editor-actions button[data-variant="negative"]:hover:not(:disabled) {
-  background: light-dark(var(--s2-red-100), color-mix(in srgb, var(--s2-red-600) 15%, transparent));
-}
+.editor-actions button[data-variant="negative"]:hover:not(:disabled) { background: var(--s2-red-1000, #a41a1a); }
 
 /* ─── status messages ───────────────────────────────────────────────────────── */
 
@@ -362,7 +365,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--s2-spacing-300);
-  padding: var(--s2-spacing-400);
+  padding-block: var(--s2-spacing-200) var(--ew-spacing-700);
 }
 
 .skill-detail-header {
@@ -374,15 +377,23 @@
 
 .skill-detail-identity {
   display: flex;
-  align-items: center;
-  gap: var(--s2-spacing-200);
+  align-items: flex-start;
+  gap: var(--s2-spacing-150, 12px);
+}
+
+.skill-detail-identity > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s2-spacing-100);
 }
 
 .skill-detail-icon {
   flex-shrink: 0;
   display: grid;
   place-items: center;
-  color: var(--s2-gray-600);
+  height: 32px;
+  color: var(--s2-gray-800);
 }
 
 .skill-detail-icon svg {
@@ -391,11 +402,19 @@
 }
 
 .skill-detail-name {
-  display: block;
-  font-size: var(--s2-body-size-l);
-  font-weight: var(--s2-heading-font-weight);
+  display: flex;
+  align-items: center;
+  gap: var(--s2-spacing-100);
+  font-size: var(--s2-heading-size-m, 24px);
+  font-weight: 700;
   color: var(--s2-gray-900);
-  line-height: 1.3;
+  line-height: 32px;
+}
+
+.detail-name-meta {
+  font-size: var(--s2-body-size-m);
+  font-weight: 400;
+  color: var(--s2-gray-700);
 }
 
 .skill-detail-sub {
@@ -414,34 +433,42 @@
 
 .skill-detail-actions {
   display: flex;
-  gap: var(--s2-spacing-75);
+  align-items: center;
+  gap: var(--s2-spacing-150, 12px);
   flex-shrink: 0;
 }
 
 .skill-detail-action-btn {
-  all: unset;
-  cursor: pointer;
-  padding: var(--s2-spacing-75) var(--s2-spacing-200);
-  border-radius: var(--s2-corner-radius-100);
-  font-size: var(--s2-body-size-s);
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 var(--s2-spacing-300);
+  border: none;
+  border-radius: 18px;
+  background: var(--s2-gray-100);
+  font-family: inherit;
+  font-size: var(--s2-body-size-m);
+  font-weight: 700;
   color: var(--s2-gray-800);
-  border: 1px solid var(--s2-gray-300);
-  transition: background 0.15s, border-color 0.15s;
+  cursor: pointer;
+  transition: background 0.125s;
 }
 
-.skill-detail-action-btn:hover {
-  background: var(--s2-gray-100);
-  border-color: var(--s2-gray-400);
-}
+.skill-detail-action-btn:hover { background: var(--s2-gray-200); }
 
 .skill-detail-action-btn.is-negative {
-  color: light-dark(var(--s2-red-900), var(--s2-red-700));
-  border-color: light-dark(var(--s2-red-400), var(--s2-red-600));
+  background: var(--s2-red-900);
+  color: white;
 }
 
-.skill-detail-action-btn.is-negative:hover {
-  background: light-dark(var(--s2-red-100), color-mix(in srgb, var(--s2-red-600) 15%, transparent));
+.skill-detail-action-btn.is-accent {
+  background: var(--s2-blue-900);
+  color: white;
 }
+
+.skill-detail-action-btn.is-accent:hover { background: var(--s2-blue-1000); }
+
+.skill-detail-action-btn.is-negative:hover { background: var(--s2-red-1000, #a41a1a); }
 
 .skill-detail-badge {
   align-self: flex-start;
@@ -464,13 +491,13 @@
 }
 
 .skill-detail-description {
-  padding: var(--s2-spacing-300);
-  border-radius: var(--s2-corner-radius-200);
-  border: 1px solid light-dark(var(--s2-gray-200), var(--s2-gray-100));
-  font-size: var(--s2-body-size-s);
-  color: var(--s2-gray-800);
+  padding: var(--s2-spacing-200) var(--s2-spacing-300);
+  border-radius: 4px;
+  border: 1px solid var(--s2-gray-200);
+  background: var(--s2-gray-100);
+  font-size: var(--s2-body-size-m);
+  color: var(--s2-gray-900);
   line-height: 1.5;
-  white-space: pre-wrap;
 }
 
 .skill-detail-view-md {
@@ -625,7 +652,52 @@
 .plugin-detail-skills {
   display: flex;
   flex-direction: column;
+  gap: var(--s2-spacing-200);
+  padding-top: var(--s2-spacing-300);
+  border-top: 2px solid var(--s2-gray-200);
+}
+
+.detail-divider {
+  width: 100%;
+  margin: 0;
+  border: none;
+  border-top: 2px solid var(--s2-gray-200);
+}
+
+.detail-section-h {
+  display: flex;
+  align-items: baseline;
   gap: var(--s2-spacing-100);
+  margin: 0;
+  font-size: var(--s2-heading-size-s);
+  font-weight: 700;
+  color: var(--s2-gray-900);
+}
+
+.detail-section-count {
+  font-size: var(--s2-body-size-s);
+  font-weight: 400;
+  color: var(--s2-gray-700);
+}
+
+.detail-props {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2-spacing-300);
+  margin: 0;
+}
+
+.detail-props dt {
+  margin-bottom: var(--s2-spacing-75);
+  font-size: var(--s2-body-size-s);
+  color: var(--s2-gray-700);
+}
+
+.detail-props dd {
+  margin: 0;
+  font-size: var(--s2-body-size-m);
+  color: var(--s2-gray-900);
+  overflow-wrap: anywhere;
 }
 
 .plugin-detail-skills-header {
@@ -633,3 +705,10 @@
   align-items: center;
   justify-content: space-between;
 }
+
+/* Align drill-down content with the centered catalog column. */
+.detail-view > :is(.detail-back-btn, .editor-header, .editor-body, .editor-footer, .dirty-notice, .skill-detail) {
+  padding-inline: max(var(--s2-spacing-400), calc((100% - 1696px) / 2));
+}
+
+.detail-view > .editor-header:first-child { padding-top: var(--s2-spacing-500, 32px); }
