@@ -165,6 +165,10 @@ welcome-app .ob-lessons-label {
   margin: 0;
 }
 
+welcome-app .ob-migration-status {
+  overflow-wrap: anywhere;
+}
+
 welcome-app .ob-lessons-list {
   list-style: none;
   padding: 0;

@@ -3,6 +3,7 @@ import { getMigrationConfig, pollMigration } from '../../../tools/welcome/migrat
 
 const EXPERIMENT_ID = '834dd136-d30d-4000-9d51-8925c1dc169c';
 const REPORT_PATH = `/api/experiments/${EXPERIMENT_ID}/replica/report.json`;
+const STATUS_URL = `https://aemcoder.adobe.io/auto/status/${EXPERIMENT_ID}`;
 
 function report(outcome, attempt = 1, facts = {}) {
   return Response.json({
@@ -45,7 +46,7 @@ describe('welcome migration status', () => {
     );
     const responses = [
       Response.json({ error: 'report_not_found' }, { status: 404 }),
-      report('running', 2),
+      report('running', 2, { sourceUrl: 'https://www.example.org:8443/catalog?q=books' }),
       report('ready', 2),
     ];
     const updates = [];
@@ -60,7 +61,7 @@ describe('welcome migration status', () => {
 
       expect(updates).to.deep.equal([
         { state: 'checking' },
-        { state: 'running' },
+        { state: 'running', sourceHostname: 'www.example.org', statusUrl: STATUS_URL },
         { state: 'ready', url: 'https://da.live/canvas#/aemcoder/834dd136/index' },
       ]);
       const reportUrl = `https://of1-labs-service-dev-bosschae.franklin-prod.workers.dev${REPORT_PATH}?attempt=2`;
@@ -69,6 +70,17 @@ describe('welcome migration status', () => {
       poll?.controller.abort();
       window.setTimeout = originalTimeout;
     }
+  });
+
+  it('still links to a running migration when the report has no web hostname', async () => {
+    const update = await new Promise((resolve) => {
+      const { controller } = runPoll([report('running', 1, { sourceUrl: 'old site name' })], (state) => {
+        controller.abort();
+        resolve(state);
+      });
+    });
+
+    expect(update).to.deep.equal({ state: 'running', sourceHostname: '', statusUrl: STATUS_URL });
   });
 
   it('opens the delivered page on the migration branch when the site has no homepage', async () => {

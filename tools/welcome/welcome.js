@@ -217,10 +217,17 @@ class WelcomeApp extends LitElement {
 
   _renderMigrationStatus() {
     if (!this._migration) return html``;
-    const { state, url } = this._migration;
+    const { state, url, sourceHostname, statusUrl } = this._migration;
+    const message = state === 'running' && sourceHostname
+      ? `Migration of ${sourceHostname} in progress.`
+      : MIGRATION_MESSAGES[state];
     return html`
       <div class="ob-lessons-card">
-        <p class="ob-lessons-label" role="status">${MIGRATION_MESSAGES[state]}</p>
+        <p class="ob-lessons-label ob-migration-status" role="status">${message}</p>
+        ${state === 'running' ? html`
+          <a class="ob-cta-btn ob-migration-btn" href=${statusUrl} target="_blank" rel="noopener noreferrer"
+            aria-label="View migration status (opens in a new tab)">View migration status</a>
+        ` : ''}
         ${state === 'ready' ? html`
           <a class="ob-cta-btn ob-migration-btn" href=${url} target="_top">Open your migrated site</a>
         ` : ''}

@@ -47,6 +47,16 @@ function getCanvasUrl({ previewUrl, pages, sourceUrl }) {
   return url.href;
 }
 
+function getSourceHostname(sourceUrl) {
+  if (typeof sourceUrl !== 'string') return '';
+  try {
+    const { protocol, hostname } = new URL(sourceUrl);
+    return protocol === 'https:' || protocol === 'http:' ? hostname : '';
+  } catch {
+    return '';
+  }
+}
+
 export function pollMigration({ experimentId, attempt, reportUrl }, daFetch, onUpdate, signal) {
   async function check() {
     const response = await daFetch(reportUrl, {
@@ -66,6 +76,13 @@ export function pollMigration({ experimentId, attempt, reportUrl }, daFetch, onU
       || (attempt && report.attempt !== Number(attempt))
       || !['running', 'ready', 'failed', 'cancelled'].includes(outcome)) {
       throw new Error('Unexpected migration report');
+    }
+    if (outcome === 'running') {
+      return {
+        state: outcome,
+        sourceHostname: getSourceHostname(report.facts.sourceUrl),
+        statusUrl: `https://aemcoder.adobe.io/auto/status/${encodeURIComponent(experimentId)}`,
+      };
     }
     return outcome === 'ready' ? { state: 'ready', url: getCanvasUrl(report.facts) } : { state: outcome };
   }
