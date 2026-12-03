@@ -163,14 +163,17 @@
 .mcp-tools-section {
   display: flex;
   flex-direction: column;
-  gap: var(--s2-spacing-100);
+  gap: var(--s2-spacing-300);
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
 }
 
 .mcp-tools-section > .tools-group-list {
+  gap: var(--s2-spacing-300);
+  padding: var(--s2-spacing-300);
   border: 1px solid var(--s2-gray-200);
-  border-radius: var(--s2-corner-radius-200);
-  max-height: 480px;
-  overflow-y: auto;
+  border-radius: 8px;
 }
 
 .mcp-tools-section .empty-err { color: var(--s2-red-700); }
@@ -368,4 +371,37 @@
 
 .memory-cm-host .cm-scroller {
   overflow-y: auto;
+}
+
+/* ─── integration detail tool list (Coworker style, read-only) ─────────────── */
+
+.mcp-tools-section .tool-item {
+  flex-wrap: wrap;
+  gap: var(--s2-spacing-75) var(--s2-spacing-100);
+  padding: 0;
+}
+
+.mcp-tools-section .tool-item:hover { background: none; }
+
+.mcp-tools-section .tool-item.is-disabled { opacity: 0.6; }
+
+.mcp-tools-section .tool-label {
+  flex: 0 1 auto;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-family: "Source Code Pro", ui-monospace, monospace;
+  font-size: var(--s2-body-size-m);
+  font-weight: 700;
+  color: var(--s2-gray-900);
+}
+
+.mcp-tools-section .tool-item .tool-desc {
+  flex-basis: 100%;
+  overflow: visible;
+  white-space: normal;
+  display: block;
+  font-size: var(--s2-body-size-m);
+  color: var(--s2-gray-800);
+  line-height: 1.6;
 }

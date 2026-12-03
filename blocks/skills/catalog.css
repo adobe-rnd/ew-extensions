@@ -563,9 +563,8 @@
 
 .plugin-detail-source {
   display: block;
-  margin-top: var(--s2-spacing-50);
-  font-size: var(--s2-body-size-xs);
-  color: var(--s2-gray-600);
+  font-size: var(--s2-body-size-m);
+  color: var(--s2-gray-800);
 }
 
 .plugin-detail-meta {
@@ -576,12 +575,20 @@
 }
 
 .plugin-detail-tag {
-  padding: var(--s2-spacing-50) var(--s2-spacing-100);
-  border-radius: var(--s2-corner-radius-100);
-  background: light-dark(var(--s2-gray-100), var(--s2-gray-200));
-  color: var(--s2-gray-700);
-  font-size: var(--s2-body-size-xxs);
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 var(--s2-spacing-150, 12px);
+  border-radius: 6px;
+  background: var(--s2-gray-100);
+  color: var(--s2-gray-800);
+  font-size: var(--s2-body-size-s);
+  font-weight: 500;
+}
+
+.plugin-detail-tag.is-ok {
+  background: light-dark(var(--s2-green-800), var(--s2-green-700));
+  color: white;
 }
 
 .plugin-detail-tag.is-warn {
@@ -608,6 +615,11 @@
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+.plugin-card-url {
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
 }
 
 .plugin-card-meta {

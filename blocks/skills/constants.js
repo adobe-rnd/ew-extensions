@@ -23,7 +23,7 @@ const CATALOG_TABS = [
   { id: TAB_AGENTS, label: 'Agents' },
   { id: TAB_MARKETPLACE, label: 'Marketplace' },
   { id: TAB_SKILLS, label: 'Skills' },
-  { id: TAB_MCPS, label: 'MCPs' },
+  { id: TAB_MCPS, label: 'Integrations' },
   { id: TAB_MEMORY, label: 'Memory' },
   { id: TAB_CONTEXT, label: 'Experience Context' },
 ];
@@ -34,7 +34,7 @@ const TAB_DESCRIPTIONS = {
   [TAB_PROMPTS]: 'Reusable prompt templates you can send to the assistant.',
   [TAB_AGENTS]: 'Agent presets with bundled skills and MCP server access.',
   [TAB_SKILLS]: 'Markdown instructions that guide the assistant\'s behavior. Upload any .md file with name and description frontmatter.',
-  [TAB_MCPS]: 'Model Context Protocol servers that give the assistant access to external tools.',
+  [TAB_MCPS]: 'Connect external tools and services (MCP servers).',
   [TAB_MARKETPLACE]: 'Discover and install 1st and 3rd party plugins.',
   [TAB_CONTEXT]: 'Brand governance context and enterprise content checks.',
 };
@@ -51,7 +51,7 @@ const TAB_ACTIONS = {
     btnLabel: 'Browse Marketplace', opener: 'openMarketplaceTab', icon: 'storefront', requiresKey: 'marketplaceAvailable',
   },
   [TAB_PROMPTS]: { btnLabel: '+ New Prompt', opener: 'openNewEditor' },
-  [TAB_MCPS]: { btnLabel: '+ Register MCP', opener: 'openNewMcpEditor' },
+  [TAB_MCPS]: { btnLabel: '+ Add server', opener: 'openNewMcpEditor' },
 };
 
 const CATEGORY_OPTIONS = ['Review', 'Workflow', 'Style', 'Content'];
