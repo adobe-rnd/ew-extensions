@@ -70,7 +70,7 @@ function editorTitle(vm, tab) {
   if (tab === TAB_MCPS) {
     if (vm.viewingMcpServerId && !vm.editingMcpKey) return vm.viewingMcpServerId;
     if (vm.editingMcpKey) return `Edit: ${vm.editingMcpKey}`;
-    return 'Add Server';
+    return 'Add integration';
   }
   if (tab === TAB_MEMORY) return 'Project Memory';
   return '';
@@ -815,14 +815,19 @@ export function renderAssociatedToolsSelector(vm) {
   `;
 }
 
+// Shown disabled to match the CX Coworker form until the bridge persists them
+// (aem-sites-claudebridge#526).
+const MCP_UNSUPPORTED_HINT = 'Not configurable yet.';
+
 export function renderMcpForm(vm) {
   const headers = vm.mcpHeaders || [];
   const hasSecret = headers.some((h) => isSensitiveHeaderName(h.name) && String(h.value || '').trim());
   return html`
-    <form class="form" @submit=${(e) => e.preventDefault()}>
+    <form class="form mcp-form" @submit=${(e) => e.preventDefault()}>
       <div class="form-field">
-        <label class="form-label" for="mcp-server-id">Server ID</label>
-        <input id="mcp-server-id" type="text" placeholder="e.g. my-server" aria-label="MCP server id"
+        <label class="form-label" for="mcp-server-id">Server name <span class="form-required" aria-hidden="true">*</span></label>
+        <input id="mcp-server-id" type="text" placeholder="e.g. github, slack" aria-label="MCP server id"
+          required
           .value=${vm.mcpKey}
           ?readonly=${Boolean(vm.editingMcpKey)}
           @input=${(e) => vm.setMcpKey(e.target.value)}
@@ -830,21 +835,48 @@ export function renderMcpForm(vm) {
         <p class="form-hint">Identifier only. Do not paste secrets or API keys here.</p>
       </div>
       <div class="form-field">
-        <label class="form-label" for="mcp-server-url">SSE Endpoint URL</label>
-        <input id="mcp-server-url" type="text" placeholder="https://…/sse" aria-label="MCP server URL"
+        <label class="form-label" for="mcp-server-url">Source URL <span class="form-required" aria-hidden="true">*</span></label>
+        <input id="mcp-server-url" type="url" placeholder="e.g. https://mcp.example.com/mcp" aria-label="MCP server URL"
+          required
           .value=${vm.mcpUrl}
           @input=${(e) => vm.setMcpUrl(e.target.value)}
         >
       </div>
-      <textarea
-        class="textarea-sm"
-        placeholder="Description — what this server does (optional)"
-        aria-label="MCP server description"
-        .value=${vm.mcpDescription}
-        @input=${(e) => vm.setMcpDescription(e.target.value)}
-      ></textarea>
-      <div class="mcp-auth-section ${hasSecret ? 'is-sensitive' : ''}">
-        <p class="form-hint">HTTP headers (optional — e.g. Authorization, x-api-key)</p>
+      <div class="form-field">
+        <label class="form-label" for="mcp-server-desc">Description</label>
+        <textarea id="mcp-server-desc"
+          class="textarea-sm"
+          placeholder="What this server does (optional)"
+          aria-label="MCP server description"
+          .value=${vm.mcpDescription}
+          @input=${(e) => vm.setMcpDescription(e.target.value)}
+        ></textarea>
+      </div>
+      <fieldset class="form-field mcp-radio-group" disabled>
+        <legend class="form-label">Connection type</legend>
+        <label class="mcp-radio"><input type="radio" name="mcp-transport" value="sse"> SSE</label>
+        <label class="mcp-radio"><input type="radio" name="mcp-transport" value="http" checked> HTTP</label>
+        <p class="form-hint">${MCP_UNSUPPORTED_HINT} Servers connect over HTTP.</p>
+      </fieldset>
+      <div class="form-field">
+        <label class="form-label" for="mcp-timeout">Tool timeout (seconds)</label>
+        <input id="mcp-timeout" type="number" placeholder="Default" disabled>
+        <p class="form-hint">${MCP_UNSUPPORTED_HINT}</p>
+      </div>
+      <div class="form-field">
+        <label class="form-label" for="mcp-auth">Authentication</label>
+        <select id="mcp-auth" class="mcp-select" disabled>
+          <option selected>None</option>
+        </select>
+        <p class="form-hint">${MCP_UNSUPPORTED_HINT} Pass credentials as headers below.</p>
+      </div>
+      <div class="form-field mcp-auth-section ${hasSecret ? 'is-sensitive' : ''}">
+        <div class="mcp-headers-head">
+          <span class="form-label">Headers</span>
+          <button type="button" class="mcp-header-add"
+            @click=${() => vm.addMcpHeader()}
+          >+ Add header</button>
+        </div>
         ${headers.map((h, i) => {
     const masked = isSensitiveHeaderName(h.name);
     return html`
@@ -871,9 +903,6 @@ export function renderMcpForm(vm) {
             </div>
           `;
   })}
-        <button type="button" class="action-btn mcp-header-add"
-          @click=${() => vm.addMcpHeader()}
-        >+ Add header</button>
         ${hasSecret ? html`
           <p class="mcp-auth-warning" role="note">
             Warning: saving headers makes them available to all authors with configuration permission.
@@ -1135,10 +1164,14 @@ export function renderEditorFooter(vm, tab) {
   if (isMcp) {
     return html`
       <div class="editor-actions" role="toolbar" aria-label="MCP actions">
+        <button type="button" data-variant="secondary"
+          ?disabled=${vm.isSaveBusy}
+          @click=${() => vm.onCloseEditor()}
+        >Cancel</button>
         <button type="button" data-variant="accent"
           ?disabled=${vm.isSaveBusy || !vm.mcpKey.trim() || !vm.mcpUrl.trim()}
           @click=${vm.onRegisterMcp}
-        >${vm.editingMcpKey ? 'Update' : 'Register'}</button>
+        >${vm.editingMcpKey ? 'Save' : 'Add'}</button>
         ${vm.editingMcpKey ? html`
           <button type="button" data-variant="negative"
             ?disabled=${vm.isSaveBusy}

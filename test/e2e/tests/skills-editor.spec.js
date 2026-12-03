@@ -817,7 +817,7 @@ test.describe('Integrations', () => {
 
     // Detail view opens in "Register MCP Server" mode — no editing label
     await expect(page.locator('.detail-view')).toBeVisible({ timeout: 5000 });
-    await expect(page.locator('.editor-title')).toContainText('Add Server');
+    await expect(page.locator('.editor-title')).toContainText('Add integration');
     await expect(page.getByLabel('MCP server id')).toBeVisible();
     await expect(page.getByLabel('MCP server URL')).toBeVisible();
     await expect(page.getByLabel('MCP server description')).toBeVisible();
@@ -858,7 +858,7 @@ test.describe('Integrations', () => {
 
     // Now click "+ Register MCP" — editor title must switch to Register mode
     await page.getByRole('button', { name: '+ Add server' }).click();
-    await expect(page.locator('.editor-title')).toContainText('Add Server');
+    await expect(page.locator('.editor-title')).toContainText('Add integration');
     await expect(page.getByLabel('MCP server id')).not.toHaveAttribute('readonly');
   });
 
