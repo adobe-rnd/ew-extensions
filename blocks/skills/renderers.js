@@ -572,11 +572,37 @@ function renderMarketplaceTabContent(vm) {
   return renderMarketplaceCatalog(vm);
 }
 
+function catalogCount(vm, tab) {
+  if (tab === TAB_SKILLS) return { label: 'Installed', n: Object.keys(vm.skills).length };
+  if (tab === TAB_MCPS && vm.mcpCma != null) {
+    const n = (vm.mcpCma ? (vm.builtinMcpServers || []).length : BUILTIN_MCP_SERVERS.length)
+      + (vm.mcpRows || []).length;
+    return { label: 'Connected', n };
+  }
+  return null;
+}
+
+function renderNewButton(vm, tab) {
+  const action = TAB_ACTIONS[tab];
+  if (!action) return nothing;
+  return html`
+    <button type="button" class="new-btn"
+      ?disabled=${action.disabled
+        || (action.canWriteKey && !vm[action.canWriteKey])
+        || (action.requiresKey && !vm[action.requiresKey])}
+      @click=${() => {
+    if (action.opener && typeof vm[action.opener] === 'function') vm[action.opener]();
+  }}
+    >${ACTION_ICONS[action.icon] ? html`<span class="new-btn-icon">${ACTION_ICONS[action.icon]}</span>` : nothing}${action.btnLabel}</button>
+  `;
+}
+
 function renderCatalogView(vm) {
   const { catalogTab: tab } = vm;
   const showSearch = [TAB_SKILLS, TAB_PROMPTS, TAB_MCPS].includes(tab);
   const tabLabel = TAB_LABEL_MAP[tab] || '';
   const tabDesc = TAB_DESCRIPTIONS[tab] || '';
+  const count = catalogCount(vm, tab);
 
   return html`
     <div class="catalog-scroll">
@@ -586,29 +612,23 @@ function renderCatalogView(vm) {
             <h2 class="tab-title">${tabLabel}</h2>
             ${tabDesc ? html`<p class="tab-description">${tabDesc}</p>` : nothing}
           </div>
-          ${TAB_ACTIONS[tab] ? html`
-            <button type="button" class="new-btn"
-              ?disabled=${TAB_ACTIONS[tab].disabled
-                || (TAB_ACTIONS[tab].canWriteKey && !vm[TAB_ACTIONS[tab].canWriteKey])
-                || (TAB_ACTIONS[tab].requiresKey && !vm[TAB_ACTIONS[tab].requiresKey])}
-              @click=${() => {
-        const { opener } = TAB_ACTIONS[tab];
-        if (opener && typeof vm[opener] === 'function') vm[opener]();
-      }}
-            >${ACTION_ICONS[TAB_ACTIONS[tab].icon] ? html`<span class="new-btn-icon">${ACTION_ICONS[TAB_ACTIONS[tab].icon]}</span>` : nothing}${TAB_ACTIONS[tab].btnLabel}</button>
-          ` : nothing}
+          ${showSearch ? nothing : renderNewButton(vm, tab)}
         </div>
+        ${count ? html`<span class="count-badge">${count.label}: ${count.n}</span>` : nothing}
       </header>
       ${showSearch ? html`
-        <div class="list-search">
-          ${SEARCH_ICON}
-          <input
-            type="search"
-            placeholder="Search ${tabLabel.toLowerCase()}…"
-            aria-label="Search ${tabLabel.toLowerCase()}"
-            .value=${vm.promptSearch}
-            @input=${(e) => vm.setPromptSearch(e.target.value)}
-          >
+        <div class="search-row">
+          <div class="list-search">
+            ${SEARCH_ICON}
+            <input
+              type="search"
+              placeholder="Search ${tabLabel.toLowerCase()}…"
+              aria-label="Search ${tabLabel.toLowerCase()}"
+              .value=${vm.promptSearch}
+              @input=${(e) => vm.setPromptSearch(e.target.value)}
+            >
+          </div>
+          ${renderNewButton(vm, tab)}
         </div>
       ` : nothing}
       ${tab === TAB_SKILLS ? renderSkillsCatalog(vm) : nothing}
@@ -1131,12 +1151,12 @@ export function renderSkillsCatalog(vm) {
         class="filter-chip ${vm.catalogFilter === 'all' ? 'is-active' : ''}"
         aria-pressed=${vm.catalogFilter === 'all' ? 'true' : 'false'}
         @click=${() => vm.setCatalogFilter('all')}
-      >All</button>
+      >All (${ids.length})</button>
       <button type="button"
         class="filter-chip ${vm.catalogFilter === 'personal' ? 'is-active' : ''}"
         aria-pressed=${vm.catalogFilter === 'personal' ? 'true' : 'false'}
         @click=${() => vm.setCatalogFilter('personal')}
-      >Personal</button>
+      >Personal (${ids.filter((id) => vm.skillScopes[id] === AO_SCOPE_PERSONAL).length})</button>
       ${renderViewToggle(vm)}
     </div>
     ${!filtered.length ? html`<div class="empty">No skills found</div>` : nothing}
