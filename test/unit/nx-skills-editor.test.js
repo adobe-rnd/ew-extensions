@@ -724,4 +724,14 @@ describe('NxSkillsEditor — browser history', () => {
     expect(removed._catalogTab).to.equal('mcps');
     expect(removed._isEditorOpen).to.equal(false);
   });
+
+  it('a tab saved before NAV_VIEW (itemType "mcp") still reopens the edit form', async () => {
+    sessionStorage.setItem('da-skills-editor-nav:org-h/site-h', JSON.stringify({
+      tab: 'mcps', editorOpen: true, itemType: 'mcp', itemId: 'github',
+    }));
+    const el = makeEditor();
+    await el._restoreNavState();
+    expect(el._editingMcpKey).to.equal('github');
+    expect(el._isEditorOpen).to.equal(true);
+  });
 });

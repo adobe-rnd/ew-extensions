@@ -66,10 +66,17 @@ import {
   BUILTIN_TOOL_IDS,
   FRESH_FORM_STATE,
   HIDDEN_TABS,
+  LEGACY_NAV_ITEM_TYPES,
   NAV_VIEW,
   STATUS,
   STATUS_TYPE,
+  TAB_AGENTS,
   TAB_CONTEXT,
+  TAB_MARKETPLACE,
+  TAB_MCPS,
+  TAB_MEMORY,
+  TAB_PROMPTS,
+  TAB_SKILLS,
 } from './constants.js';
 import {
   renderTopNav,
@@ -196,12 +203,11 @@ class NxSkillsEditor extends LitElement {
 
   _chatKey = null; // org/site the mounted chat element was created for
 
-  // ─── browser history (see _navView/_syncHistory/_onPopstate) ──────────────
-  _historyKey = null; // serialized [tab, view] of the history entry we're on
+  _historyKey = null; // [tab, view] key of the current history entry
 
-  _isHistoryReady = false; // true once the first replaceState() has run
+  _isHistoryReady = false;
 
-  _isApplyingHistory = false; // true while _onPopstate is replaying a popped state
+  _isApplyingHistory = false;
 
   // Marketplace/plugins (bridge-only, Claude marketplace concept) require the
   // site to resolve to the CMA bridge harness (resolveCmaHarness: ew.coworker
@@ -598,19 +604,19 @@ class NxSkillsEditor extends LitElement {
     const payload = { tab, editorOpen: this._isEditorOpen };
 
     if (this._isEditorOpen) {
-      if ((tab === 'skills' || tab === 'agents') && this._viewingSkillId && !this._isFormEdit) {
+      if ((tab === TAB_SKILLS || tab === TAB_AGENTS) && this._viewingSkillId && !this._isFormEdit) {
         payload.itemType = NAV_VIEW.SKILL_VIEW;
         payload.itemId = this._viewingSkillId;
-      } else if ((tab === 'skills' || tab === 'agents') && this._isFormEdit && this._formSkillId) {
+      } else if ((tab === TAB_SKILLS || tab === TAB_AGENTS) && this._isFormEdit && this._formSkillId) {
         payload.itemType = NAV_VIEW.SKILL_EDIT;
         payload.itemId = this._formSkillId;
-      } else if (tab === 'prompts' && this._isFormPromptEdit && this._formPromptTitle) {
+      } else if (tab === TAB_PROMPTS && this._isFormPromptEdit && this._formPromptTitle) {
         payload.itemType = NAV_VIEW.PROMPT;
         payload.itemId = this._formPromptTitle;
-      } else if (tab === 'mcps' && this._editingMcpKey) {
+      } else if (tab === TAB_MCPS && this._editingMcpKey) {
         payload.itemType = NAV_VIEW.MCP_EDIT;
         payload.itemId = this._editingMcpKey;
-      } else if (tab === 'mcps' && this._viewingMcpServerId) {
+      } else if (tab === TAB_MCPS && this._viewingMcpServerId) {
         payload.itemType = NAV_VIEW.MCP_VIEW;
         payload.itemId = this._viewingMcpServerId;
       }
@@ -636,7 +642,7 @@ class NxSkillsEditor extends LitElement {
 
     if (!editorOpen) return;
 
-    if (tab === 'memory') {
+    if (tab === TAB_MEMORY) {
       this._isEditorOpen = true;
       return;
     }
@@ -645,7 +651,7 @@ class NxSkillsEditor extends LitElement {
     // that was added/removed since lands on the list instead.
     if (!itemId) return;
 
-    await this._applyNavView(itemType, itemId);
+    await this._applyNavView(LEGACY_NAV_ITEM_TYPES[itemType] ?? itemType, itemId);
   }
 
   // ─── data loading ─────────────────────────────────────────────────────────
@@ -974,28 +980,30 @@ class NxSkillsEditor extends LitElement {
   _navView() {
     if (!this._isEditorOpen) return null;
     const tab = this._catalogTab;
-    if (tab === 'skills') {
+    if (tab === TAB_SKILLS) {
       if (this._viewingSkillId && !this._isFormEdit) return { type: NAV_VIEW.SKILL_VIEW, id: this._viewingSkillId };
       if (this._isFormEdit && this._formSkillId) return { type: NAV_VIEW.SKILL_EDIT, id: this._formSkillId };
       return { type: NAV_VIEW.NEW };
     }
-    if (tab === 'agents') {
+    if (tab === TAB_AGENTS) {
       if (this._isAgentViewTools && this._selectedAgentId) {
         return { type: NAV_VIEW.AGENT_VIEW, id: this._selectedAgentId };
       }
       return { type: NAV_VIEW.NEW };
     }
-    if (tab === 'prompts') {
+    if (tab === TAB_PROMPTS) {
       return this._isFormPromptEdit
         ? { type: NAV_VIEW.PROMPT, id: this._formPromptOriginalTitle }
         : { type: NAV_VIEW.NEW };
     }
-    if (tab === 'mcps') {
+    if (tab === TAB_MCPS) {
       if (this._editingMcpKey) return { type: NAV_VIEW.MCP_EDIT, id: this._editingMcpKey };
       if (this._viewingMcpServerId) return { type: NAV_VIEW.MCP_VIEW, id: this._viewingMcpServerId };
       return { type: NAV_VIEW.NEW };
     }
-    if (tab === 'marketplace' && this._viewingPluginName) return { type: NAV_VIEW.PLUGIN_VIEW, id: this._viewingPluginName };
+    if (tab === TAB_MARKETPLACE && this._viewingPluginName) {
+      return { type: NAV_VIEW.PLUGIN_VIEW, id: this._viewingPluginName };
+    }
     return null;
   }
 
@@ -1026,13 +1034,7 @@ class NxSkillsEditor extends LitElement {
     this._historyKey = key;
   }
 
-  /**
-   * Reopens one detail/item view (skill, prompt, mcp, agent, plugin) by id,
-   * shared by both nav-restore paths: the sessionStorage restore on load
-   * (_restoreNavState) and the browser Back/Forward replay (_applyHistoryView).
-   * Only an item that still exists is reopened; anything else is a silent no-op
-   * and the user lands on the list instead.
-   */
+  // Reopens a detail view for reload and Back/Forward; a missing item stays on the list.
   async _applyNavView(type, id) {
     switch (type) {
       case NAV_VIEW.SKILL_VIEW:

@@ -65,9 +65,7 @@ const STATUS = { APPROVED: 'approved', DRAFT: 'draft' };
 
 const STATUS_TYPE = { OK: 'ok', WARN: 'warn', ERR: 'err' };
 
-// The detail/item view the editor is showing, persisted both to sessionStorage
-// (_saveNavState/_restoreNavState) and to browser history (_navView/_onPopstate);
-// _applyNavView is the single place that reopens one of these by id.
+// Detail view types, shared by sessionStorage nav state and browser history.
 const NAV_VIEW = {
   SKILL_VIEW: 'skill-view',
   SKILL_EDIT: 'skill-edit',
@@ -78,6 +76,9 @@ const NAV_VIEW = {
   PLUGIN_VIEW: 'plugin-view',
   NEW: 'new',
 };
+
+// Item types saved to sessionStorage before NAV_VIEW.
+const LEGACY_NAV_ITEM_TYPES = { skill: NAV_VIEW.SKILL_EDIT, mcp: NAV_VIEW.MCP_EDIT };
 
 /**
  * Canonical shape for all form fields across skill/prompt/MCP modes.
@@ -195,6 +196,7 @@ export {
   TAB_LABEL_MAP,
   FRESH_FORM_STATE,
   KNOWN_CATEGORY_CLASSES,
+  LEGACY_NAV_ITEM_TYPES,
   NAV_VIEW,
   STATUS,
   STATUS_TYPE,
