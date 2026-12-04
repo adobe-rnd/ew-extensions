@@ -505,8 +505,6 @@ describe('resolveChatUrl (mirrors da-live getNx)', () => {
  * restore. Only items that still exist are reopened.
  */
 describe('NxSkillsEditor — browser history', () => {
-  const realPushState = history.pushState;
-  const realBack = history.back;
   let savedState;
   let pushed;
   let backCalls;
@@ -536,8 +534,8 @@ describe('NxSkillsEditor — browser history', () => {
   });
 
   afterEach(() => {
-    history.pushState = realPushState;
-    history.back = realBack;
+    delete history.pushState; // drop the own-property stubs; the prototype methods take over again
+    delete history.back;
     history.replaceState(savedState, '');
     sessionStorage.removeItem('da-skills-editor-nav:org-h/site-h');
   });
@@ -650,9 +648,8 @@ describe('NxSkillsEditor — browser history', () => {
     expect(el._isEditorOpen).to.equal(false);
   });
 
-  it('ignores hidden tabs and entries that match the current view, and never pushes while replaying', async () => {
+  it('ignores hidden tabs and entries that match the current view', async () => {
     const el = makeEditor();
-    el._isHistoryReady = true;
     await el._onPopstate(popstate({ skillsEditorTab: 'memory', skillsEditorView: null }));
     expect(el._catalogTab).to.not.equal('memory');
 
@@ -661,9 +658,21 @@ describe('NxSkillsEditor — browser history', () => {
     await el._onPopstate(popstate({ skillsEditorTab: 'skills', skillsEditorView: { type: 'skill-view', id: 'alpha' } }));
     expect(el._navKey()).to.equal(before);
     expect(el._historyKey).to.equal(before);
+  });
 
-    expect(el._isApplyingHistory).to.equal(false);
+  it('updated() does not push history while a popped entry is being replayed', () => {
+    const el = makeEditor();
+    el._isHistoryReady = true;
+    el._historyKey = el._navKey();
+    el._onViewSkill('alpha'); // nav changed since the last entry
+
+    el._isApplyingHistory = true;
+    el.updated(new Map());
     expect(pushed).to.have.length(0);
+
+    el._isApplyingHistory = false;
+    el.updated(new Map());
+    expect(pushed).to.have.length(1);
   });
 
   it('a reload restores the same detail from sessionStorage (shared item types with history)', async () => {
@@ -683,6 +692,6 @@ describe('NxSkillsEditor — browser history', () => {
     removed._mcpRows = [];
     await removed._restoreNavState();
     expect(removed._catalogTab).to.equal('mcps');
-    expect(removed._isEditorOpen).to.not.equal(true);
+    expect(removed._isEditorOpen).to.equal(false);
   });
 });
