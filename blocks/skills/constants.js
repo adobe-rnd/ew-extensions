@@ -65,6 +65,20 @@ const STATUS = { APPROVED: 'approved', DRAFT: 'draft' };
 
 const STATUS_TYPE = { OK: 'ok', WARN: 'warn', ERR: 'err' };
 
+// The detail/item view the editor is showing, persisted both to sessionStorage
+// (_saveNavState/_restoreNavState) and to browser history (_navView/_onPopstate);
+// _applyNavView is the single place that reopens one of these by id.
+const NAV_VIEW = {
+  SKILL_VIEW: 'skill-view',
+  SKILL_EDIT: 'skill-edit',
+  AGENT_VIEW: 'agent-view',
+  PROMPT: 'prompt',
+  MCP_EDIT: 'mcp-edit',
+  MCP_VIEW: 'mcp-view',
+  PLUGIN_VIEW: 'plugin-view',
+  NEW: 'new',
+};
+
 /**
  * Canonical shape for all form fields across skill/prompt/MCP modes.
  * Adding a new field? Add it here so _captureForm / _restoreForm pick it up automatically.
@@ -181,6 +195,7 @@ export {
   TAB_LABEL_MAP,
   FRESH_FORM_STATE,
   KNOWN_CATEGORY_CLASSES,
+  NAV_VIEW,
   STATUS,
   STATUS_TYPE,
   TAB_ACTIONS,

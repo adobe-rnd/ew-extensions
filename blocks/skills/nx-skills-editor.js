@@ -66,6 +66,7 @@ import {
   BUILTIN_TOOL_IDS,
   FRESH_FORM_STATE,
   HIDDEN_TABS,
+  NAV_VIEW,
   STATUS,
   STATUS_TYPE,
   TAB_CONTEXT,
@@ -194,6 +195,13 @@ class NxSkillsEditor extends LitElement {
   _chatUtils = null; // da-nx nx2/utils/chat.js module, once imported
 
   _chatKey = null; // org/site the mounted chat element was created for
+
+  // ─── browser history (see _navView/_syncHistory/_onPopstate) ──────────────
+  _historyKey = null; // serialized [tab, view] of the history entry we're on
+
+  _isHistoryReady = false; // true once the first replaceState() has run
+
+  _isApplyingHistory = false; // true while _onPopstate is replaying a popped state
 
   // Marketplace/plugins (bridge-only, Claude marketplace concept) require the
   // site to resolve to the CMA bridge harness (resolveCmaHarness: ew.coworker
@@ -433,7 +441,7 @@ class NxSkillsEditor extends LitElement {
       await this._restoreNavState();
       this._historyKey = this._navKey();
       history.replaceState(this._historyState(), '');
-      this._historyReady = true;
+      this._isHistoryReady = true;
     }
     if (changed?.has('_catalogTab') && this._catalogTab === 'memory' && this._memory === null) {
       this._loadMemory();
@@ -499,7 +507,7 @@ class NxSkillsEditor extends LitElement {
         });
       }
     }
-    if (this._historyReady && !this._applyingHistory) this._syncHistory();
+    if (this._isHistoryReady && !this._isApplyingHistory) this._syncHistory();
     // Persist navigation state when structural nav properties change.
     // We skip this during the initial load cycle (before _loadedKey is set) to
     // avoid overwriting a saved state with the blank initial state.
@@ -591,19 +599,19 @@ class NxSkillsEditor extends LitElement {
 
     if (this._isEditorOpen) {
       if ((tab === 'skills' || tab === 'agents') && this._viewingSkillId && !this._isFormEdit) {
-        payload.itemType = 'skill-view';
+        payload.itemType = NAV_VIEW.SKILL_VIEW;
         payload.itemId = this._viewingSkillId;
       } else if ((tab === 'skills' || tab === 'agents') && this._isFormEdit && this._formSkillId) {
-        payload.itemType = 'skill';
+        payload.itemType = NAV_VIEW.SKILL_EDIT;
         payload.itemId = this._formSkillId;
       } else if (tab === 'prompts' && this._isFormPromptEdit && this._formPromptTitle) {
-        payload.itemType = 'prompt';
+        payload.itemType = NAV_VIEW.PROMPT;
         payload.itemId = this._formPromptTitle;
       } else if (tab === 'mcps' && this._editingMcpKey) {
-        payload.itemType = 'mcp';
+        payload.itemType = NAV_VIEW.MCP_EDIT;
         payload.itemId = this._editingMcpKey;
       } else if (tab === 'mcps' && this._viewingMcpServerId) {
-        payload.itemType = 'mcp-view';
+        payload.itemType = NAV_VIEW.MCP_VIEW;
         payload.itemId = this._viewingMcpServerId;
       }
     }
@@ -637,21 +645,7 @@ class NxSkillsEditor extends LitElement {
     // that was added/removed since lands on the list instead.
     if (!itemId) return;
 
-    if (itemType === 'skill-view') {
-      if (itemId in this._skills) this._onViewSkill(itemId);
-    } else if (itemType === 'skill') {
-      if (itemId in this._skills) await this._onEditSkill(itemId);
-    } else if (itemType === 'prompt') {
-      const row = (this._prompts || []).find((p) => p.title === itemId);
-      if (row) this._openEditor(row);
-    } else if (itemType === 'mcp') {
-      const row = (this._mcpRows || []).find((r) => r.key === itemId);
-      if (row) this._onEditMcp(row);
-    } else if (itemType === 'mcp-view') {
-      const known = (this._builtinMcpServers || []).some((s) => s.id === itemId)
-        || BUILTIN_MCP_SERVERS.some((s) => s.id === itemId);
-      if (known) this._onViewMcpTools(itemId);
-    }
+    await this._applyNavView(itemType, itemId);
   }
 
   // ─── data loading ─────────────────────────────────────────────────────────
@@ -981,23 +975,27 @@ class NxSkillsEditor extends LitElement {
     if (!this._isEditorOpen) return null;
     const tab = this._catalogTab;
     if (tab === 'skills') {
-      if (this._viewingSkillId && !this._isFormEdit) return { type: 'skill-view', id: this._viewingSkillId };
-      if (this._isFormEdit && this._formSkillId) return { type: 'skill-edit', id: this._formSkillId };
-      return { type: 'new' };
+      if (this._viewingSkillId && !this._isFormEdit) return { type: NAV_VIEW.SKILL_VIEW, id: this._viewingSkillId };
+      if (this._isFormEdit && this._formSkillId) return { type: NAV_VIEW.SKILL_EDIT, id: this._formSkillId };
+      return { type: NAV_VIEW.NEW };
     }
     if (tab === 'agents') {
-      if (this._isAgentViewTools && this._selectedAgentId) return { type: 'agent-view', id: this._selectedAgentId };
-      return { type: 'new' };
+      if (this._isAgentViewTools && this._selectedAgentId) {
+        return { type: NAV_VIEW.AGENT_VIEW, id: this._selectedAgentId };
+      }
+      return { type: NAV_VIEW.NEW };
     }
     if (tab === 'prompts') {
-      return this._isFormPromptEdit ? { type: 'prompt', id: this._formPromptOriginalTitle } : { type: 'new' };
+      return this._isFormPromptEdit
+        ? { type: NAV_VIEW.PROMPT, id: this._formPromptOriginalTitle }
+        : { type: NAV_VIEW.NEW };
     }
     if (tab === 'mcps') {
-      if (this._editingMcpKey) return { type: 'mcp-edit', id: this._editingMcpKey };
-      if (this._viewingMcpServerId) return { type: 'mcp-view', id: this._viewingMcpServerId };
-      return { type: 'new' };
+      if (this._editingMcpKey) return { type: NAV_VIEW.MCP_EDIT, id: this._editingMcpKey };
+      if (this._viewingMcpServerId) return { type: NAV_VIEW.MCP_VIEW, id: this._viewingMcpServerId };
+      return { type: NAV_VIEW.NEW };
     }
-    if (tab === 'marketplace' && this._viewingPluginName) return { type: 'plugin-view', id: this._viewingPluginName };
+    if (tab === 'marketplace' && this._viewingPluginName) return { type: NAV_VIEW.PLUGIN_VIEW, id: this._viewingPluginName };
     return null;
   }
 
@@ -1028,50 +1026,63 @@ class NxSkillsEditor extends LitElement {
     this._historyKey = key;
   }
 
-  async _applyHistoryView(view) {
-    const id = view?.id;
-    switch (view?.type) {
-      case 'skill-view':
+  /**
+   * Reopens one detail/item view (skill, prompt, mcp, agent, plugin) by id,
+   * shared by both nav-restore paths: the sessionStorage restore on load
+   * (_restoreNavState) and the browser Back/Forward replay (_applyHistoryView).
+   * Only an item that still exists is reopened; anything else is a silent no-op
+   * and the user lands on the list instead.
+   */
+  async _applyNavView(type, id) {
+    switch (type) {
+      case NAV_VIEW.SKILL_VIEW:
         if (id in this._skills) this._onViewSkill(id);
         break;
-      case 'skill-edit':
+      case NAV_VIEW.SKILL_EDIT:
         if (id in this._skills) await this._onEditSkill(id);
         break;
-      case 'agent-view': {
+      case NAV_VIEW.AGENT_VIEW: {
         const agent = [...BUILTIN_AGENTS, ...(this._agents || [])].find((a) => a.id === id);
         if (agent) this._onSelectAgent(agent);
         break;
       }
-      case 'prompt': {
+      case NAV_VIEW.PROMPT: {
         const row = (this._prompts || []).find((p) => p.title === id);
         if (row) this._openEditor(row);
         break;
       }
-      case 'mcp-edit': {
+      case NAV_VIEW.MCP_EDIT: {
         const row = (this._mcpRows || []).find((r) => r.key === id);
         if (row) this._onEditMcp(row);
         break;
       }
-      case 'mcp-view':
-        if ((this._builtinMcpServers || []).some((s) => s.id === id)
-          || BUILTIN_MCP_SERVERS.some((s) => s.id === id)) this._onViewMcpTools(id);
+      case NAV_VIEW.MCP_VIEW:
+        if (this._isKnownMcpServerId(id)) this._onViewMcpTools(id);
         break;
-      case 'plugin-view':
+      case NAV_VIEW.PLUGIN_VIEW:
         this._onViewPlugin(id);
         break;
-      case 'new': {
-        // Only an unsaved draft is worth replaying; a blank form lands on the list.
-        const saved = this._dirtyForms[this._catalogTab];
-        if (saved) {
-          this._restoreForm(saved);
-          this._isFormDirty = true;
-          this._isEditorOpen = true;
-        }
-        break;
-      }
       default:
         break;
     }
+  }
+
+  _isKnownMcpServerId(id) {
+    return (this._builtinMcpServers || []).some((s) => s.id === id) || BUILTIN_MCP_SERVERS.some((s) => s.id === id);
+  }
+
+  async _applyHistoryView(view) {
+    if (view?.type === NAV_VIEW.NEW) {
+      // Only an unsaved draft is worth replaying; a blank form lands on the list.
+      const saved = this._dirtyForms[this._catalogTab];
+      if (saved) {
+        this._restoreForm(saved);
+        this._isFormDirty = true;
+        this._isEditorOpen = true;
+      }
+      return;
+    }
+    await this._applyNavView(view?.type, view?.id);
   }
 
   async _onPopstate(e) {
@@ -1081,7 +1092,7 @@ class NxSkillsEditor extends LitElement {
       this._historyKey = this._navKey();
       return;
     }
-    this._applyingHistory = true;
+    this._isApplyingHistory = true;
     try {
       // Snapshot current dirty edits before leaving
       if (this._isFormDirty) this._dirtyForms[this._catalogTab] = this._captureForm();
@@ -1101,7 +1112,7 @@ class NxSkillsEditor extends LitElement {
     } finally {
       this._historyKey = this._navKey();
       await this.updateComplete;
-      this._applyingHistory = false;
+      this._isApplyingHistory = false;
     }
   }
 

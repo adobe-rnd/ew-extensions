@@ -1660,8 +1660,8 @@ export async function fetchMarketplacePluginSkills({ sourceOwner, sourceRepo, so
     return { ok: false, skills: [] };
   }
   const rel = String(sourcePath || '').replace(/^\.\//, '').replace(/\/+$/, '');
-  const unsafe = rel && (!SAFE_REL_PATH_RE.test(rel) || rel.split('/').some((seg) => seg === '.' || seg === '..'));
-  if (unsafe) return { ok: false, skills: [] };
+  const isUnsafe = rel && (!SAFE_REL_PATH_RE.test(rel) || rel.split('/').some((seg) => seg === '.' || seg === '..'));
+  if (isUnsafe) return { ok: false, skills: [] };
   const key = `${sourceOwner}/${sourceRepo}/${rel}`;
   if (pluginSkillsCache.has(key)) return pluginSkillsCache.get(key);
   const promise = (async () => {
