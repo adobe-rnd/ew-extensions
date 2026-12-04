@@ -1189,7 +1189,7 @@ describe('fetchMarketplacePluginSkills', () => {
         };
       }
       if (url.endsWith('/alpha/SKILL.md')) {
-        return { ok: true, text: async () => '---\nname: Alpha\ndescription: Does alpha things\n---\n# A' };
+        return new Response('---\nname: Alpha\ndescription: Does alpha things\n---\n# A');
       }
       return { ok: false, status: 404 };
     };
@@ -1215,7 +1215,7 @@ describe('fetchMarketplacePluginSkills', () => {
     const tree = Array.from({ length: 60 }, (_, i) => ({ path: `plugins/aem/p1/skills/skill-${i}/SKILL.md` }));
     window.fetch = async (url) => {
       if (url.includes('/git/trees/main')) return { ok: true, json: async () => ({ tree }) };
-      return { ok: true, text: async () => '---\nname: x\ndescription: y\n---\n' };
+      return new Response('---\nname: x\ndescription: y\n---\n');
     };
     const result = await fetchMarketplacePluginSkills(src);
     expect(result.ok).to.equal(true);
@@ -1233,51 +1233,34 @@ describe('fetchMarketplacePluginSkills', () => {
     expect(result).to.deep.equal({ ok: true, skills: [{ name: 'alpha', description: '' }] });
   });
 
-  it('skips reading a SKILL.md whose declared Content-Length is over the cap', async () => {
-    let textCalled = false;
+  it('reads a large SKILL.md only up to the cap, keeps its frontmatter and cancels the rest', async () => {
+    const encoder = new TextEncoder();
+    let pulledBytes = 0;
+    let isCancelled = false;
     window.fetch = async (url) => {
       if (url.includes('/git/trees/main')) {
         return { ok: true, json: async () => ({ tree: [{ path: 'plugins/aem/p1/skills/alpha/SKILL.md' }] }) };
       }
-      return {
-        ok: true,
-        headers: { get: (h) => (h === 'content-length' ? String(10 * 1024 * 1024) : null) },
-        text: async () => { textCalled = true; return '---\nname: Alpha\n---\n'; },
-      };
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(encoder.encode('---\nname: Alpha\ndescription: Big one\n---\n')); },
+        pull(controller) { pulledBytes += 1024; controller.enqueue(new Uint8Array(1024)); }, // endless body
+        cancel() { isCancelled = true; },
+      }));
     };
     const result = await fetchMarketplacePluginSkills(src);
-    expect(result).to.deep.equal({ ok: true, skills: [{ name: 'alpha', description: '' }] });
-    expect(textCalled).to.equal(false);
+    expect(result).to.deep.equal({ ok: true, skills: [{ name: 'Alpha', description: 'Big one' }] });
+    expect(isCancelled).to.equal(true);
+    expect(pulledBytes).to.be.below(2 * 64 * 1024);
   });
 
-  it('stops reading and cancels the stream once a SKILL.md without Content-Length exceeds the cap', async () => {
-    const chunkBytes = 1024;
-    const totalBytes = 10 * 1024 * 1024; // no content-length header; only the streamed read can catch this
-    let sent = 0;
-    let cancelled = false;
+  it('keeps the directory name when the frontmatter itself is cut off by the cap', async () => {
     window.fetch = async (url) => {
       if (url.includes('/git/trees/main')) {
         return { ok: true, json: async () => ({ tree: [{ path: 'plugins/aem/p1/skills/alpha/SKILL.md' }] }) };
       }
-      return {
-        ok: true,
-        headers: { get: () => null },
-        body: {
-          getReader: () => ({
-            read: async () => {
-              if (sent >= totalBytes) return { done: true, value: undefined };
-              const size = Math.min(chunkBytes, totalBytes - sent);
-              sent += size;
-              return { done: false, value: new Uint8Array(size) };
-            },
-            cancel: async () => { cancelled = true; },
-          }),
-        },
-        text: async () => { throw new Error('must not fall back to text() when a streamable body exists'); },
-      };
+      return new Response(`---\nname: Alpha\ndescription: ${'x'.repeat(70 * 1024)}\n---\n`);
     };
     const result = await fetchMarketplacePluginSkills(src);
     expect(result).to.deep.equal({ ok: true, skills: [{ name: 'alpha', description: '' }] });
-    expect(cancelled).to.equal(true);
   });
 });
