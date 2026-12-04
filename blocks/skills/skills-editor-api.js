@@ -1617,6 +1617,40 @@ export async function fetchMarketplaceCatalog(sources = BUILT_IN_MARKETPLACE_SOU
 
 const SAFE_REL_PATH_RE = /^[\w.-]+(\/[\w.-]+)*$/;
 const MAX_PLUGIN_SKILLS = 50;
+// Frontmatter lives in the first few KB of a SKILL.md; nothing legitimate
+// needs more than this, so a larger response is cut off rather than buffered.
+const MAX_SKILL_MD_BYTES = 64 * 1024;
+
+/**
+ * Reads a response body up to maxBytes; returns null (never throws) if the
+ * declared or actual size goes over, so a hostile/broken marketplace source
+ * can't balloon the tab's memory with one oversized SKILL.md. Falls back to
+ * a plain `.text()` read when the runtime doesn't expose a streamable body
+ * (e.g. a test fetch mock) - there's nothing to cap in that case anyway.
+ */
+async function readTextCapped(resp, maxBytes) {
+  const declaredLength = Number(resp.headers?.get?.('content-length'));
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) return null;
+  const reader = resp.body?.getReader?.();
+  if (!reader) return resp.text();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const buffer = new Uint8Array(total);
+  let offset = 0;
+  chunks.forEach((chunk) => { buffer.set(chunk, offset); offset += chunk.byteLength; });
+  return new TextDecoder().decode(buffer);
+}
 
 // One recursive tree call per repo (anonymous api.github.com is 60/hr), cached.
 async function fetchRepoTree(owner, repo) {
@@ -1680,9 +1714,12 @@ export async function fetchMarketplacePluginSkills({ sourceOwner, sourceRepo, so
           signal: AbortSignal.timeout(10_000),
         });
         if (resp.ok) {
-          const fields = parseFrontmatter(await resp.text())?.fields || {};
-          name = String(fields.name || dir).trim();
-          description = String(fields.description || '').trim();
+          const text = await readTextCapped(resp, MAX_SKILL_MD_BYTES);
+          if (text !== null) {
+            const fields = parseFrontmatter(text)?.fields || {};
+            name = String(fields.name || dir).trim();
+            description = String(fields.description || '').trim();
+          }
         }
       } catch { /* keep the directory name */ }
       return { name, description };

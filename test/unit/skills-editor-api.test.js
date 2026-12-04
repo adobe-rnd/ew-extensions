@@ -1210,4 +1210,74 @@ describe('fetchMarketplacePluginSkills', () => {
     expect(result.ok).to.equal(false);
     expect(called).to.equal(false);
   });
+
+  it('caps the number of skills read at MAX_PLUGIN_SKILLS even when the repo has more', async () => {
+    const tree = Array.from({ length: 60 }, (_, i) => ({ path: `plugins/aem/p1/skills/skill-${i}/SKILL.md` }));
+    window.fetch = async (url) => {
+      if (url.includes('/git/trees/main')) return { ok: true, json: async () => ({ tree }) };
+      return { ok: true, text: async () => '---\nname: x\ndescription: y\n---\n' };
+    };
+    const result = await fetchMarketplacePluginSkills(src);
+    expect(result.ok).to.equal(true);
+    expect(result.skills.length).to.equal(50);
+  });
+
+  it('falls back to the directory name and an empty description when a per-file fetch throws', async () => {
+    window.fetch = async (url) => {
+      if (url.includes('/git/trees/main')) {
+        return { ok: true, json: async () => ({ tree: [{ path: 'plugins/aem/p1/skills/alpha/SKILL.md' }] }) };
+      }
+      throw new Error('network error');
+    };
+    const result = await fetchMarketplacePluginSkills(src);
+    expect(result).to.deep.equal({ ok: true, skills: [{ name: 'alpha', description: '' }] });
+  });
+
+  it('skips reading a SKILL.md whose declared Content-Length is over the cap', async () => {
+    let textCalled = false;
+    window.fetch = async (url) => {
+      if (url.includes('/git/trees/main')) {
+        return { ok: true, json: async () => ({ tree: [{ path: 'plugins/aem/p1/skills/alpha/SKILL.md' }] }) };
+      }
+      return {
+        ok: true,
+        headers: { get: (h) => (h === 'content-length' ? String(10 * 1024 * 1024) : null) },
+        text: async () => { textCalled = true; return '---\nname: Alpha\n---\n'; },
+      };
+    };
+    const result = await fetchMarketplacePluginSkills(src);
+    expect(result).to.deep.equal({ ok: true, skills: [{ name: 'alpha', description: '' }] });
+    expect(textCalled).to.equal(false);
+  });
+
+  it('stops reading and cancels the stream once a SKILL.md without Content-Length exceeds the cap', async () => {
+    const chunkBytes = 1024;
+    const totalBytes = 10 * 1024 * 1024; // no content-length header; only the streamed read can catch this
+    let sent = 0;
+    let cancelled = false;
+    window.fetch = async (url) => {
+      if (url.includes('/git/trees/main')) {
+        return { ok: true, json: async () => ({ tree: [{ path: 'plugins/aem/p1/skills/alpha/SKILL.md' }] }) };
+      }
+      return {
+        ok: true,
+        headers: { get: () => null },
+        body: {
+          getReader: () => ({
+            read: async () => {
+              if (sent >= totalBytes) return { done: true, value: undefined };
+              const size = Math.min(chunkBytes, totalBytes - sent);
+              sent += size;
+              return { done: false, value: new Uint8Array(size) };
+            },
+            cancel: async () => { cancelled = true; },
+          }),
+        },
+        text: async () => { throw new Error('must not fall back to text() when a streamable body exists'); },
+      };
+    };
+    const result = await fetchMarketplacePluginSkills(src);
+    expect(result).to.deep.equal({ ok: true, skills: [{ name: 'alpha', description: '' }] });
+    expect(cancelled).to.equal(true);
+  });
 });
