@@ -181,7 +181,6 @@
 .mcp-tools-section .mcp-tools-actions {
   display: flex;
   gap: var(--s2-spacing-100);
-  margin-top: var(--s2-spacing-100);
 }
 
 /* ─── MCP server info (read-only built-in view) ─────────────────────────────── */
@@ -311,14 +310,12 @@
   display: flex;
   flex-direction: column;
   gap: var(--s2-spacing-100);
-  padding: var(--s2-spacing-100);
-  border: 1px solid var(--s2-gray-200);
-  border-radius: var(--s2-corner-radius-200);
-  background: light-dark(var(--s2-gray-25), var(--s2-gray-75));
 }
 
 .mcp-auth-section.is-sensitive {
-  border-color: var(--s2-yellow-600);
+  padding: var(--s2-spacing-100);
+  border: 1px solid var(--s2-yellow-600);
+  border-radius: 8px;
   background: color-mix(in srgb, var(--s2-yellow-300) 16%, transparent);
 }
 
@@ -350,8 +347,84 @@
 
 .mcp-header-remove:hover { color: var(--s2-red-900); }
 
+.mcp-headers-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
 .mcp-header-add {
-  align-self: flex-start;
+  height: 28px;
+  padding: 0 var(--s2-spacing-100);
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: var(--s2-gray-900);
+  font-family: inherit;
+  font-size: var(--s2-body-size-s);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.mcp-header-add:hover { background: var(--s2-gray-100); }
+
+/* ─── MCP add/edit form (CX Coworker layout) ──────────────────────────────── */
+
+.mcp-form {
+  max-width: 560px;
+  gap: var(--s2-spacing-300);
+}
+
+.mcp-form .form-label {
+  font-size: var(--s2-body-size-s);
+  font-weight: 400;
+  color: var(--s2-gray-800);
+}
+
+.form-required { color: var(--s2-gray-800); }
+
+.mcp-form textarea { font-family: inherit; }
+
+.mcp-radio-group {
+  flex-flow: row wrap;
+  align-items: center;
+  gap: var(--s2-spacing-100) var(--s2-spacing-300);
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.mcp-radio-group > legend {
+  width: 100%;
+  margin-bottom: var(--s2-spacing-100);
+  padding: 0;
+}
+
+.mcp-radio-group .form-hint { flex-basis: 100%; }
+
+.mcp-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2-spacing-75);
+  font-size: var(--s2-body-size-m);
+}
+
+.mcp-select {
+  width: 100%;
+  height: 36px;
+  padding: 0 var(--s2-spacing-150, 12px);
+  border: 1px solid var(--s2-gray-300);
+  border-radius: 8px;
+  background: light-dark(white, var(--s2-gray-75));
+  color: var(--s2-gray-900);
+  font-family: inherit;
+  font-size: var(--s2-body-size-s);
+}
+
+.mcp-form :is(input, select):disabled,
+.mcp-form fieldset:disabled .mcp-radio {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 /* ─── memory CodeMirror host ──────────────────────────────────────────────────── */

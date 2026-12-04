@@ -870,6 +870,15 @@
   transition: background 0.15s;
 }
 
+.catalog-row.is-static { cursor: default; }
+
+.catalog-row.is-static:hover { background: light-dark(white, var(--s2-gray-75)); }
+
+.catalog-row-desc.is-wrapping {
+  overflow: visible;
+  white-space: normal;
+}
+
 .catalog-row:last-child,
 .prompt-list > :last-child .prompt-row { border-bottom: none; }
 
@@ -944,4 +953,67 @@
 .prompt-row:hover .drill-chevron,
 .catalog-row:hover .drill-chevron {
   color: var(--s2-gray-700);
+}
+
+/* ─── marketplace toolbar: sources + add form + view toggle ─────────────────── */
+
+.marketplace-toolbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s2-spacing-300);
+}
+
+.marketplace-sources-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2-spacing-150, 12px);
+  min-width: 0;
+}
+
+.marketplace-sources-label {
+  font-size: var(--s2-body-size-s);
+  font-weight: 700;
+  color: var(--s2-gray-800);
+}
+
+.marketplace-sources-wrap .marketplace-sources,
+.marketplace-sources-wrap .marketplace-source-form { margin: 0; }
+
+.marketplace-sources-wrap .marketplace-source-input {
+  width: 280px;
+  height: 32px;
+  padding: 0 var(--s2-spacing-150, 12px);
+  border: 2px solid var(--s2-gray-200);
+  border-radius: 16px;
+  box-sizing: border-box;
+  font-size: var(--s2-body-size-s);
+}
+
+.marketplace-sources-wrap .marketplace-source-form .plugin-card-action { height: 32px; }
+
+.marketplace-sources-wrap .marketplace-source-warning,
+.marketplace-sources-wrap .marketplace-source-admin-note {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--s2-body-size-xs);
+  color: var(--s2-gray-700);
+}
+
+.marketplace-sources-wrap .marketplace-source-warning {
+  color: light-dark(var(--s2-orange-900), var(--s2-orange-600));
+}
+
+.plugin-card-badge.is-warn {
+  background: light-dark(var(--s2-orange-100), color-mix(in srgb, var(--s2-orange-600) 20%, transparent));
+  color: light-dark(var(--s2-orange-900), var(--s2-orange-600));
+}
+
+.plugin-card-meta > .plugin-card-badge.is-end { margin-left: auto; }
+
+.plugin-card-actions {
+  display: inline-flex;
+  gap: var(--s2-spacing-75);
+  margin-left: auto;
 }
