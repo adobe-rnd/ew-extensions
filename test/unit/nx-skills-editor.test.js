@@ -496,3 +496,193 @@ describe('resolveChatUrl (mirrors da-live getNx)', () => {
     expect(resolveChatUrl(P, at('http://localhost:3000/x?nx=evil.com/%2F'))).to.equal(`https://main--da-nx--adobe.aem.live${P}`);
   });
 });
+
+/**
+ * Browser history (Back/Forward) for in-app navigation: _navView describes the
+ * open detail, _syncHistory pushes one entry per change (or steps back when an
+ * in-app close returns to the entry we came from), and _onPopstate replays a
+ * popped entry through the same _applyNavView used by the sessionStorage
+ * restore. Only items that still exist are reopened.
+ */
+describe('NxSkillsEditor — browser history', () => {
+  const realPushState = history.pushState;
+  const realBack = history.back;
+  let savedState;
+  let pushed;
+  let backCalls;
+
+  function makeEditor() {
+    const el = document.createElement('nx-skills-editor');
+    el.attachShadow({ mode: 'open' }); // real Lit does this; _captureTriggerSelector reads shadowRoot
+    el._hash = { value: { org: 'org-h', site: 'site-h' } };
+    el._loadedKey = 'org-h/site-h';
+    el._skills = { alpha: '---\nname: alpha\n---\n' }; // body present: _ensureSkillBody won't fetch
+    el._prompts = [{ title: 'Summarize', prompt: 'Summarize this page' }];
+    el._mcpRows = [{ key: 'github', url: 'https://mcp.example/mcp' }];
+    el._builtinMcpServers = [{ id: 'aem' }];
+    return el;
+  }
+
+  const popstate = (state) => ({ state: { ...state } });
+
+  beforeEach(() => {
+    savedState = history.state;
+    pushed = [];
+    backCalls = 0;
+    history.pushState = (state) => { pushed.push(state); };
+    history.back = () => { backCalls += 1; };
+    history.replaceState({}, '');
+    sessionStorage.removeItem('da-skills-editor-nav:org-h/site-h');
+  });
+
+  afterEach(() => {
+    history.pushState = realPushState;
+    history.back = realBack;
+    history.replaceState(savedState, '');
+    sessionStorage.removeItem('da-skills-editor-nav:org-h/site-h');
+  });
+
+  it('_navView describes the open detail per tab, and null on the list', () => {
+    const el = makeEditor();
+    expect(el._navView()).to.equal(null);
+
+    el._onViewSkill('alpha');
+    expect(el._navView()).to.deep.equal({ type: 'skill-view', id: 'alpha' });
+
+    el._onViewMcpTools('aem');
+    expect(el._navView()).to.deep.equal({ type: 'mcp-view', id: 'aem' });
+
+    el._onEditMcp(el._mcpRows[0]);
+    expect(el._navView()).to.deep.equal({ type: 'mcp-edit', id: 'github' });
+
+    el._clearForm();
+    el._onViewPlugin('web');
+    expect(el._navView()).to.deep.equal({ type: 'plugin-view', id: 'web' });
+
+    el._clearForm();
+    el._catalogTab = 'prompts';
+    el._isEditorOpen = true;
+    expect(el._navView()).to.deep.equal({ type: 'new' });
+  });
+
+  it('_syncHistory pushes one entry per navigation change, carrying the previous key', () => {
+    const el = makeEditor();
+    el._historyKey = el._navKey();
+    const listKey = el._historyKey;
+
+    el._onViewSkill('alpha');
+    el._syncHistory();
+    el._syncHistory(); // same view: no duplicate entry
+
+    expect(pushed).to.have.length(1);
+    expect(pushed[0]).to.include({ skillsEditorTab: 'skills', skillsEditorPrev: listKey });
+    expect(pushed[0].skillsEditorView).to.deep.equal({ type: 'skill-view', id: 'alpha' });
+    expect(backCalls).to.equal(0);
+  });
+
+  it('_syncHistory steps back instead of pushing when an in-app close returns to the previous entry', () => {
+    const el = makeEditor();
+    el._historyKey = el._navKey();
+    const listKey = el._historyKey;
+    el._onViewSkill('alpha');
+    el._syncHistory();
+    // The browser is now on the pushed entry.
+    history.replaceState(pushed[0], '');
+
+    el._isEditorOpen = false; // in-app "back" to the list
+    el._viewingSkillId = null;
+    el._syncHistory();
+
+    expect(backCalls).to.equal(1);
+    expect(pushed).to.have.length(1);
+    expect(el._historyKey).to.equal(listKey);
+  });
+
+  it('Back/Forward replays a detail view through _applyNavView', async () => {
+    const el = makeEditor();
+    await el._onPopstate(popstate({ skillsEditorTab: 'skills', skillsEditorView: { type: 'skill-view', id: 'alpha' } }));
+    expect(el._catalogTab).to.equal('skills');
+    expect(el._isEditorOpen).to.equal(true);
+    expect(el._viewingSkillId).to.equal('alpha');
+
+    await el._onPopstate(popstate({ skillsEditorTab: 'mcps', skillsEditorView: { type: 'mcp-edit', id: 'github' } }));
+    expect(el._catalogTab).to.equal('mcps');
+    expect(el._editingMcpKey).to.equal('github');
+    expect(el._viewingSkillId).to.equal(null); // previous detail cleared
+
+    await el._onPopstate(popstate({ skillsEditorTab: 'skills', skillsEditorView: null }));
+    expect(el._isEditorOpen).to.equal(false); // list
+    expect(el._editingMcpKey).to.equal(null);
+  });
+
+  it('Back to an item deleted since lands on the list', async () => {
+    const el = makeEditor();
+    await el._onPopstate(popstate({ skillsEditorTab: 'skills', skillsEditorView: { type: 'skill-view', id: 'gone' } }));
+    expect(el._catalogTab).to.equal('skills');
+    expect(el._isEditorOpen).to.equal(false);
+    expect(el._viewingSkillId).to.equal(null);
+
+    await el._onPopstate(popstate({ skillsEditorTab: 'mcps', skillsEditorView: { type: 'mcp-view', id: 'unknown' } }));
+    expect(el._isEditorOpen).to.equal(false);
+    expect(el._viewingMcpServerId).to.equal(null);
+  });
+
+  it('keeps an unsaved draft across Back/Forward and drops a blank "new" form', async () => {
+    const el = makeEditor();
+    el._catalogTab = 'prompts';
+    el._isEditorOpen = true;
+    el._formPromptTitle = 'my draft';
+    el._isFormDirty = true;
+
+    // Leaving snapshots the draft...
+    await el._onPopstate(popstate({ skillsEditorTab: 'skills', skillsEditorView: null }));
+    expect(el._dirtyForms.prompts.formPromptTitle).to.equal('my draft');
+    expect(el._formPromptTitle).to.equal('');
+
+    // ...and Forward to the "new" entry restores it.
+    await el._onPopstate(popstate({ skillsEditorTab: 'prompts', skillsEditorView: { type: 'new' } }));
+    expect(el._isEditorOpen).to.equal(true);
+    expect(el._isFormDirty).to.equal(true);
+    expect(el._formPromptTitle).to.equal('my draft');
+
+    // A "new" entry with no draft lands on the list.
+    await el._onPopstate(popstate({ skillsEditorTab: 'mcps', skillsEditorView: { type: 'new' } }));
+    expect(el._isEditorOpen).to.equal(false);
+  });
+
+  it('ignores hidden tabs and entries that match the current view, and never pushes while replaying', async () => {
+    const el = makeEditor();
+    el._isHistoryReady = true;
+    await el._onPopstate(popstate({ skillsEditorTab: 'memory', skillsEditorView: null }));
+    expect(el._catalogTab).to.not.equal('memory');
+
+    el._onViewSkill('alpha');
+    const before = el._navKey();
+    await el._onPopstate(popstate({ skillsEditorTab: 'skills', skillsEditorView: { type: 'skill-view', id: 'alpha' } }));
+    expect(el._navKey()).to.equal(before);
+    expect(el._historyKey).to.equal(before);
+
+    expect(el._isApplyingHistory).to.equal(false);
+    expect(pushed).to.have.length(0);
+  });
+
+  it('a reload restores the same detail from sessionStorage (shared item types with history)', async () => {
+    const saver = makeEditor();
+    saver._onEditMcp(saver._mcpRows[0]);
+    saver._saveNavState();
+    const saved = JSON.parse(sessionStorage.getItem('da-skills-editor-nav:org-h/site-h'));
+    expect(saved).to.include({ tab: 'mcps', itemType: 'mcp-edit', itemId: 'github' });
+
+    const reloaded = makeEditor();
+    await reloaded._restoreNavState();
+    expect(reloaded._catalogTab).to.equal('mcps');
+    expect(reloaded._editingMcpKey).to.equal('github');
+
+    // The same saved item, removed since, lands on the list.
+    const removed = makeEditor();
+    removed._mcpRows = [];
+    await removed._restoreNavState();
+    expect(removed._catalogTab).to.equal('mcps');
+    expect(removed._isEditorOpen).to.not.equal(true);
+  });
+});
