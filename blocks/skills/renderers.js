@@ -1755,32 +1755,30 @@ function renderPluginSkillsSection(vm, view) {
   const skills = state?.ok && state.skills.length
     ? state.skills
     : (view.resolvedSkillNames || []).map((name) => ({ name, description: '' }));
-  let body;
-  if (skills.length) {
-    body = html`
-      <div class="catalog-list" role="list" aria-label="Skills in ${view.name}">
-        ${skills.map((s) => html`
-          <div class="catalog-row is-static" role="listitem">
-            <span class="catalog-row-pill">${SKILL_ICON}</span>
-            <div class="catalog-row-body">
-              <span class="catalog-row-name">${s.name}</span>
-              ${s.description ? html`<span class="catalog-row-desc is-wrapping">${s.description}</span>` : nothing}
-            </div>
-          </div>
-        `)}
-      </div>
-    `;
-  } else if (!state || state.loading) {
-    body = html`<div class="empty" aria-live="polite">Loading skills…</div>`;
-  } else if (!state.ok) {
-    body = html`<div class="empty" aria-live="polite">Couldn't load this plugin's skills. Try again later.</div>`;
-  } else {
-    body = html`<div class="empty" aria-live="polite">This plugin doesn't ship any skills.</div>`;
+  let status = '';
+  if (!skills.length) {
+    if (!state || state.loading) status = 'Loading skills…';
+    else if (!state.ok) status = 'Couldn\'t load this plugin\'s skills. Try again later.';
+    else status = 'This plugin doesn\'t ship any skills.';
   }
+  // The status div is one persistent node, so a loading -> error/empty change is announced.
   return html`
     <div class="plugin-detail-skills">
       <h3 class="detail-section-h">Skills ${skills.length ? html`<span class="detail-section-count">${skills.length}</span>` : nothing}</h3>
-      ${body}
+      ${skills.length ? html`
+        <div class="catalog-list" role="list" aria-label="Skills in ${view.name}">
+          ${skills.map((s) => html`
+            <div class="catalog-row is-static" role="listitem">
+              <span class="catalog-row-pill">${SKILL_ICON}</span>
+              <div class="catalog-row-body">
+                <span class="catalog-row-name">${s.name}</span>
+                ${s.description ? html`<span class="catalog-row-desc is-wrapping">${s.description}</span>` : nothing}
+              </div>
+            </div>
+          `)}
+        </div>
+      ` : nothing}
+      <div class="empty" role="status" ?hidden=${!status}>${status}</div>
     </div>
   `;
 }

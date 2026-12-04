@@ -342,6 +342,36 @@ describe('NxSkillsEditor — Marketplace tab (list + detail)', () => {
 
 // ─── Marketplace plugin detail render (name/description/source + Adobe logo) ────
 describe('renderMarketplacePluginDetail', () => {
+  // Templates whose static strings contain `marker`; same `strings` object => Lit reuses the DOM node.
+  function findTemplates(node, marker, out = []) {
+    if (Array.isArray(node)) node.forEach((n) => findTemplates(n, marker, out));
+    else if (node && node.strings) {
+      if (node.strings.join('').includes(marker)) out.push(node);
+      node.values.forEach((v) => findTemplates(v, marker, out));
+    }
+    return out;
+  }
+
+  it('announces the skills loading/error/empty states from one persistent status node', () => {
+    const statusFor = (pluginSkills) => {
+      const tpl = findTemplates(renderMarketplacePluginDetail(detailVm({ pluginSkills })), 'role="status"');
+      expect(tpl, 'exactly one status node').to.have.length(1);
+      return tpl[0];
+    };
+    const loading = statusFor({ web: { loading: true, skills: [] } });
+    const failed = statusFor({ web: { ok: false, loading: false, skills: [] } });
+    const empty = statusFor({ web: { ok: true, loading: false, skills: [] } });
+    const listed = statusFor({ web: { ok: true, loading: false, skills: [{ name: 'a', description: '' }] } });
+
+    // Same call site in every state, and it is the section template itself (not a per-state child).
+    [failed, empty, listed].forEach((t) => expect(t.strings).to.equal(loading.strings));
+    expect(loading.strings.join('')).to.include('plugin-detail-skills');
+
+    expect(loading.values).to.include('Loading skills…');
+    expect(failed.values).to.include('Couldn\'t load this plugin\'s skills. Try again later.');
+    expect(empty.values).to.include('This plugin doesn\'t ship any skills.');
+    expect(listed.values).to.include(''); // hidden while the list shows
+  });
   // String-flatten a lit-stub template (same approach as the chat-drawer tests).
   function flatten(node) {
     if (node == null || typeof node === 'boolean' || typeof node === 'function') return '';
