@@ -1773,9 +1773,9 @@ function renderPluginSkillsSection(vm, view) {
   } else if (!state || state.loading) {
     body = html`<div class="empty" aria-live="polite">Loading skills…</div>`;
   } else if (!state.ok) {
-    body = html`<div class="empty">Couldn't load this plugin's skills. Try again later.</div>`;
+    body = html`<div class="empty" aria-live="polite">Couldn't load this plugin's skills. Try again later.</div>`;
   } else {
-    body = html`<div class="empty">This plugin doesn't ship any skills.</div>`;
+    body = html`<div class="empty" aria-live="polite">This plugin doesn't ship any skills.</div>`;
   }
   return html`
     <div class="plugin-detail-skills">

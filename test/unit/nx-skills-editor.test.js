@@ -492,4 +492,7 @@ describe('resolveChatUrl (mirrors da-live getNx)', () => {
   it('ignores an unsafe ?nx value', () => {
     expect(resolveChatUrl(P, at('https://da.live/x?nx=evil.com/%2F'))).to.equal(`https://da.live${P}`);
   });
+  it('an unsafe ?nx value on a non-prod host falls back to the main da-nx branch', () => {
+    expect(resolveChatUrl(P, at('http://localhost:3000/x?nx=evil.com/%2F'))).to.equal(`https://main--da-nx--adobe.aem.live${P}`);
+  });
 });
