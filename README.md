@@ -35,31 +35,41 @@ Extensions add capabilities to EW â€” editors, panels, tools, and integrations â
 ### Proposed Changes
 
 Register `/tools/proposal-review/proposal-review.html` as an EW extension URL.
-It uses the DA SDK's authenticated fetch and current org/site context; no token
-or site parameters are required. The panel lists accessible HTML files recursively
-under the site's `/.da/proposals/` folder, including paginated listings, and checks each
-page's read access before displaying it. It does not filter
-by author: this staging location is shared and the listing API has no ownership
-field. Other `.da` content, including HTML drafts outside `/.da/proposals/`, is
-not listed or changed. Drafts preserve the original's path below the site:
-`/<org>/<site>/.da/proposals/campaigns/page.html` maps back to
-`/<org>/<site>/campaigns/page.html`. Drafts in the old `/.da/<path>.html`
-location are not migrated or included.
+It uses the DA SDK's authenticated fetch, sign-in token, and current org/site
+context; no URL token or site parameters are required. The panel lists AEM
+Admin review snapshots from `/snapshot/{org}/{site}/main`, filtering ids to
+`ai-change-<userKey>-<suffix>`. The user key is the first 8 lowercase hex
+characters of SHA-256 over the exact UTF-8 IMS `user_id` in the host-supplied
+token; the suffix is exactly 6 lowercase letters or digits. If the current
+user cannot be identified, no snapshots are requested or shown.
+
+Each snapshot displays its attributed title and captured pages from its
+manifest. Only successfully captured paths with readable snapshot-specific
+HTML source are included. A page at `/campaigns/page` maps to
+`/<org>/<site>/.snapshots/<snapshotId>/campaigns/page.html`, with the original
+at `/<org>/<site>/campaigns/page.html`. Snapshot names must fit the 63-character
+review-hostname DNS label limit. Titles use
+`AI change by <readable name>: <brief description>`. The owner hash is a
+discovery convention, not an access-control mechanism; DA/AEM still enforce
+permissions. Older snapshots and `/.da/proposals/` drafts are not migrated or
+included.
 
 On hosts advertising `chatTurnCompleted` support, the extension uses the DA
 SDK's `subscribeChatTurnCompleted` action to refresh when a chat turn finishes,
-including aborted or failed turns. Refreshes wait until an open
-confirmation or apply/discard operation finishes, and notifications received
-while busy are coalesced. Subscriptions are removed when the extension
+including aborted or failed turns. Notifications received while loading
+are coalesced. Subscriptions are removed when the extension
 disconnects. Manual Refresh remains available on older hosts.
 
-View diff calls the SDK's `openComparison` action with the full draft path as
+View diff calls the SDK's `openComparison` action with the full snapshot source path as
 `candidate` and the derived original path as `baseline`. Experience Workspace
 loads and displays both saved DA sources in its host comparison surface; the
 extension no longer renders a dialog, iframe, or full-source comparison.
 Unsaved editor changes are not included. The host owns loading, sanitization,
 refresh, close, and source-read errors. There is no comparison acknowledgement,
-so both the SDK and host must support source-path operands.
+so both the SDK and host must support source-path operands. Each page also
+has an **Open in aem.reviews** link that opens the snapshot review page in a new tab.
+The panel is review-only: it does not apply or discard edits, delete snapshots,
+preview content, or publish anything.
 
 The extension's `?nx=<branch>` option selects the SDK branch using the same NX
 origin rules as the Skills Editor; `?nx=local` uses `http://localhost:6456`.
@@ -74,30 +84,17 @@ Use the matching `a2uidiff` da-live host as well; the extension's `nx` parameter
 selects only its SDK, not the host. An older SDK reports an actionable error
 instead of falling back to an inline diff.
 
-The extension checks configured Coworker skills directly using the SDK's
-authenticated fetch, IMS account context, merged org/site flags, and Coworker
-manifest. It supports AO and entitled CMA accounts. If `page-proposals` is
-missing, **Add personal skill** sends `add this personal skill` followed by the
-bundled skill to chat using the existing `setPrompt` action. Nothing is sent
-automatically, and a sent request is not treated as an installed skill.
-Manual refresh and chat-turn completion recheck the catalog. Lookup failures
-offer a retry without blocking page review or claiming the skill is missing.
-Host-only chat query overrides are not visible to the iframe; if using
-`nx-chat-ao` or `nx-chat-ao-manifest`, repeat them on the extension URL.
-
-Discard deletes only the staged file. Apply saves the complete
-draft over its original, then deletes the draft and verifies its removal.
-Apply is an unconditional overwrite: it does not require an ETag or send
-`If-Match`, and can overwrite source changes saved after the proposal or diff.
-Both original and draft must exist. Nothing is previewed or published.
-
-Actions require confirmation. Apply all is sequential and stops on failure.
-Failed saves retain drafts; failed cleanup can be retried without saving again
-while the panel remains loaded. Cleanup state is in-memory, not persisted across
-reloads. A draft changed during apply is retained. DA's delete endpoint has no
-conditional-delete support, so concurrent draft edits during the final
-read/delete window cannot be protected atomically. Avoid editing drafts while
-applying or discarding them.
+The top-left gear opens settings with an **Install Skill** button. Clicking it
+sends `add or update this personal skill` followed by the full bundled
+`document-authoring-snapshot-edits` skill to chat using the existing `setPrompt`
+action, substituting the current user's derived key into the personal skill.
+The skill asks direct vs snapshot before making changes; snapshot mode creates
+a user-attributed snapshot, edits its source, previews it, and returns review
+links. Nothing is sent automatically,
+and a sent request is not treated as an installed skill. The extension does not
+query IMS, configuration, or Coworker skill catalogs. Manual refresh and chat-turn
+completion only refresh snapshots and source-read checks. The personal skill
+must be re-personalized before being shared with a different user.
 
 ## Architecture
 

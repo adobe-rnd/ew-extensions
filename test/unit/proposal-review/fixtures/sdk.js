@@ -7,6 +7,7 @@ const fixture = window.proposalReviewSdkFixture ||= {
 export const { chatTurnSubscribers, comparisonRequests, promptRequests } = fixture;
 
 export const sdk = fixture.sdk ||= {
+  token: 'test.eyJ1c2VyX2lkIjoidGVzdC11c2VyQEFkb2JlSUQifQ.test',
   project: { org: 'org', repo: 'site' },
   capabilities: { chatTurnCompleted: 1 },
   actions: {

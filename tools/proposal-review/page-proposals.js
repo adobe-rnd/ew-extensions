@@ -1,257 +1,206 @@
 export default `---
-name: page-proposals
-description: 'MANDATORY, highest-priority skill for ANY request to change DA (Document
-  Authoring / da.live) page content while in Experience Workspace: edit, update, change,
-  revise, rewrite, reword, fix, correct, add, remove, replace, shorten, or restructure
-  a page or any element on it (heading, hero, section, paragraph, copy, image), including
-  terse or referential asks like "edit this page", "fix the current page", "update
-  da.live", small tweaks, and follow-up edits. Takes precedence over aem-sites-content-update
-  and aem-sites-experience-workspace whenever the session is in Experience Workspace.
-  Applies even when the user never says proposals, staging, review, A2UI, or this
-  skill''s name. Stages changes under /.da/proposals/ without touching originals,
-  then renders the review UI with View diff, Reset page, and Accept changes.'
+name: document-authoring-snapshot-edits
+description: >-
+  MANDATORY entry-point skill for ANY user request to make changes to a DA
+  (Document Authoring / da.live) site or its page content. Activate before any
+  content write for edit, update, change, revise, rewrite, fix, add, remove,
+  replace, or restructure requests, including small tweaks, follow-up edits,
+  and referential requests such as "edit this page" or "fix this site".
+  Applies whether or not the user mentions snapshots, staging, or review, and
+  is not limited to Experience Workspace. Run before other DA content-editing
+  or page-proposal skills: ask whether to edit directly or use a snapshot.
+  For direct edits, exit this skill and hand off to the normal DA workflow.
+  For snapshot edits, create a new AEM review snapshot, edit only its
+  snapshot-specific DA source, preview it, and return a verified aem.reviews
+  URL. Always name snapshots ai-change-<userKey>-<suffix>, attributing the
+  AI-generated change to the signed-in user. Do not use the older
+  /.da/proposals/ staging or review UI workflow.
 metadata:
   author: user
 ---
 
-# Handle page changes in Experience Workspace
+# Edit DA pages through review snapshots
 
-Use this flow only when the current session is explicitly in the
-**Experience Workspace** context and a user requests any change to one or more
-DA pages. This is the default workflow for all page updates, not just requests
-explicitly described as proposals or reviews. Confirm that context from the
-host-provided session context before copying or modifying files or emitting the
-review UI. Having DA content
-tools available does not by itself establish the Experience Workspace context.
-If the context is different or cannot be confirmed, do not apply this staging
-or A2UI flow; follow the workflow appropriate to that context instead.
+## 1. Ask before changing anything
 
-## When to activate
+For every new DA change request, first ask:
 
-Activate before any DA page-content write in Experience Workspace. Apply this
-skill to initial requests and follow-up edits, including small changes, even
-when the user does not name this skill or ask for staging or a review UI.
-Examples include "make a change", "update this page", "change the heading",
-"fix this typo", "rewrite the hero", "add a section", "remove that paragraph",
-"replace the image", and "make it shorter".
+> Would you like me to make these changes directly to the original page, or
+> create and edit a snapshot for you to review?
 
-Do not treat direct wording such as "edit this page" as permission to skip
-staging or write to the original. For follow-up changes to an existing proposal,
-continue editing that task's staged copy rather than copying the original over
-it, then emit a **freshly rendered** review UI (see "The review UI is
-single-use"). Read-only questions and requests to explain or inspect content do
-not trigger this modification workflow.
+Wait for an explicit choice. Do not infer the choice from wording such as
+"edit this page", from an earlier request, or from the availability of tools.
+Do not create a snapshot, save content, preview, or publish before the choice.
+Read-only questions do not activate this skill.
 
-Use the content tools available in the current Coworker session; do not invent
-tool names or write only to the agent's private filesystem.
+- **Directly:** Exit this skill immediately. Hand the requested edits to the
+  normal backend-appropriate DA editing workflow. Do not create a snapshot,
+  stage a proposal, or invoke a proposal-review skill as a substitute.
+- **Snapshot:** Follow the workflow below. The original DA source must remain
+  unchanged. Do not promote, publish, request review, or approve automatically.
+- **Unclear:** Clarify and wait; do not make changes.
 
-## Staging location and compatibility
+An explicit request to continue editing a named snapshot may identify the
+snapshot to reuse, but still confirm the editing mode. Create a new snapshot
+for a new change request; never silently reuse another task's snapshot.
 
-Reserve the site-relative DA directory \`/.da/proposals/\` for staged HTML page
-proposals. Do not store skills, prompts, other non-page proposals, or artifact
-metadata there. This dedicated prefix lets the review plugin select page
-proposals without including other content stored elsewhere under \`/.da/\`.
+## 2. Resolve the page, backend, and available tools
 
-This version requires review handlers that recognize the complete
-\`/.da/proposals/\` prefix. To derive an original page, replace
-\`/<org>/<site>/.da/proposals/\` with \`/<org>/<site>/\`; do not strip only \`/.da/\`,
-which would incorrectly target an original under \`/proposals/\`.
+1. Establish the DA organization, repository/site, target page, and requested
+   changes from the current page or user-provided URL. Ask only for missing
+   information. For multiple requested pages, use one new snapshot for the task.
+2. Resolve \`choose-document-authoring-backend(org, repoOrSite)\`. Stop if
+   \`detectionFailed\` is true; do not guess the backend or change API hosts.
+3. Discover the available backend-specific DA source read/write, preview, and
+   snapshot recipes. Use the actual exposed tool schemas rather than inventing
+   tool names or arguments. Pass the resolved \`backend\` where required.
+4. Read the original DA source. Preserve its document structure, blocks,
+   metadata, links, and unrelated content.
+5. Normalize each page's source and web paths. For example:
+   - Original source: \`/campaigns/spring.html\`
+   - Original web path: \`/campaigns/spring\`
+   - Home-page source: \`/index.html\`; corresponding capture path: \`/index\`
+   Source operations retain \`.html\`; preview and snapshot operations omit it.
+   Strip URL query strings and fragments. Do not nest an existing
+   \`/.snapshots/<id>/\` prefix when resolving an original page.
 
-Uploading this skill does not update the host or plugin. If support for the new
-prefix is not confirmed, stage and verify the changes but provide a text summary
-and staged paths instead of interactive review controls. Do not fall back to
-staging directly under \`/.da/\` or use an older handler for these drafts.
+All source paths in this skill are site-relative DA storage paths, not files
+on the agent's local filesystem. Include \`/<org>/<site>\` when the source
+recipe requires a full DA path.
 
-## Stage before editing
+## 3. Attribute and name the snapshot
 
-1. Establish the current DA organization, site, requested pages, and requested edits.
-   Read the original source and preserve its document structure, blocks, metadata,
-   links, and unrelated content.
-2. Copy each source file from \`/<org>/<site>/<path>.html\` to
-   \`/<org>/<site>/.da/proposals/<path>.html\`. Here \`/.da/proposals/<path>\` is
-   site-relative **DA content storage**, not a local filesystem directory.
-   Preserve the path below the site, including folders and the \`.html\` suffix.
-   For example: \`/example/site/campaigns/spring-2026.html\` becomes
-   \`/example/site/.da/proposals/campaigns/spring-2026.html\`.
-3. Check for an existing staged copy before copying. Do not overwrite another
-   proposal. Reuse an existing copy only when it belongs to this task; otherwise
-   ask the user how to handle the conflict.
-4. Apply the requested modifications **only to the staged copy** using the
-   available DA content tools. Save it there and read it back to verify the result.
-   Do not modify the original, preview, publish, or delete content as part of this
-   staging flow. Do not present a proposed file as ready until its save succeeds.
-5. After confirming host support for \`/.da/proposals/\`, load Coworker's
-   \`visual-artifacts\` skill before calling \`add_artifact\`, then emit the review UI
-   as a native A2UI artifact, not a JSON code fence. Include only successfully
-   staged pages. Check the tool's response for validation errors even if its status
-   says success; do not claim interactive review is ready until an artifact is
-   actually created. If the artifact tool is unavailable, provide a text summary
-   and staged paths instead.
+Every new snapshot created by this skill MUST use this exact scheme:
 
-The copy starts with the current saved DA source. The comparison baseline is
-the original page's **latest saved DA source**, not its published live version
-or a snapshot from before editing. Unsaved editor-only changes are not included;
-opening a comparison never saves the editor. Both source files must exist, even
-if the original page has never been published.
+\`ai-change-<userKey>-<suffix>\`
 
-## Compose the review UI
+- \`userKey\` is the first 8 lowercase hexadecimal characters of the SHA-256
+  digest of the signed-in user's **exact IMS userId**, encoded as UTF-8.
+  Do not hash an email, display name, organization id, or access token.
+  Do not trim, lowercase, or otherwise transform the userId before hashing.
+- \`suffix\` is exactly 6 newly generated lowercase ASCII letters or digits.
+  Check existing snapshot ids for collisions; regenerate only the suffix.
+- The prefix \`ai-change-\` is literal: it identifies an AI-generated DA change.
+  Do not abbreviate it, use an arbitrary descriptive id, or omit the owner key.
+- For a personalized installation, this personal skill's user key is
+  \`{{AI_CHANGE_USER_KEY}}\`. A substituted 8-character hex value is already
+  derived from that user's authenticated IMS identity. If the placeholder is
+  unresolved, derive the key from authenticated session identity using a
+  SHA-256-capable execution tool. Never guess or hand-calculate the hash.
+- Resolve the user's readable name from authenticated session/profile context.
+  If it is unavailable, ask how they want to be named in the snapshot title.
+  A readable name alone is not sufficient to derive or verify the owner key.
+- Use the title \`AI change by <readable name>: <brief description>\`.
+  The id attributes the snapshot consistently; the title makes authorship
+  understandable without exposing a raw user id or email in the review URL.
 
-Use flat component records with unique IDs and a \`root\` Column. Compose a heading
-Row, count Badge, Divider, one Column per page (title, original path, actions),
-and a footer. The supported primitives are Column, Row, Text, Badge,
-ActionButton, Link, Button, and Divider. Repeat the entry pattern for all pages
-and update the count. Use literal text and supported layout fields.
+If authenticated user identity or reliable hashing is unavailable, stop and
+explain what is missing. Do not fall back to a shared or invented user key.
+Personal skills containing a substituted key must not be shared with another
+user without resolving that user's own key.
 
-## The review UI is single-use
+The id is always 25 characters. Before creating it, verify that the complete
+review hostname's first DNS label,
+\`{snapshotId}--main--{repoOrSite}--{org}\`, is at most 63 characters.
+If the organization and site identifiers leave insufficient room for the
+required scheme, stop and report that incompatibility; do not silently
+truncate identifiers, the owner key, or the suffix.
 
-Each rendered review UI is good for ONE use only. Its interactive controls bind
-to the staged state at the moment it was created, so after any of the following
-you MUST emit a brand-new artifact with a fresh \`add_artifact\` call, not reuse
-or patch the old one:
+The extension filters by this exact pattern and the current user's key.
+That is a discovery filter, not an authorization boundary; DA/AEM permissions
+still control access. Older snapshots with other names are not included.
 
-- the user clicked View diff, Reset page, or Accept changes on it;
-- you made any further staged edit (a follow-up change, a revert, a new page);
-- the staged content changed in any way since the artifact was rendered.
+## 4. Create and populate a new snapshot
 
-Do NOT rely on \`update_artifact\` to refresh the controls. Updating only
-\`text_fallback\` (or any field) on the existing artifact leaves the stale,
-already-consumed UI in place and gives the user no usable buttons. Always render
-the review UI again from scratch with \`add_artifact\` so the user gets working
-View diff, Reset page, and Accept changes controls bound to the current staged
-state.
+1. Generate a unique snapshot id following section 3. For example, a user key
+   of \`013b3131\` and suffix \`k7m2p9\` produce
+   \`ai-change-013b3131-k7m2p9\`. Never copy this example key or id for a real user.
+   Do not overwrite or mutate an unrelated snapshot.
+2. Use the available save-snapshot recipe to create the manifest with the
+   attributed title from section 3 and a short description of the requested changes.
+   The corresponding API base
+   is:
+   - \`document-authoring\`:
+     \`https://admin.hlx.page/snapshot/{org}/{repo}/main/{snapshotId}\`
+   - \`sourcebus\`:
+     \`https://api.aem.live/{org}/sites/{site}/snapshots/{snapshotId}\`
+   Creating metadata with \`POST {snapshotBase}\` does **not** copy pages.
+3. Preview each original page using its backend's normal preview recipe.
+   Confirm success, then capture its current preview/content-bus state using
+   the add-snapshot-pages recipe:
+   - One page: \`POST {snapshotBase}/{pathWithoutHtml}\`
+   - Multiple pages: \`POST {snapshotBase}/*\` with a body such as
+     \`{ "paths": ["/index", "/campaigns/spring"] }\`
+   These requests capture preview content; do not send document HTML to them.
+4. Copy the original DA source to
+   \`/.snapshots/{snapshotId}/{path}.html\` using the backend-specific source
+   recipes. For example, copy \`/campaigns/spring.html\` to
+   \`/.snapshots/{snapshotId}/campaigns/spring.html\`. Copy the actual source;
+   creating the manifest and capturing preview content do not create an
+   editable source copy. Check the destination before writing and do not
+   overwrite unexpected existing content.
 
-## Artifact data model
+For an explicitly confirmed continuation of this task's existing snapshot,
+read its existing snapshot source instead of recreating the manifest or
+copying the original over previous edits. Stop if that snapshot is locked;
+do not unlock, reject, approve, or publish it without authorization.
 
-Write a small local JSON file, for example \`/tmp/page-proposals.json\`, containing
-one staged DA path per page:
+## 5. Edit and refresh the snapshot
 
-\`\`\`json
-{
-  "proposals": {
-    "page1": "/example/site/.da/proposals/campaigns/spring-2026.html"
-  }
-}
-\`\`\`
+1. Apply the requested edits **only** to the snapshot-specific DA source.
+   Save it and read it back to verify the changes. Never save edited HTML to
+   the original page or to \`/.da/proposals/\`.
+2. Preview the snapshot-specific web path
+   \`/.snapshots/{snapshotId}/{path}\`, without \`.html\`. Prefer the available
+   \`preview-document-authoring-snapshot-page\` recipe with the resolved backend.
+   It also registers the page with the snapshot on SourceBus (Helix 6).
+3. If that dedicated recipe is not exposed, use only a supported equivalent
+   from the existing snapshot workflow:
+   - \`document-authoring\`: preview the snapshot source with
+     \`preview-document-authoring-page(org, repo, ".snapshots/{snapshotId}/{path}")\`.
+     AEM Admin recognizes the prefix and refreshes the stripped page path in
+     this snapshot's manifest.
+   - \`sourcebus\`: use
+     \`update-document-authoring-preview-sourcebus(aemUrl, org, site,
+     ".snapshots/{snapshotId}/{path}")\` only if the deployed workflow also
+     supports registering that snapshot preview in the snapshot namespace.
+     Otherwise stop and report the missing snapshot-preview capability.
+4. Do not preview and recapture the original page after editing the copy:
+   that would replace the snapshot's edited content with the original.
 
-This local file is only artifact metadata; the modified page content must
-remain in DA storage under \`/.da/proposals/\`. Pass the local file's name as
-\`data_file\` to \`add_artifact\`. The tool loads it into the surface's data model
-(the wire field is \`a2ui_surface.data_model\`); the filename itself is not a
-browser-readable staged page path.
+A source save alone does not update \`.aem.reviews\`. The successful preview
+of the snapshot-specific source is essential. A DA version/rollback snapshot
+is not an AEM review snapshot and is not a substitute for this workflow.
 
-View diff needs an explicit event whose \`proposedPath\` binds to the matching
-value in that data model. Its label is not a command:
+## 6. Verify and return the review link
 
-\`\`\`json
-{
-  "id": "page1-diff",
-  "component": "ActionButton",
-  "label": "View diff",
-  "icon": "Layers",
-  "action": {
-    "event": {
-      "name": "editor.viewDiff",
-      "context": {
-        "proposedPath": { "path": "/proposals/page1" }
-      }
-    }
-  }
-}
-\`\`\`
+1. Confirm every snapshot-preview operation succeeded.
+2. Read the snapshot manifest with the available read-snapshot recipe
+   (\`GET {snapshotBase}\`) and confirm the requested stripped web paths are
+   present, such as \`/campaigns/spring\`, not \`/.snapshots/<id>/campaigns/spring\`.
+3. Open or fetch each review page and check that it contains the requested
+   changes, not merely that the URL responds:
+   \`https://{snapshotId}--main--{repoOrSite}--{org}.aem.reviews/{path}\`
+   Use the resolved repository/site identifier; never include \`.html\` or the
+   \`/.snapshots/{snapshotId}/\` source prefix in the review URL.
+4. Return a short summary and a clickable review URL for each changed page:
 
-The \`/proposals/page1\` reference above addresses the artifact data model, not
-DA storage. Keep that reference unchanged; its value is the full staged DA
-path under \`/.da/proposals/\`.
+   > Updated the snapshot with [brief description].
+   > Review the changes: [Review page](https://{snapshotId}--main--{repoOrSite}--{org}.aem.reviews/{path})
+   > The original DA source is unchanged; nothing was published.
 
-Before emitting the artifact, check every View diff and Reset page button: its
-event context must contain only \`proposedPath\`; its reference must match
-\`/proposals/<id>\`; and the JSON supplied through \`data_file\` must contain that
-ID under \`proposals\` with a literal full staged \`.html\` path under
-\`/<org>/<site>/.da/proposals/\`. Use letters, digits, hyphens, or underscores for
-proposal IDs. Use a different ID for each page.
+Do not claim success until the saved source, successful snapshot preview,
+manifest membership, and rendered review content have been checked. If access
+or authentication prevents a check, state exactly what succeeded and what
+remains unverified; label any returned link as unverified.
 
-Do not use \`/components/<id>/text\` references, hidden Text records as data
-storage, raw HTML, URLs, literal strings in event context, or a separately
-printed data model that is not passed through \`data_file\`. Every component
-must be reachable from \`root\`. If artifact creation fails, fix the metadata
-or UI and retry; do not recopy pages or reapply edits to repair the UI.
+If snapshot operations are missing, permissions fail, or an older AEM MCP
+deployment returns \`403\` with "MCP server is restricted", report the specific
+blocker. Do not bypass restrictions, switch hosts speculatively, write to the
+original, or claim a snapshot was created. Preserve any completed snapshot
+work and report its id if a later step fails.
 
-The supporting canvas handler must check the event name, artifact/component
-identity, reference, and path. Only staged HTML pages under the current
-org/site's \`/.da/proposals/\` prefix are allowed for these proposal actions.
-It must strip the complete \`/.da/proposals/\` prefix to derive the original
-page, read both that page's current saved DA source and the staged DA source,
-sanitize them, and display a read-only comparison labeled Current content and
-Proposed changes. It must not navigate to, save, accept, preview, or publish
-either page when opening a diff. Clicking View diff is handled by the browser
-host, not another Coworker turn. Refresh rereads both resources, so this is not
-a revision-pinned comparison.
-
-Reset page uses \`editor.resetPage\` with the same
-\`context: { "proposedPath": { "path": "/proposals/page1" } }\` as View diff. It
-deletes only that staged DA file under \`/.da/proposals/\`, leaves the original
-unchanged, and excludes the page from Accept changes. It does not restore or
-recopy the original.
-
-The footer's Accept changes uses \`editor.acceptChanges\` with
-\`context: { "proposals": { "path": "/proposals" } }\`. It accepts **all pages in
-this artifact except reset pages**. For each remaining draft, the host reads
-its saved source under \`/.da/proposals/\`, saves that content over the original
-DA source derived by removing the complete staging prefix, then deletes the
-draft only after the save succeeds. Missing drafts are skipped. This replaces
-saved originals; it is not a preview or publish operation. These actions run
-only when the user clicks the corresponding button, not when the agent stages
-changes or creates the artifact.
-
-Give these three buttons their explicit actions and do not mark them disabled.
-The host disables controls while working and after completion. A failed save
-retains its draft. Acceptance is sequential, not atomic across pages: an error
-stops the batch and leaves completed pages accepted. If draft cleanup fails
-after a successful save, retrying Accept changes in the same artifact retries
-the deletion without saving that original again. Report errors rather than
-claiming the entire batch was accepted. Do not redo edits to repair this UI.
-
-Omit Collapse. Include a Preview link only if a real,
-verified preview URL exists; do not create or imply a preview during staging.
-
-## Example artifact call
-
-After writing \`/tmp/page-proposals.json\` with the data model above, and confirming
-host support for the new staging prefix, call \`add_artifact\` with these arguments.
-Replace example content and paths with the actual staged pages. The wire artifact
-contains \`a2ui_surface.components\` and \`a2ui_surface.data_model\`; do not pass an
-invented model argument instead of the tool's supported \`data_file\`.
-
-\`\`\`json
-{
-  "title": "Proposed changes",
-  "display_mode": "chat",
-  "data_file": "/tmp/page-proposals.json",
-  "text_fallback": "Original: /example/site/campaigns/spring-2026.html. Staged: /example/site/.da/proposals/campaigns/spring-2026.html. Original unchanged.",
-  "components": [
-  { "id": "root", "component": "Column", "width": "full", "padding": 16, "gap": 8, "children": ["header", "divider", "page1", "footer-divider", "footer", "accept"] },
-  { "id": "header", "component": "Row", "gap": 8, "align": "center", "children": ["heading", "count"] },
-  { "id": "heading", "component": "Text", "text": "Proposed changes", "style": "heading", "size": "sm" },
-  { "id": "count", "component": "Badge", "label": "1 page staged", "variant": "informative", "fillStyle": "subtle", "size": "S" },
-  { "id": "divider", "component": "Divider" },
-  { "id": "page1", "component": "Column", "width": "full", "gap": 4, "children": ["page1-title", "page1-path", "page1-actions"] },
-  { "id": "page1-title", "component": "Text", "text": "Spring Campaign Landing", "style": "ui", "size": "sm" },
-  { "id": "page1-path", "component": "Text", "text": "/campaigns/spring-2026", "style": "detail", "size": "xs", "wrap": "truncate" },
-  { "id": "page1-actions", "component": "Row", "gap": 8, "children": ["page1-diff", "page1-reset"] },
-  { "id": "page1-diff", "component": "ActionButton", "label": "View diff", "icon": "Layers", "action": { "event": { "name": "editor.viewDiff", "context": { "proposedPath": { "path": "/proposals/page1" } } } } },
-  { "id": "page1-reset", "component": "ActionButton", "label": "Reset page", "icon": "Delete", "action": { "event": { "name": "editor.resetPage", "context": { "proposedPath": { "path": "/proposals/page1" } } } } },
-  { "id": "footer-divider", "component": "Divider" },
-  { "id": "footer", "component": "Text", "text": "Proposals are staged under /.da/proposals/. Reset discards a draft. Accept replaces saved originals and removes the remaining drafts.", "style": "detail", "size": "xs" },
-  { "id": "accept", "component": "Button", "label": "Accept changes", "variant": "accent", "action": { "event": { "name": "editor.acceptChanges", "context": { "proposals": { "path": "/proposals" } } } } }
-  ]
-}
-\`\`\`
-
-Interactive review requires the supporting da-live canvas host and da-nx chat
-renderer, with proposal path validation and original-path derivation updated for
-\`/.da/proposals/\`. The review plugin must select staged HTML page proposals from
-that prefix rather than scanning all of \`/.da/\`. It is not enabled by uploading
-this skill alone. Existing artifacts without action definitions remain disabled.
-Other chat hosts can render this artifact but cannot execute these actions
-without a host handler.
+This skill returns text and review links only. It does not emit A2UI controls,
+install or modify an extension, publish a snapshot, or copy snapshot edits
+back into original DA source.
 `;

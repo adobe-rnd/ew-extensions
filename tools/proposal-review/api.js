@@ -1,4 +1,5 @@
 const ADMIN = 'https://admin.da.live';
+const SNAPSHOTS = 'https://admin.hlx.page/snapshot';
 
 function safeSegments(path) {
   return typeof path === 'string' && !/[%\\?#\s]/.test(path)
@@ -6,146 +7,105 @@ function safeSegments(path) {
     && path.split('/').every((part) => part && !part.startsWith('.'));
 }
 
+export async function getUserKey(token) {
+  let userId;
+  try {
+    const encoded = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
+    userId = JSON.parse(new TextDecoder().decode(bytes)).user_id;
+  } catch { /* Missing or opaque tokens cannot identify the current user. */ }
+  if (typeof userId !== 'string' || !userId.trim()) {
+    throw new Error('Your signed-in user could not be identified. Reopen the extension after signing in.');
+  }
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(userId));
+  return [...new Uint8Array(hash)].slice(0, 4)
+    .map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function mapLimited(items, callback) {
+  const results = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(4, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      // eslint-disable-next-line no-await-in-loop
+      results[index] = await callback(items[index]);
+    }
+  }));
+  return results;
+}
+
 export class ProposalReview {
-  constructor({ org, site, daFetch }) {
-    if (!safeSegments(org) || org.includes('/') || !safeSegments(site) || site.includes('/')) {
+  constructor({
+    org, site, userKey, daFetch,
+  }) {
+    const dnsName = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+    if (!dnsName.test(org) || !dnsName.test(site)
+      || typeof org !== 'string' || typeof site !== 'string') {
       throw new Error('Open this extension in an Experience Workspace site.');
     }
+    if (!/^[a-f0-9]{8}$/.test(userKey)) throw new Error('A signed-in user key is required.');
     if (typeof daFetch !== 'function') throw new Error('Authenticated fetching is unavailable.');
-    this.root = `/${org}/${site}/.da/proposals`;
     this.siteRoot = `/${org}/${site}`;
+    this.root = `${this.siteRoot}/.snapshots`;
+    this.snapshotBase = `${SNAPSHOTS}/${org}/${site}/main`;
+    this.org = org;
+    this.site = site;
+    this.userKey = userKey;
     this.fetch = daFetch;
-    this.saved = new Map();
-    this.busy = false;
   }
 
-  original(path) {
-    if (!path?.startsWith(`${this.root}/`) || !path.endsWith('.html')
-      || !safeSegments(path.slice(this.root.length + 1))
-      || path.split('/').pop() === '.html') {
-      throw new Error("Choose a staged HTML page in the current site's /.da/proposals/ folder.");
-    }
-    return `${this.siteRoot}/${path.slice(this.root.length + 1)}`;
+  owns(id) {
+    return typeof id === 'string'
+      && new RegExp(`^ai-change-${this.userKey}-[a-z0-9]{6}$`).test(id)
+      && `${id}--main--${this.site}--${this.org}`.length <= 63;
+  }
+
+  page(id, webPath) {
+    if (!this.owns(id) || typeof webPath !== 'string' || !webPath.startsWith('/')) return null;
+    const sourcePath = webPath === '/' ? '/index' : webPath;
+    if (!safeSegments(sourcePath.slice(1)) || /\.[^/]+$/.test(sourcePath)) return null;
+    return {
+      path: `${this.root}/${id}${sourcePath}.html`,
+      baseline: `${this.siteRoot}${sourcePath}.html`,
+      webPath,
+      reviewUrl: `https://${id}--main--${this.site}--${this.org}.aem.reviews${webPath}`,
+    };
+  }
+
+  async json(url) {
+    const response = await this.fetch(url, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`Could not load snapshots (${response.status}).`);
+    return response.json();
   }
 
   async list() {
-    const folders = [this.root];
-    const visited = new Set();
-    const pages = new Set();
-    while (folders.length) {
-      const folder = folders.shift();
-      if (visited.has(folder)) continue;
-      visited.add(folder);
-      let token;
-      const tokens = new Set();
-      do {
-        // eslint-disable-next-line no-await-in-loop
-        const response = await this.fetch(`${ADMIN}/list${folder}`, {
-          cache: 'no-store',
-          headers: token ? { 'da-continuation-token': token } : {},
+    const result = await this.json(this.snapshotBase);
+    if (!Array.isArray(result.snapshots)) throw new Error('Invalid snapshot listing.');
+    const ids = [...new Set(result.snapshots.filter((id) => this.owns(id)))].sort().reverse();
+    return mapLimited(ids, async (id) => {
+      const { manifest } = await this.json(`${this.snapshotBase}/${id}`);
+      if (manifest?.id !== id || !Array.isArray(manifest.resources)) {
+        throw new Error(`Invalid snapshot manifest for ${id}.`);
+      }
+      const paths = [...new Set(manifest.resources
+        .filter((resource) => resource?.status === 200).map((resource) => resource.path))];
+      const pages = await mapLimited(paths, async (webPath) => {
+        const page = this.page(id, webPath);
+        if (!page) return null;
+        const response = await this.fetch(`${ADMIN}/source${page.path}`, {
+          method: 'HEAD', cache: 'no-store',
         });
-        if ([403, 404].includes(response.status)) break;
-        if (!response.ok) throw new Error(`Could not list staged pages (${response.status}).`);
-        // eslint-disable-next-line no-await-in-loop
-        const items = await response.json();
-        if (!Array.isArray(items)) throw new Error('Invalid staged page listing.');
-        items.forEach((item) => {
-          const { path, ext } = item;
-          if (typeof path !== 'string' || !path.startsWith(`${folder}/`)) return;
-          const child = path.slice(folder.length + 1);
-          if (!safeSegments(child) || child.includes('/')) return;
-          if (ext === 'html') {
-            this.original(path);
-            pages.add(path);
-          } else if (!ext && !child.includes('.')) folders.push(path);
-        });
-        token = response.headers.get('da-continuation-token');
-        if (token && tokens.has(token)) throw new Error('The staged page listing repeated a page token. Refresh to retry.');
-        tokens.add(token);
-      } while (token);
-    }
-    const candidates = [...pages];
-    const readable = [];
-    let next = 0;
-    const worker = async () => {
-      while (next < candidates.length) {
-        const path = candidates[next];
-        next += 1;
-        // A readable directory can still contain files with more restrictive ACLs.
-        // eslint-disable-next-line no-await-in-loop
-        const response = await this.fetch(`${ADMIN}/source${path}`, { method: 'HEAD', cache: 'no-store' });
-        if ([403, 404].includes(response.status)) continue;
-        if (!response.ok) throw new Error(`Could not check access to ${path} (${response.status}).`);
-        readable.push(path);
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, worker));
-    return readable.sort();
-  }
-
-  async read(path, { missing = false } = {}) {
-    const response = await this.fetch(`${ADMIN}/source${path}`, { cache: 'no-store' });
-    if (missing && response.status === 404) return null;
-    if (!response.ok) throw new Error(`Could not read ${path} (${response.status}).`);
-    return { body: await response.text() };
-  }
-
-  async remove(path) {
-    const response = await this.fetch(`${ADMIN}/source${path}`, { method: 'DELETE' });
-    if (!response.ok && response.status !== 404) {
-      throw new Error(`Could not discard ${path} (${response.status}).`);
-    }
-    // DA can acknowledge a delete whose underlying storage operation failed.
-    if (await this.read(path, { missing: true })) {
-      throw new Error(`Draft still exists at ${path}. Retry cleanup.`);
-    }
-    this.saved.delete(path);
-  }
-
-  async mutate(path, apply) {
-    const original = this.original(path);
-    if (this.busy) throw new Error('Another proposal action is in progress.');
-    this.busy = true;
-    try {
-      if (!apply) {
-        if (this.saved.has(path)) throw new Error('This page was already applied. Retry cleanup instead.');
-        await this.remove(path);
-        return;
-      }
-      const draft = await this.read(path, { missing: true });
-      if (!draft) {
-        this.saved.delete(path);
-        return;
-      }
-      if (this.saved.has(path) && this.saved.get(path) !== draft.body) {
-        this.saved.delete(path);
-        throw new Error('The draft changed after applying. Review and apply the new draft; it has been retained.');
-      }
-      if (!this.saved.has(path)) {
-        await this.read(original);
-        const body = new FormData();
-        body.append('data', new Blob([draft.body], { type: 'text/html' }), 'proposal.html');
-        const response = await this.fetch(`${ADMIN}/source${original}`, {
-          method: 'PUT', body,
-        });
-        if (!response.ok) {
-          throw new Error(`Could not save the original (${response.status}). Draft retained.`);
-        }
-        this.saved.set(path, draft.body);
-      }
-      const latest = await this.read(path, { missing: true });
-      if (latest && latest.body !== this.saved.get(path)) {
-        this.saved.delete(path);
-        throw new Error('The original was saved, but the draft changed during apply. The newer draft has been retained.');
-      }
-      try {
-        if (latest) await this.remove(path);
-        else this.saved.delete(path);
-      } catch (error) {
-        throw new Error(`Original saved. ${error.message} Apply again to retry cleanup without saving again.`);
-      }
-    } finally {
-      this.busy = false;
-    }
+        if ([403, 404].includes(response.status)) return null;
+        if (!response.ok) throw new Error(`Could not check snapshot source (${response.status}).`);
+        return page;
+      });
+      return {
+        id,
+        title: typeof manifest.title === 'string' ? manifest.title : id,
+        pages: pages.filter(Boolean).sort((a, b) => a.webPath.localeCompare(b.webPath)),
+      };
+    });
   }
 }

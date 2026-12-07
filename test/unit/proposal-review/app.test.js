@@ -5,10 +5,12 @@ import {
 } from './fixtures/sdk.js';
 import pageProposalsSkill from '../../../tools/proposal-review/page-proposals.js';
 
-const ROOT = '/org/site/.da/proposals';
-const FIRST = `${ROOT}/first.html`;
-const SECOND = `${ROOT}/second.html`;
+const KEY = '013b3131';
+const ID = `ai-change-${KEY}-abc123`;
+const BASE = '/snapshot/org/site/main';
+const FIRST = `/org/site/.snapshots/${ID}/first.html`;
 const { openComparison, setPrompt } = sdk.actions;
+const { token } = sdk;
 
 async function until(predicate) {
   for (let count = 0; count < 100; count += 1) {
@@ -20,8 +22,10 @@ async function until(predicate) {
 }
 
 function click(app, label, parent = app) {
-  const button = [...parent.querySelectorAll('button')].find((item) => item.textContent === label);
-  expect(button, label).to.exist;
+  const button = [...parent.querySelectorAll('button')].find((item) => (
+    item.textContent === label || item.getAttribute('aria-label') === label
+  ));
+  expect(button, label).not.to.equal(undefined);
   expect(button.disabled, `${label} should be enabled`).to.equal(false);
   button.click();
 }
@@ -30,179 +34,104 @@ function finishChatTurn(status = 'completed') {
   chatTurnSubscribers.forEach((callback) => callback({ status }));
 }
 
-describe('Proposed changes extension UI', () => {
+describe('AI change snapshots extension UI', () => {
   let app;
-  let files;
+  let resources;
   let calls;
-  let failSecond;
   let failListing;
-  let skills;
-  let skillsStatus;
 
   beforeEach(async () => {
-    files = new Map([
-      [FIRST, '<h1>First draft</h1>'], [SECOND, '<h1>Second draft</h1>'],
-      ['/org/site/first.html', '<h1>Original first</h1>'],
-      ['/org/site/second.html', '<h1>Original second</h1>'],
-    ]);
+    resources = [{ path: '/first', status: 200 }, { path: '/second', status: 200 }];
     calls = [];
-    failSecond = false;
     failListing = false;
-    skills = [{ name: 'page-proposals' }];
-    skillsStatus = 200;
     comparisonRequests.length = 0;
     promptRequests.length = 0;
     window.proposalReviewFetch = async (url, options = {}) => {
       const { pathname } = new URL(url);
-      if (pathname === '/ims/profile/v1') {
-        return Response.json({
-          userId: 'test-user',
-          projectedProductContext: [{ prodCtx: { owningEntity: 'test-tenant' } }],
-        });
-      }
-      if (pathname.startsWith('/config/')) {
-        return Response.json({ flags: { data: [
-          { key: 'ew.coworker', value: 'true' },
-          { key: 'ew.coworkerManifest', value: 'test-manifest' },
-        ] } });
-      }
-      if (pathname === '/api/v1/skills') {
-        return Response.json({ skills }, { status: skillsStatus });
-      }
-      const method = options.method || 'GET';
-      calls.push({ pathname, method });
-      if (pathname.startsWith('/list')) {
+      calls.push({ pathname, method: options.method || 'GET' });
+      if (pathname === BASE) {
         if (failListing) return new Response(null, { status: 500 });
-        return new Response(JSON.stringify([...files.keys()].filter((path) => path.startsWith(ROOT))
-          .map((path) => ({ path, ext: 'html' }))));
+        return Response.json({ snapshots: [ID, 'ai-change-deadbeef-abc123', 'legacy'] });
       }
-      const path = pathname.slice('/source'.length);
-      if (method === 'PUT') {
-        if (failSecond && path === '/org/site/second.html') return new Response(null, { status: 500 });
-        files.set(path, await options.body.get('data').text());
-        return new Response(null, { status: 201 });
+      if (pathname === `${BASE}/${ID}`) {
+        return Response.json({ manifest: {
+          id: ID, title: 'AI change by Test Author: Demo edits', resources,
+        } });
       }
-      if (method === 'DELETE') {
-        files.delete(path);
-        return new Response(null, { status: 204 });
-      }
-      return files.has(path)
-        ? new Response(files.get(path), { headers: { etag: '"original"' } })
-        : new Response(null, { status: 404 });
+      return new Response(null, { status: 200 });
     };
     app = document.createElement('proposal-review-app');
     document.body.append(app);
-    await until(() => app.querySelectorAll('article').length === 2 && !app._checkingSkills);
+    await until(() => app.querySelectorAll('article').length === 2);
   });
 
   afterEach(() => {
     app.remove();
+    sdk.token = token;
     sdk.capabilities.chatTurnCompleted = 1;
     sdk.actions.openComparison = openComparison;
     sdk.actions.setPrompt = setPrompt;
     delete window.proposalReviewFetch;
   });
 
-  it('lists the current site and requires explicit confirmation before discarding', async () => {
+  it('groups current-user pages by attributed snapshot and exposes only review actions', () => {
     expect(app.textContent).to.include('org/site');
-    expect(app.textContent).to.include('/.da/proposals/');
-    click(app, 'Discard', app.querySelector('article'));
-    expect(app.querySelector('.confirmation').textContent).to.include('/first.html');
-    expect(calls.some(({ method }) => ['PUT', 'DELETE'].includes(method))).to.equal(false);
-    click(app, 'Cancel');
-    expect(app.querySelector('.confirmation')).to.equal(null);
-    click(app, 'Discard', app.querySelector('article'));
-    click(app, 'Confirm discard');
-    await until(() => app.querySelectorAll('article').length === 1);
-    expect(files.has(FIRST)).to.equal(false);
-    expect(files.get('/org/site/first.html')).to.equal('<h1>Original first</h1>');
-    expect(app.querySelector('[role="status"]').textContent).to.include('1 page discarded');
+    expect(app.textContent).to.include('AI change by Test Author: Demo edits');
+    expect(app.textContent).to.include('1 snapshot');
+    expect(app.querySelectorAll('.snapshot')).to.have.length(1);
+    const buttons = [...app.querySelectorAll('button')].map((button) => button.textContent);
+    expect(buttons).not.to.include.members(['Discard', 'Apply this change', 'Apply all changes']);
+    const link = app.querySelector('article a');
+    expect(link.textContent).to.equal('Open in aem.reviews');
+    expect(link.href).to.equal(`https://${ID}--main--site--org.aem.reviews/first`);
+    expect(link.target).to.equal('_blank');
+    expect(link.rel).to.include('noopener');
+    expect(calls.every(({ method }) => ['GET', 'HEAD'].includes(method))).to.equal(true);
+    expect(calls.some(({ pathname }) => pathname.includes('deadbeef'))).to.equal(false);
   });
 
-  it('applies a single page without touching the other staged page', async () => {
-    click(app, 'Apply this change', app.querySelector('article'));
-    expect(app.querySelector('.confirmation').textContent).to.include('Nothing is published');
-    click(app, 'Confirm apply');
-    await until(() => app.querySelectorAll('article').length === 1);
-    expect(files.get('/org/site/first.html')).to.equal('<h1>First draft</h1>');
-    expect(files.has(FIRST)).to.equal(false);
-    expect(files.has(SECOND)).to.equal(true);
-    expect(calls.filter(({ method }) => method === 'PUT')).to.have.length(1);
-  });
-
-  it('reports partial apply-all failure and leaves failed drafts actionable', async () => {
-    failSecond = true;
-    click(app, 'Apply all changes');
-    click(app, 'Confirm apply');
-    await until(() => !!app.querySelector('[role="alert"]'));
-    expect(app.querySelectorAll('article')).to.have.length(1);
-    expect(app.querySelector('[role="status"]').textContent).to.include('1 of 2 pages completed');
-    expect(files.has(FIRST)).to.equal(false);
-    expect(files.has(SECOND)).to.equal(true);
-    failSecond = false;
-    click(app, 'Apply all changes');
-    click(app, 'Confirm apply');
-    await until(() => app.textContent.includes('No staged pages'));
-    expect(files.has(SECOND)).to.equal(false);
-  });
-
-  it('can refresh the list and distinguishes a failed listing from an empty state', async () => {
+  it('refreshes manifests and distinguishes listing errors from an empty snapshot', async () => {
     failListing = true;
     click(app, 'Refresh');
     await until(() => !!app.querySelector('[role="alert"]'));
-    expect(app.textContent).not.to.include('No staged pages');
+    expect(app.textContent).not.to.include('No AI change snapshots');
     failListing = false;
-    files.delete(FIRST);
-    files.delete(SECOND);
+    resources.length = 0;
     click(app, 'Refresh');
-    await until(() => app.textContent.includes('No staged pages'));
+    await until(() => !app._busy);
     expect(app.querySelector('[role="alert"]')).to.equal(null);
+    expect(app.querySelectorAll('article')).to.have.length(0);
+    expect(app.textContent).to.include('No readable HTML pages in this snapshot');
   });
 
   ['completed', 'aborted', 'error'].forEach((status) => {
-    it(`refreshes staged pages when a chat turn ends with ${status}`, async () => {
-      files.set(`${ROOT}/new.html`, '<h1>New draft</h1>');
+    it(`refreshes snapshot pages when a chat turn ends with ${status}`, async () => {
+      resources.push({ path: '/new', status: 200 });
       finishChatTurn(status);
       await until(() => app.querySelectorAll('article').length === 3);
-      expect(app.textContent).to.include('/new.html');
+      expect(app.textContent).to.include('/new');
     });
   });
 
-  it('coalesces turn-end refreshes while confirmation is open and refreshes after cancel', async () => {
-    click(app, 'Apply this change', app.querySelector('article'));
-    const listings = calls.filter(({ pathname }) => pathname.startsWith('/list')).length;
-    files.set(`${ROOT}/new.html`, '<h1>New draft</h1>');
+  it('coalesces chat-turn refreshes while loading', async () => {
+    const fetchImpl = window.proposalReviewFetch;
+    let release;
+    let intercepted = false;
+    window.proposalReviewFetch = (url, options) => {
+      if (new URL(url).pathname === BASE && !intercepted) {
+        intercepted = true;
+        return new Promise((resolve) => { release = () => resolve(fetchImpl(url, options)); });
+      }
+      return fetchImpl(url, options);
+    };
+    click(app, 'Refresh');
     finishChatTurn();
     finishChatTurn('aborted');
-    expect(app.querySelector('.confirmation')).not.to.equal(null);
-    expect(calls.filter(({ pathname }) => pathname.startsWith('/list'))).to.have.length(listings);
-    click(app, 'Cancel');
-    await until(() => app.querySelectorAll('article').length === 3);
-    expect(calls.filter(({ pathname }) => pathname.startsWith('/list'))).to.have.length(listings + 1);
-    expect(calls.some(({ method }) => ['PUT', 'DELETE'].includes(method))).to.equal(false);
-  });
-
-  it('defers refresh until apply completes and preserves partial failure details', async () => {
-    failSecond = true;
-    const daFetch = window.proposalReviewFetch;
-    let notified = false;
-    window.proposalReviewFetch = (url, options) => {
-      if (options?.method === 'PUT' && !notified) {
-        notified = true;
-        files.set(`${ROOT}/new.html`, '<h1>New draft</h1>');
-        finishChatTurn();
-      }
-      return daFetch(url, options);
-    };
-    click(app, 'Apply all changes');
-    click(app, 'Confirm apply');
-    await until(() => !app._busy && app.textContent.includes('/new.html'));
-    expect(app.querySelectorAll('article')).to.have.length(2);
-    expect(app.querySelector('[role="alert"]').textContent).to.include('500');
-    expect(app.querySelector('[role="status"]').textContent).to.include('1 of 2 pages completed');
-    expect(files.has(FIRST)).to.equal(false);
-    expect(files.has(SECOND)).to.equal(true);
-    expect(files.has(`${ROOT}/new.html`)).to.equal(true);
+    resources.push({ path: '/new', status: 200 });
+    release();
+    await until(() => !app._busy && !app._refreshPending);
+    expect(calls.filter(({ pathname }) => pathname === BASE)).to.have.length(3);
+    expect(app.querySelectorAll('article')).to.have.length(3);
   });
 
   it('unsubscribes on disconnect and restores a single subscription on reconnect', async () => {
@@ -210,7 +139,7 @@ describe('Proposed changes extension UI', () => {
     app.remove();
     expect(chatTurnSubscribers.size).to.equal(0);
     const count = calls.length;
-    files.set(`${ROOT}/new.html`, '<h1>New draft</h1>');
+    resources.push({ path: '/new', status: 200 });
     finishChatTurn();
     expect(calls).to.have.length(count);
     document.body.append(app);
@@ -218,18 +147,18 @@ describe('Proposed changes extension UI', () => {
     expect(chatTurnSubscribers.size).to.equal(1);
   });
 
-  it('keeps manual refresh available when the host does not support turn notifications', async () => {
+  it('keeps manual refresh available on older hosts', async () => {
     app.remove();
     sdk.capabilities.chatTurnCompleted = undefined;
     document.body.append(app);
     await until(() => !app._busy);
     expect(chatTurnSubscribers.size).to.equal(0);
-    files.set(`${ROOT}/new.html`, '<h1>New draft</h1>');
+    resources.push({ path: '/new', status: 200 });
     click(app, 'Refresh');
     await until(() => app.querySelectorAll('article').length === 3);
   });
 
-  it('asks the host to compare the draft with its original without reading or embedding the diff', () => {
+  it('compares saved snapshot source against its original through the host', () => {
     const count = calls.length;
     click(app, 'View diff', app.querySelector('article'));
     expect(comparisonRequests).to.deep.equal([{
@@ -237,135 +166,91 @@ describe('Proposed changes extension UI', () => {
     }]);
     expect(calls).to.have.length(count);
     expect(app.querySelector('dialog, iframe')).to.equal(null);
-    expect(app._busy).to.equal(false);
   });
 
-  it('continues refreshing chat proposals after requesting a host comparison', async () => {
-    click(app, 'View diff', app.querySelector('article'));
-    files.set(`${ROOT}/new.html`, '<h1>New draft</h1>');
-    finishChatTurn();
-    await until(() => app.querySelectorAll('article').length === 3);
-    expect(comparisonRequests).to.have.length(1);
-    expect(app.querySelector('dialog, iframe')).to.equal(null);
-  });
-
-  it('reports an unsupported host comparison without falling back to an inline viewer', () => {
+  it('reports an unsupported host comparison without modifying any content', () => {
     sdk.actions.openComparison = undefined;
     click(app, 'View diff', app.querySelector('article'));
     expect(app.querySelector('[role="alert"]').textContent).to.include('Host comparison is unavailable');
-    expect(app.querySelector('dialog, iframe')).to.equal(null);
-    expect(files.has(FIRST)).to.equal(true);
-    expect(calls.some(({ method }) => ['PUT', 'DELETE'].includes(method))).to.equal(false);
-  });
-
-  it('explains how to update an SDK that rejects source-path comparisons', () => {
     sdk.actions.openComparison = () => { throw new TypeError('invalid-comparison'); };
     click(app, 'View diff', app.querySelector('article'));
     expect(app.querySelector('[role="alert"]').textContent).to.include('?nx=<branch>');
-    expect(app.querySelector('dialog, iframe')).to.equal(null);
-    expect(calls.some(({ method }) => ['PUT', 'DELETE'].includes(method))).to.equal(false);
+    expect(calls.every(({ method }) => ['GET', 'HEAD'].includes(method))).to.equal(true);
   });
 
-  it('does not offer or send an already configured personal skill', () => {
-    expect(app.querySelector('.skill-notice')).to.equal(null);
-    expect(promptRequests).to.have.length(0);
+  it('does not request any snapshots when the signed-in user is unknown', async () => {
+    app.remove();
+    sdk.token = undefined;
+    calls.length = 0;
+    app = document.createElement('proposal-review-app');
+    document.body.append(app);
+    await until(() => !!app.querySelector('[role="alert"]'));
+    expect(app.querySelector('[role="alert"]').textContent).to.include('signed-in user');
+    expect(app.querySelectorAll('article')).to.have.length(0);
+    expect(calls).to.have.length(0);
   });
 
-  it('offers a missing skill only on request and rechecks after the installation turn', async () => {
-    skills = [];
-    finishChatTurn();
-    await until(() => app._skillState === 'missing' && !app._busy && !app._checkingSkills);
+  it('shows settings without checking catalogs or automatically installing skills', () => {
+    const gear = app.querySelector('.title').firstElementChild;
+    expect(gear.getAttribute('aria-label')).to.equal('Settings');
+    expect(gear.getAttribute('aria-expanded')).to.equal('false');
+    expect(app.querySelector('.settings-panel')).to.equal(null);
     expect(promptRequests).to.have.length(0);
-    click(app, 'Add personal skill');
+    expect(calls.every(({ pathname }) => pathname.startsWith('/snapshot/')
+      || pathname.startsWith('/source/'))).to.equal(true);
+  });
+
+  it('toggles settings and restores keyboard focus when dismissed with Escape', () => {
+    click(app, 'Settings');
+    const install = app.querySelector('.settings-panel button');
+    expect(document.activeElement).to.equal(install);
+    install.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(app.querySelector('.settings-panel')).to.equal(null);
+    expect(document.activeElement).to.equal(app.querySelector('.settings-toggle'));
+    click(app, 'Settings');
+    click(app, 'Settings');
+    expect(app.querySelector('.settings-panel')).to.equal(null);
+  });
+
+  it('installs the snapshot skill personalized to the same user key used by the listing', async () => {
+    const count = calls.length;
+    click(app, 'Settings');
+    click(app, 'Install Skill');
     app._addSkill();
+    await until(() => !app._installingSkill);
     expect(promptRequests).to.deep.equal([{
-      text: `add this personal skill\n\n${pageProposalsSkill}`, options: { autoSend: true },
+      text: `add or update this personal skill\n\n${pageProposalsSkill.replaceAll('{{AI_CHANGE_USER_KEY}}', KEY)}`,
+      options: { autoSend: true },
     }]);
-    expect(app.querySelector('.skill-notice').textContent).to.include('Request sent to chat');
-    expect(calls.some(({ method }) => ['PUT', 'DELETE'].includes(method))).to.equal(false);
-    skills = [{ name: 'page-proposals' }];
+    expect(promptRequests[0].text).not.to.include('{{AI_CHANGE_USER_KEY}}');
+    expect(app.querySelector('.settings-panel [role="status"]').textContent).to.include('Request sent to chat');
+    expect(calls).to.have.length(count);
     finishChatTurn();
-    await until(() => app.querySelector('.skill-notice') === null);
+    await until(() => !app._busy);
     expect(promptRequests).to.have.length(1);
   });
 
-  it('keeps catalog failures retryable without blocking review or claiming a missing skill', async () => {
-    skillsStatus = 503;
-    finishChatTurn();
-    await until(() => app._skillState === 'error' && !app._busy && !app._checkingSkills);
-    expect(app.querySelector('.skill-notice').textContent).to.include('503');
-    expect(app.querySelector('.skill-notice').textContent).not.to.include('Add personal skill');
-    expect(app.querySelectorAll('article')).to.have.length(2);
-    click(app, 'View diff', app.querySelector('article'));
-    expect(comparisonRequests).to.have.length(1);
-    skillsStatus = 200;
-    skills = [];
-    click(app, 'Check skills');
-    await until(() => app._skillState === 'missing' && !app._checkingSkills);
-    expect(promptRequests).to.have.length(0);
-  });
-
-  it('rechecks missing skills on manual refresh without sending a second request automatically', async () => {
-    skills = [];
-    click(app, 'Refresh');
-    await until(() => app._skillState === 'missing' && !app._busy && !app._checkingSkills);
-    click(app, 'Add personal skill');
-    click(app, 'Refresh');
-    await until(() => app._skillState === 'missing' && !app._busy && !app._checkingSkills);
-    expect(promptRequests).to.have.length(1);
-    expect(app.querySelector('.skill-notice').textContent).to.include('Add personal skill');
-  });
-
-  it('retains the install offer after a chat dispatch failure and permits retry', async () => {
-    skills = [];
-    finishChatTurn();
-    await until(() => app._skillState === 'missing' && !app._busy && !app._checkingSkills);
+  it('retains the install offer after a dispatch failure and permits retry', async () => {
+    click(app, 'Settings');
     sdk.actions.setPrompt = () => { throw new Error('Chat is unavailable'); };
-    click(app, 'Add personal skill');
-    expect(app.querySelector('.skill-notice').textContent).to.include('Chat is unavailable');
-    expect(promptRequests).to.have.length(0);
+    click(app, 'Install Skill');
+    expect(app.querySelector('.settings-panel [role="alert"]').textContent).to.include('Chat is unavailable');
     sdk.actions.setPrompt = setPrompt;
-    click(app, 'Add personal skill');
+    click(app, 'Install Skill');
+    await until(() => !app._installingSkill);
     expect(promptRequests).to.have.length(1);
-    expect(app.querySelector('.skill-notice').textContent).not.to.include('Chat is unavailable');
   });
 
-  it('reports an SDK without chat dispatch instead of claiming the skill was installed', async () => {
-    skills = [];
-    finishChatTurn();
-    await until(() => app._skillState === 'missing' && !app._busy && !app._checkingSkills);
+  it('reports missing chat dispatch support and asynchronous dispatch failures', async () => {
+    click(app, 'Settings');
     sdk.actions.setPrompt = undefined;
-    click(app, 'Add personal skill');
-    expect(app.querySelector('.skill-notice').textContent).to.include('Update the Experience Workspace SDK');
-    expect(app._skillState).to.equal('missing');
-    expect(promptRequests).to.have.length(0);
-  });
-
-  it('keeps page review responsive and coalesces chat notifications during a slow skill lookup', async () => {
-    const daFetch = window.proposalReviewFetch;
-    let release;
-    let slow = true;
-    let catalogRequests = 0;
-    window.proposalReviewFetch = (url, options) => {
-      if (new URL(url).pathname === '/api/v1/skills') {
-        catalogRequests += 1;
-        if (slow) return new Promise((resolve) => {
-          release = () => resolve(Response.json({ skills }));
-        });
-      }
-      return daFetch(url, options);
-    };
-    files.set(`${ROOT}/new.html`, '<h1>New draft</h1>');
-    finishChatTurn();
-    await until(() => release && app.querySelectorAll('article').length === 3 && !app._busy);
-    click(app, 'View diff', app.querySelector('article'));
-    expect(comparisonRequests).to.have.length(1);
-    finishChatTurn();
-    finishChatTurn();
-    await until(() => app._skillCheckPending && !app._busy);
-    slow = false;
-    release();
-    await until(() => !app._checkingSkills && !app._skillCheckPending);
-    expect(catalogRequests).to.equal(2);
+    click(app, 'Install Skill');
+    expect(app.querySelector('.settings-panel [role="alert"]').textContent).to.include('Update the Experience Workspace SDK');
+    sdk.actions.setPrompt = async () => { throw new Error('Chat send failed'); };
+    click(app, 'Install Skill');
+    await until(() => !app._installingSkill);
+    expect(app.querySelector('.settings-panel [role="alert"]').textContent).to.include('Chat send failed');
+    expect(app.querySelector('.settings-panel button').disabled).to.equal(false);
+    expect(app.querySelector('.settings-panel [role="status"]')).to.equal(null);
   });
 });

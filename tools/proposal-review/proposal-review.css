@@ -38,7 +38,9 @@ proposal-review-app header {
 proposal-review-app .title { flex: 1; min-width: 0; }
 
 proposal-review-app h1 { font-size: 14px; margin: 0; }
-proposal-review-app h2 { font-size: 14px; font-weight: 400; margin: 0; overflow-wrap: anywhere; }
+
+proposal-review-app h2,
+proposal-review-app h3 { font-size: 14px; font-weight: 400; margin: 0; overflow-wrap: anywhere; }
 proposal-review-app p { margin: 4px 0; }
 
 proposal-review-app .badge {
@@ -56,13 +58,15 @@ proposal-review-app .path { overflow-wrap: anywhere; }
 proposal-review-app .site { margin-top: 8px; }
 proposal-review-app [role="status"]:empty { display: none; }
 
-proposal-review-app article,
+proposal-review-app .snapshot,
 proposal-review-app footer { border-top: 1px solid var(--s2-gray-200, #e1e1e1); padding: 8px 0 12px; }
+proposal-review-app article { margin-top: 12px; }
 proposal-review-app .actions { gap: 4px; margin-top: 4px; }
 proposal-review-app .error { color: #b12b24; }
 proposal-review-app .empty { padding: 32px 0; }
 
-proposal-review-app button {
+proposal-review-app button,
+proposal-review-app .review-link {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -77,14 +81,18 @@ proposal-review-app button {
   line-height: 18px;
   font-weight: 600;
   cursor: pointer;
+  text-decoration: none;
 }
 
 proposal-review-app header > button { padding: 7px 8px; font-size: 12px; }
 proposal-review-app button svg { flex-shrink: 0; }
 proposal-review-app button:disabled { opacity: 0.5; cursor: default; }
-proposal-review-app button:focus-visible { outline: 2px solid #365aff; outline-offset: 3px; }
-proposal-review-app .confirmation button { margin-right: 8px; }
-proposal-review-app button:hover:not(:disabled) { background: var(--s2-gray-100, #f0f0f0); }
+
+proposal-review-app button:focus-visible,
+proposal-review-app .review-link:focus-visible { outline: 2px solid #365aff; outline-offset: 3px; }
+
+proposal-review-app button:hover:not(:disabled),
+proposal-review-app .review-link:hover { background: var(--s2-gray-100, #f0f0f0); }
 
 proposal-review-app button.accent {
   margin-top: 4px;
@@ -94,8 +102,8 @@ proposal-review-app button.accent {
   font-weight: 700;
 }
 proposal-review-app button.accent:hover:not(:disabled) { background: var(--s2-blue-1000, #3045d8); }
-proposal-review-app .confirmation { background: #f0f5ff; padding: 16px; border-radius: 8px; margin-bottom: 16px; }
-proposal-review-app .skill-notice { background: #f0f5ff; padding: 12px; border-radius: 8px; margin-bottom: 16px; }
+proposal-review-app .settings-toggle { padding: 7px; }
+proposal-review-app .settings-panel { background: #f0f5ff; padding: 12px; border-radius: 8px; margin-bottom: 16px; }
 
 @media (width <= 360px) {
   proposal-review-app { padding: 12px; }
