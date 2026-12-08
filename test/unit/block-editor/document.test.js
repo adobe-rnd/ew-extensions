@@ -146,6 +146,31 @@ describe('block editor live HTML replacement adapter', () => {
     expect(fields[8].error).to.include('same content property');
   });
 
+  it('maps description, placeholder and ew.default to field settings and rejects non-scalar values', () => {
+    select();
+    const fields = resolveModelFields(latest(), {
+      id: 'cards',
+      ew: { version: 1 },
+      fields: [
+        {
+          component: 'text', name: 'cta', label: 'CTA', description: ' Shown under the field ', placeholder: 'Learn more', ew: { selector: 'a', default: 'Explore' },
+        },
+        { component: 'text', name: 'count', label: 'Count', ew: { selector: 'a[href]', default: 0 } },
+        { component: 'text', name: 'plain', label: 'Plain', ew: { selector: 'img[alt]' } },
+        { component: 'text', name: 'bad-default', label: 'Bad', ew: { selector: 'a', default: ['x'] } },
+        { component: 'text', name: 'bad-help', label: 'Bad help', description: 3, ew: { selector: 'a' } },
+      ],
+    });
+    expect(fields[0].schema).to.deep.equal({
+      label: 'CTA', type: '', help: 'Shown under the field', placeholder: 'Learn more', default: 'Explore',
+    });
+    expect(fields[0].readOnly).to.equal(false);
+    expect(fields[1].schema.default).to.equal('0');
+    expect(fields[2]).not.to.have.property('schema');
+    expect(fields[3].error).to.equal('Model ew.default must be text, a number or true/false.');
+    expect(fields[4].error).to.equal('Model description and placeholder must be text.');
+  });
+
   it('binds by ew.selector and disables fields with invalid ids, duplicate ids or unknown ew settings', () => {
     select();
     const fields = resolveModelFields(latest(), {

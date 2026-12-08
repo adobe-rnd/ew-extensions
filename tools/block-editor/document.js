@@ -139,9 +139,33 @@ function fieldElement(table, target) {
 
 // Keys each model field may use. Feature PRs extend these sets as they add support;
 // any other key keeps the field read-only rather than silently ignoring it.
-export const MODEL_FIELD_KEYS = new Set(['component', 'name', 'label', 'valueType', 'ew']);
-export const MODEL_FIELD_EW_KEYS = new Set(['selector']);
+export const MODEL_FIELD_KEYS = new Set([
+  'component', 'name', 'label', 'valueType', 'description', 'placeholder', 'ew',
+]);
+export const MODEL_FIELD_EW_KEYS = new Set(['selector', 'default']);
+const DEFAULT_TYPES = new Set(['string', 'number', 'boolean']);
 const MODEL_FIELD_NAME = /^[a-zA-Z][a-zA-Z0-9-]*(?:_[a-zA-Z0-9-]+)?$/;
+
+// Maps UE description/placeholder and ew.default onto the field-settings shape the form renders.
+function modelFieldSchema(definition) {
+  const { description = '', placeholder = '' } = definition;
+  const value = definition.ew?.default;
+  if (typeof description !== 'string' || typeof placeholder !== 'string') {
+    return { error: 'Model description and placeholder must be text.' };
+  }
+  if (value !== undefined && !DEFAULT_TYPES.has(typeof value)) {
+    return { error: 'Model ew.default must be text, a number or true/false.' };
+  }
+  const help = description.trim();
+  const hint = placeholder.trim();
+  const fallback = value === undefined ? '' : `${value}`.trim();
+  if (!help && !hint && !fallback) return {};
+  return {
+    schema: {
+      label: definition.label, type: '', help, placeholder: hint, default: fallback,
+    },
+  };
+}
 
 function unsupportedModelSettings(definition) {
   const unsupported = Object.keys(definition).filter((key) => !MODEL_FIELD_KEYS.has(key));
@@ -206,6 +230,8 @@ export function resolveModelFields(snapshot, model, { multi = false } = {}) {
     }
     const unsupported = unsupportedModelSettings(definition);
     if (unsupported.length) return invalid(`Unsupported model settings: ${unsupported.join(', ')}.`);
+    const settings = modelFieldSchema(definition);
+    if (settings.error) return invalid(settings.error);
     const located = definition.ew?.selector;
     if (typeof located !== 'string' || !located.trim()) return invalid('Model fields need an ew.selector.');
     const attribute = located.match(/\[(src|alt|href)\]$/)?.[1];
@@ -235,6 +261,7 @@ export function resolveModelFields(snapshot, model, { multi = false } = {}) {
       ...field,
       key: `model-${model.id}-${definition.name}-${JSON.stringify(field.target)}`,
       name: definition.name,
+      ...(settings.schema ? { schema: settings.schema } : {}),
       label: definition.label,
       modelField: true,
       itemIndex: multi ? itemIndex : undefined,
