@@ -8,7 +8,8 @@ description: >-
   and referential requests such as "edit this page" or "fix this site".
   Applies whether or not the user mentions snapshots, staging, or review, and
   is not limited to Experience Workspace. Run before other DA content-editing
-  or page-proposal skills: ask whether to edit directly or use a snapshot.
+  or page-proposal skills: require a visual A/B choice between direct edits
+  and a snapshot before writing.
   For direct edits, exit this skill and hand off to the normal DA workflow.
   For snapshot edits, create a new AEM review snapshot, edit only its
   snapshot-specific DA source, preview it, and return a verified aem.reviews
@@ -23,21 +24,34 @@ metadata:
 
 ## 1. Ask before changing anything
 
-For every new DA change request, first ask:
+For every new DA change request, first show a **visual, single-select A/B
+question** using the host's structured question/elicitation tool. Discover
+the available question tool and follow its actual schema; do not invent a
+tool name. A plain chat question or a Markdown list is not a substitute.
 
-> Would you like me to make these changes directly to the original page, or
-> create and edit a snapshot for you to review?
+Question: **How would you like to make this change?**
 
-Wait for an explicit choice. Do not infer the choice from wording such as
+- **A - Edit the original directly:** Make changes to the original DA page.
+- **B - Work in a snapshot:** Create and edit a separate snapshot for review;
+  leave the original unchanged.
+
+Both A and B must be visible selectable options. Do not submit a choice on
+the user's behalf or treat a preselected/default value as consent. Wait for
+the user to submit an explicit selection. If they dismiss or cancel the
+question, make no changes. If no visual question tool is available, explain
+that the required choice UI is unavailable and stop; do not fall back to a
+text-only question or begin editing.
+
+Do not infer the choice from wording such as
 "edit this page", from an earlier request, or from the availability of tools.
 Do not create a snapshot, save content, preview, or publish before the choice.
 Read-only questions do not activate this skill.
 
-- **Directly:** Exit this skill immediately. Hand the requested edits to the
-  normal backend-appropriate DA editing workflow. Do not create a snapshot,
+- **A - Edit the original directly:** Exit this skill immediately. Hand the
+  requested edits to the normal backend-appropriate DA editing workflow. Do not create a snapshot,
   stage a proposal, or invoke a proposal-review skill as a substitute.
-- **Snapshot:** Follow the workflow below. The original DA source must remain
-  unchanged. Do not promote, publish, request review, or approve automatically.
+- **B - Work in a snapshot:** Follow the workflow below. The original DA source
+  must remain unchanged. Do not promote, publish, request review, or approve automatically.
 - **Unclear:** Clarify and wait; do not make changes.
 
 An explicit request to continue editing a named snapshot may identify the
