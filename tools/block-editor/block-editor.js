@@ -15,7 +15,10 @@ import {
   resetBlockOptionsCache, isMultiBlock, getMultiBlockTemplateRow,
   getBlockFieldTemplate, getBlockVariantChoices,
 } from './library.js';
-import { labelKey, resolveFieldSchema } from './schema.js';
+import {
+  labelKey, resolveFieldSchema, splitTokens, hasToken, sameTokens, replaceTokens,
+  isVariantGroupRow, getVariantGroups,
+} from './schema.js';
 
 const codeBase = new URL('.', import.meta.url).href.replace(/\/$/, '');
 await setConfig({ codeBase });
@@ -44,6 +47,10 @@ const inList = (values, value) => values.some((choice) => choice.value === value
 const usesRadios = (field) => (field.type === 'list'
   ? field.items.some(usesRadios) : field.optionDisplay === 'radio');
 
+function tryFieldDefinitions(match, multi) {
+  try { return buildBlockFieldDefinitions(match, { multi }); } catch { return null; }
+}
+
 export class EwBlockProperties extends LitElement {
   static properties = {
     _name: { state: true },
@@ -51,6 +58,7 @@ export class EwBlockProperties extends LitElement {
     _hasBlock: { state: true },
     _variant: { state: true },
     _variantOptions: { state: true },
+    _variantGroups: { state: true },
     _isMulti: { state: true },
     _multiTemplateRow: { state: true },
     _itemCount: { state: true },
@@ -79,6 +87,8 @@ export class EwBlockProperties extends LitElement {
     this.shadowRoot.adoptedStyleSheets = [formStyle, buttonsStyle, pageStyle, style];
     this._hashState = undefined;
     this._variantOptions = [];
+    this._variantGroups = [];
+    this._variantContext = null;
     this._isMulti = false;
     this._multiTemplateRow = null;
     this._fieldDefinitions = [];
@@ -417,6 +427,11 @@ export class EwBlockProperties extends LitElement {
     this._documentOperation = null;
     this._fieldWriteQueue = Promise.resolve();
     this._variantLoadId = (this._variantLoadId ?? 0) + 1;
+    this._variantContext = null;
+    this._variantGroups = [];
+    this._variantOptions = [];
+    this._variantFocusWatch?.abort();
+    this._variantFocusWatch = null;
     this._fieldLoadId = (this._fieldLoadId ?? 0) + 1;
     this._clearDragState();
     this._clearListDragState();
@@ -459,7 +474,10 @@ export class EwBlockProperties extends LitElement {
     this._revision = snapshot.revision;
     this._itemTable = block || null;
     this._itemCount = block?.rows.length || 0;
-    if (this._name !== prevName || this._variant !== prevVariant || documentChanged) {
+    const context = this._captureVariantContext();
+    const libraryChanged = context?.org !== this._variantContext?.org || context?.site !== this._variantContext?.site;
+    if (this._name !== prevName || this._variant !== prevVariant || documentChanged
+      || libraryChanged) {
       this._fieldError = '';
       this._fieldErrorCode = '';
       this._reloadLibrary();
@@ -714,24 +732,27 @@ export class EwBlockProperties extends LitElement {
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
       this._isMulti = multi;
       this._multiTemplateRow = row;
-      this._blockOptions = processBlockOptions(options);
+      this._blockOptions = processBlockOptions(options.filter((option) => !isVariantGroupRow(option)));
       if (!match && warnings.some((warning) => (
         normalizeBlockName(warning.name) === normalizeBlockName(name)
       ))) throw new Error(`The template for ${name} is unavailable. Retry loading the library.`);
+      // A fallback example only has some of the selected tokens, so it is never a Repair target and
+      // its broken metadata just means no fields.
+      const { fallback } = match ?? {};
       this._generateFieldsContext = {
         org,
         site,
         name,
         variant,
         multi,
-        templateRowCount: match ? match.template.rows.length : null,
+        templateRowCount: match && !fallback ? match.template.rows.length : null,
         librarySources: ext?.sources ?? [],
-        blockPath: match?.path,
+        blockPath: fallback ? undefined : match?.path,
       };
-      const definitions = buildBlockFieldDefinitions(match, { multi });
-      this._fieldDefinitions = definitions;
+      const definitions = fallback ? tryFieldDefinitions(match, multi) : buildBlockFieldDefinitions(match, { multi });
+      this._fieldDefinitions = definitions ?? [];
       this._fieldSchema = resolveFieldSchema(fields, name, variant);
-      if (definitions.length) this._generateFieldsContext = null;
+      if (!definitions || definitions.length) this._generateFieldsContext = null;
     } catch (error) {
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
       this._libraryError = `Unable to load block fields: ${error.message}`;
@@ -1057,29 +1078,167 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
       ${this._renderEditError(this._documentBusy)}`;
   }
 
-  async _loadVariants({ keep = false } = {}) {
+  _captureVariantContext() {
+    const { org, site } = this._hashState ?? {};
+    if (!this._hasBlock || !this._itemTable || !org || !site) return null;
+    return {
+      org,
+      site,
+      name: normalizeBlockName(this._name),
+      documentId: this._session.snapshot?.documentId,
+      target: this._itemTable.target,
+    };
+  }
+
+  _sameVariantContext(a, b) {
+    return !!a && !!b && a.org === b.org && a.site === b.site && a.name === b.name
+      && a.documentId === b.documentId && sameTarget(a.target, b.target);
+  }
+
+  _isVariantContextCurrent(context) {
+    return this.isConnected && context === this._variantContext
+      && this._sameVariantContext(context, this._captureVariantContext());
+  }
+
+  async _loadVariants() {
     const loadId = (this._variantLoadId ?? 0) + 1;
     this._variantLoadId = loadId;
-    if (!keep) this._variantOptions = [];
-    const { org, site } = this._hashState ?? {};
-    const name = this._name;
-    if (!org || !site || !name) return;
-    const { blocks } = await loadBlockLibrary(org, site);
+    const next = this._captureVariantContext();
+    if (!this._sameVariantContext(this._variantContext, next)) {
+      this._variantContext = next;
+      this._variantOptions = [];
+      this._variantGroups = [];
+    }
+    const context = this._variantContext;
+    if (!context) return;
+    const { org, site, name } = context;
+    const { blocks, options: rows } = await loadBlockLibrary(org, site);
     const options = await getBlockVariantChoices(blocks, name);
-    if (loadId !== this._variantLoadId || !this.isConnected) return;
+    if (loadId !== this._variantLoadId || !this._isVariantContextCurrent(context)) return;
+    this._variantGroups = getVariantGroups(rows, name);
     this._variantOptions = options;
   }
 
-  _onVariantChange(e) {
-    if (this._disabled || this._documentBusy || !this._itemTable) return;
+  _legacyVariantValue() {
+    return this._variantOptions?.find((option) => sameTokens(option.value, this._variant))?.value ?? '';
+  }
+
+  _oneGroupState(group) {
+    const selected = group.options.filter((option) => hasToken(this._variant, option.value));
+    const conflict = selected.length > 1;
+    const value = selected.length ? `${group.options.indexOf(selected[0])}` : 'none';
+    return {
+      value: conflict ? 'conflict' : value,
+      label: `${group.name}: ${selected.map((option) => option.label).join(', ') || 'None'}`,
+      conflict,
+    };
+  }
+
+  async _writeVariant(value, control, context) {
+    if (!this._isVariantContextCurrent(context) || this._disabled || this._documentBusy
+      || !this._itemTable || sameTokens(value, this._variant)) return;
     const request = this._session.capture(this._itemTable.target);
-    this._apply(request, { type: 'setBlockVariant', target: request.target, value: e.detail.value });
+    if (!request) return;
+    // Busy inert can move focus to the document body. Restore only this control's lost focus,
+    // never a user's later focus or pointer navigation elsewhere; either aborts the watch.
+    const watch = new AbortController();
+    const { signal } = watch;
+    if (this.shadowRoot.activeElement === control) {
+      document.addEventListener('focusin', (event) => {
+        if (!event.composedPath().includes(control)) watch.abort();
+      }, { capture: true, signal });
+      document.addEventListener('pointerdown', () => watch.abort(), { capture: true, signal });
+      this._variantFocusWatch = watch;
+    } else watch.abort();
+    try {
+      await this._apply(request, { type: 'setBlockVariant', target: request.target, value });
+      await this.updateComplete;
+      if (!signal.aborted && control.isConnected && this._isVariantContextCurrent(context)
+        && !this._disabled && !this._documentBusy && document.hasFocus()
+        && (!this.shadowRoot.activeElement || this.shadowRoot.activeElement === control)
+        && [document.body, this].includes(document.activeElement)) {
+        control.focus();
+      }
+    } finally {
+      watch.abort();
+      if (this._variantFocusWatch === watch) this._variantFocusWatch = null;
+    }
+  }
+
+  _onVariantChange(e, context = this._variantContext) {
+    e.currentTarget.value = this._legacyVariantValue();
+    const value = e.detail?.value;
+    if (value !== '' && !this._variantOptions.some((option) => option.value === value)) return undefined;
+    return this._writeVariant(value, e.currentTarget, context);
+  }
+
+  _onGroupChange(event, group, context, option) {
+    const control = event.currentTarget;
+    const many = group.type === 'many';
+    const { checked } = control;
+    const choice = event.detail?.value;
+    // Controls only ever show the document's variant; a successful write re-renders them.
+    if (many) control.checked = hasToken(this._variant, option.value);
+    else control.value = this._oneGroupState(group).value;
+    if (!this._isVariantContextCurrent(context) || !this._variantGroups.includes(group)) return undefined;
+    const picked = many ? option : group.options.find((entry, index) => `${index}` === choice);
+    if (!picked && choice !== 'none') return undefined;
+    const remove = many ? [option.value] : group.options.map((entry) => entry.value);
+    const add = picked && (checked || !many) ? [picked.value] : [];
+    return this._writeVariant(replaceTokens(this._variant, remove, add), control, context);
+  }
+
+  _renderVariantGroup(group, index, context) {
+    const disabled = this._disabled || this._documentBusy;
+    const state = this._oneGroupState(group);
+    const helpId = `ew-variant-${index}-help`;
+    return html`
+      ${group.options.length ? html`
+        ${group.type === 'many' ? html`
+          <fieldset class="ew-block-variant-many" ?disabled=${disabled}>
+            <legend>${group.name}</legend>
+            ${group.options.map((option) => html`
+              <label>
+                <input type="checkbox" .checked=${hasToken(this._variant, option.value)}
+                  @change=${(event) => this._onGroupChange(event, group, context, option)}>
+                <span>${option.label}</span>
+              </label>`)}
+          </fieldset>` : html`
+          <div class="nx-form-field ew-pm-control ew-block-variant"
+            ?inert=${disabled} aria-disabled=${disabled}>
+            <span>${group.name}</span>
+            <nx-picker size="m" variant="field" placement="below-start"
+              aria-label=${group.name} aria-describedby=${state.conflict ? helpId : nothing}
+              .items=${[{ label: 'None', value: 'none' },
+                ...group.options.map((option, choice) => ({ label: option.label, value: String(choice) }))]}
+              .value=${state.value} .labelOverride=${state.label}
+              @change=${(event) => this._onGroupChange(event, group, context)}></nx-picker>
+            ${state.conflict ? html`<p id=${helpId} class="ew-block-field-help">
+              Multiple selections: ${state.label}. Choose one or None to resolve.
+            </p>` : nothing}
+          </div>`}
+      ` : html`<p class="ew-block-variant-note">${group.name}</p>`}
+      ${group.unusable.length ? html`<p class="ew-block-variant-note">
+        Unavailable tokens (commas and closing parentheses cannot be written):
+        ${group.unusable.map((option) => `${option.label}=${option.value}`).join('; ')}
+      </p>` : nothing}`;
+  }
+
+  _renderVariantGroups() {
+    const context = this._variantContext;
+    const known = new Set(this._variantGroups
+      .flatMap((group) => group.options.map((option) => normalizeBlockName(option.value))));
+    const unknown = splitTokens(this._variant).filter((token) => !known.has(normalizeBlockName(token)));
+    return html`
+      ${this._variantGroups.map((group, index) => this._renderVariantGroup(group, index, context))}
+      ${unknown.length ? html`<p class="ew-block-variant-note">Other tokens (kept): ${unknown.join(', ')}</p>` : nothing}`;
   }
 
   _renderVariantPicker() {
+    if (this._variantGroups?.length) return this._renderVariantGroups();
     if (!this._variantOptions?.length) return nothing;
-    const value = this._variantOptions
-      .find((v) => normalizeBlockName(v.value) === normalizeBlockName(this._variant))?.value ?? '';
+    const value = this._legacyVariantValue();
+    const context = this._variantContext;
     return html`
       <div class="nx-form-field ew-pm-control ew-block-variant"
         ?inert=${this._disabled || this._documentBusy} aria-disabled=${this._disabled || this._documentBusy}>
@@ -1092,7 +1251,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
           ]}
           .value=${value}
           .labelOverride=${this._variant && !value ? this._variant : ''}
-          @change=${this._onVariantChange}></nx-picker>
+          @change=${(event) => this._onVariantChange(event, context)}></nx-picker>
       </div>`;
   }
 
