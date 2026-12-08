@@ -199,7 +199,7 @@ function applyChange(table, change) {
     const items = [...element.children];
     if (change.from === null) {
       const item = document.createElement('li');
-      item.textContent = 'New item';
+      item.textContent = typeof change.value === 'string' && change.value.trim() ? change.value : 'New item';
       element.append(item);
     } else {
       const moved = items.splice(change.from, 1)[0];

@@ -363,6 +363,11 @@ describe('block editor live HTML replacement adapter', () => {
     await apply({ type: 'changeList', target: target({ fieldIndex: 2 }), from: 0, to: null });
     expect(new DOMParser().parseFromString(live, 'text/html').querySelector('ul').textContent).to.equal('New itemUpdated');
   });
+  it('adds a list item with the supplied value', async () => {
+    select();
+    await apply({ type: 'changeList', target: target({ fieldIndex: 2 }), from: null, to: null, value: 'dark' });
+    expect([...new DOMParser().parseFromString(live, 'text/html').querySelectorAll('li')].at(-1).textContent).to.equal('dark');
+  });
   it('supports variant, append, move and delete operations through live replacement', async () => {
     select();
     await apply({ type: 'setBlockVariant', target: latest().selectedBlock, value: 'wide, dark' });
