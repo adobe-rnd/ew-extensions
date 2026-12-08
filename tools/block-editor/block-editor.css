@@ -122,6 +122,18 @@
   width: 100%;
 }
 
+.ew-block-field-help {
+  margin: var(--s2-spacing-75, 4px) 0 0;
+  color: var(--s2-gray-700, #505050);
+  font-family: var(--s2-font-family);
+  font-size: var(--s2-component-s-regular-font-size);
+  overflow-wrap: anywhere;
+}
+
+.ew-block-field-help + label {
+  margin-top: var(--s2-spacing-100, 8px);
+}
+
 .ew-block-list-item {
   flex: 1;
   min-width: 0;
