@@ -15,6 +15,7 @@ import {
   resetBlockOptionsCache, isMultiBlock, getMultiBlockTemplateRow,
   getBlockFieldTemplate, getBlockVariantChoices,
 } from './library.js';
+import { labelKey, resolveFieldSchema } from './schema.js';
 
 const codeBase = new URL('.', import.meta.url).href.replace(/\/$/, '');
 await setConfig({ codeBase });
@@ -55,6 +56,7 @@ export class EwBlockProperties extends LitElement {
     _listDrag: { state: true },
     _listDrop: { state: true },
     _fieldDefinitions: { state: true },
+    _fieldSchema: { state: true },
     _blockOptions: { state: true },
     _fieldError: { state: true },
     _fieldErrorCode: { state: true },
@@ -75,6 +77,7 @@ export class EwBlockProperties extends LitElement {
     this._isMulti = false;
     this._multiTemplateRow = null;
     this._fieldDefinitions = [];
+    this._fieldSchema = new Map();
     this._blockOptions = null;
     this._fieldError = '';
     this._fieldErrorCode = '';
@@ -216,13 +219,30 @@ export class EwBlockProperties extends LitElement {
     this._apply(target, { type: 'changeList', target: field.target, from, to: to ?? null });
   }
 
-  _renderTextField(field, disabled) {
+  _renderFieldNotes(field) {
     const id = `ew-block-field-${field.key}`;
+    const { help = '', default: value = '' } = field.schema ?? {};
+    const ids = [help && `${id}-help`, value && `${id}-default`].filter(Boolean);
+    return {
+      describedBy: ids.join(' '),
+      notes: ids.length ? html`
+        ${help ? html`<p id="${id}-help" class="ew-block-field-help">${help}</p>` : nothing}
+        ${value ? html`<p id="${id}-default" class="ew-block-field-help">Default: ${value}</p>` : nothing}`
+        : nothing,
+    };
+  }
+
+  _renderTextField(field, disabled, shared) {
+    const id = `ew-block-field-${field.key}`;
+    const { describedBy, notes, placeholder } = shared
+      ?? { ...this._renderFieldNotes(field), placeholder: field.schema?.placeholder };
     let control;
     if (field.values?.length) {
+      // The picker host carries the description; nx-picker does not forward it to its inner trigger.
       control = html`
         <nx-picker id=${id} size="m" variant="field" placement="below-start"
-          aria-label=${field.label} placeholder="Please Select"
+          aria-label=${field.label} placeholder=${placeholder || 'Please Select'}
+          aria-describedby=${describedBy || nothing}
           ?inert=${disabled || field.readOnly}
           aria-disabled=${disabled || field.readOnly}
           .items=${field.values.map(({ title, value }) => ({ label: title, value }))}
@@ -230,15 +250,17 @@ export class EwBlockProperties extends LitElement {
           .labelOverride=${field.values.some(({ value }) => value === field.value) ? '' : field.value}
           @focusin=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
           @change=${(e) => this._commitText(field, e.detail.value)}></nx-picker>`;
-    } else if (field.multiline) {
+    } else if (field.multiline || field.schema?.type === 'textarea') {
       control = html`
         <textarea id=${id} class="nx-input ew-block-textarea" rows="4" .value=${this._session.value(field, 'value')}
+          placeholder=${placeholder || nothing} aria-describedby=${describedBy || nothing}
           ?readonly=${disabled || field.readOnly}
           @focus=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
           @input=${(e) => this._session.draft(field, 'value', e.target.value)}
           @blur=${(e) => this._commitText(field, e.target.value)}></textarea>`;
     } else {
       control = html`<input id=${id} class="nx-input" type="text" .value=${this._session.value(field, 'value')}
+        placeholder=${placeholder || nothing} aria-describedby=${describedBy || nothing}
         ?readonly=${disabled || field.readOnly}
         @focus=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
         @input=${(e) => this._session.draft(field, 'value', e.target.value)}
@@ -247,6 +269,7 @@ export class EwBlockProperties extends LitElement {
     return html`
       <label for=${id}>${field.label}</label>
       ${control}
+      ${notes}
       ${field.href !== undefined ? html`
         <label for="${id}-url">URL</label>
         <input id="${id}-url" class="nx-input" type="url" .value=${this._session.value(field, 'href')}
@@ -258,6 +281,8 @@ export class EwBlockProperties extends LitElement {
   }
 
   _renderListField(field, disabled) {
+    const { describedBy, notes } = this._renderFieldNotes(field);
+    const shared = { describedBy, notes: nothing, placeholder: field.schema?.placeholder };
     return html`
       <section class="ew-block-items" aria-label=${field.label}>
         <div class="ew-block-items-header">
@@ -320,7 +345,7 @@ export class EwBlockProperties extends LitElement {
               </svg>
               <div class="nx-form-field ew-block-list-item ${field.items[index].href !== undefined ? 'ew-block-field-group' : ''}"
                 aria-disabled=${disabled || field.items[index].readOnly}>
-                ${this._renderTextField(field.items[index], disabled || !field.items[index].target)}
+                ${this._renderTextField(field.items[index], disabled || !field.items[index].target, shared)}
               </div>
               <button type="button" class="nx-action-btn-icon nx-btn-sm ew-block-list-delete"
                 draggable="false" aria-label=${`Delete item ${index + 1} from ${field.label}`}
@@ -331,6 +356,7 @@ export class EwBlockProperties extends LitElement {
               </button>
             </li>` : nothing}`)}
         </ol>
+        ${notes}
       </section>`;
   }
 
@@ -627,6 +653,7 @@ export class EwBlockProperties extends LitElement {
     if (!keep) {
       this._isMulti = false;
       this._fieldDefinitions = [];
+      this._fieldSchema = new Map();
       this._blockOptions = null;
       this._generateFieldsContext = null;
     }
@@ -635,7 +662,7 @@ export class EwBlockProperties extends LitElement {
     const variant = this._variant;
     if (!org || !site || !name || !this._actions) return;
     try {
-      const [multi, { ext, blocks, warnings = [] }, options] = await Promise.all([
+      const [multi, { ext, blocks, warnings = [], fields = [] }, options] = await Promise.all([
         isMultiBlock(org, site, name), loadBlockLibrary(org, site), loadBlockOptions(org, site),
       ]);
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
@@ -663,6 +690,7 @@ export class EwBlockProperties extends LitElement {
       };
       const definitions = buildBlockFieldDefinitions(match, { multi });
       this._fieldDefinitions = definitions;
+      this._fieldSchema = resolveFieldSchema(fields, name, variant);
       if (definitions.length) this._generateFieldsContext = null;
     } catch (error) {
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
@@ -796,11 +824,15 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         resolveBlockFields(block, definitions, { itemIndex })
       )).flat()
       : resolveBlockFields(block, definitions);
-    return fields.map((field) => ({
-      ...field,
-      values: field.optionKey
-        ? options?.get(normalizeForSlashMenu(field.optionKey)) : undefined,
-    }));
+    return fields.map((field) => {
+      const settings = this._fieldSchema.get(labelKey(field.label));
+      return {
+        ...field,
+        values: field.optionKey
+          ? options?.get(normalizeForSlashMenu(field.optionKey)) : undefined,
+        ...(settings ? { schema: settings } : {}),
+      };
+    });
   }
 
   _captureField(field) {
@@ -903,6 +935,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   _renderField(field) {
     const disabled = this._disabled || this._documentBusy || !field.target || field.readOnly;
+    const image = field.type === 'image' ? this._renderFieldNotes(field) : null;
     let control = nothing;
     if (field.type === 'text') control = this._renderTextField(field, disabled);
     if (field.type === 'list') control = this._renderListField(field, disabled);
@@ -919,9 +952,11 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
                 ?disabled=${disabled} @change=${this._uploadImage}>
               <button type="button" class="nx-form-btn-secondary"
                 aria-label=${`Replace ${field.label || 'image'}`}
+                aria-describedby=${image.describedBy || nothing}
                 ?disabled=${disabled} @click=${(event) => this._chooseImage(field, event)}>
                 Replace image
               </button>
+              ${image.notes}
             ` : control}
             ${field.error ? html`<span class="nx-input-error-msg" role="alert">${field.error}</span>` : nothing}
           </div>`;
