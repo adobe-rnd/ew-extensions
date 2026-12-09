@@ -181,9 +181,10 @@ function buildDefinitions(candidate, options) {
   try { return buildBlockFieldDefinitions(candidate, options); } catch { return null; }
 }
 
-function fieldFit(candidate, { block, multi, isOptional }) {
+// rich is the sidebar's own rich text test, so rich text metadata ranks as valid.
+function fieldFit(candidate, { block, multi, isOptional, rich }) {
   if (!('fields' in candidate.item)) return { fit: 0 };
-  const definitions = buildDefinitions(candidate, { multi, includeIgnored: true, isOptional });
+  const definitions = buildDefinitions(candidate, { multi, includeIgnored: true, isOptional, rich });
   if (!definitions) return { fit: 1 };
   if (!block || resolveBlockFields(block, definitions).some((field) => field.error)) return { fit: 2 };
   const map = mapBlockRows(block, definitions);

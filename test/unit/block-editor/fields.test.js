@@ -555,6 +555,20 @@ describe('block editor optional rows', () => {
     expect(missing.error).to.not.equal('');
   });
 
+  it('maps a rich text row next to an optional row and keeps it editable', () => {
+    const definitions = buildBlockFieldDefinitions({
+      template: page(['<p>Body</p>', '<p>Note</p>']),
+      item: { fields: metadata(`<tr><td>Fields</td></tr>${trs(['Body', 'Note'])}`) },
+    }, { isOptional: (label) => label === 'Note', rich: (label) => label === 'Body' });
+    [[['<p>Long <strong>story</strong></p>', '<p>Small print</p>'], { 0: 0, 1: 1 }, []], [['<p>Only</p>'], { 0: 0 }, [1]]]
+      .forEach(([rows, bindings, absent]) => {
+        expect(rowMap(rows, definitions)).to.deep.equal([bindings, absent, [], []]);
+        const [body] = resolveBlockFields(page(rows), definitions);
+        expect(body).to.include({ type: 'richtext', readOnly: false, error: '' });
+        expect(body.target).to.deep.equal({ attribute: 'source-block', index: 0, rowIndex: 0, cellIndex: 0 });
+      });
+  });
+
   it('stays inactive for multi items, IGNORE-only optional labels and non-optional templates', () => {
     const match = { template: page(HERO), item: { fields: metadata(`<tr><td>Fields</td></tr>${trs(HERO_FIELDS)}`) } };
     const legacy = buildBlockFieldDefinitions(match);

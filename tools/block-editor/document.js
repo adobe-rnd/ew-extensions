@@ -1,13 +1,34 @@
 import { normalizeBlockName } from './fields.js';
 import { getBlockTableHtml } from './library.js';
+import { inspectRichHtml } from './rich-html.js';
 import { splitTokens } from './schema.js';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const parse = (html) => new DOMParser().parseFromString(html, 'text/html');
+// DA's live HTML carries editor-only markup: prose indexes, ProseMirror widgets and collaborators'
+// cursor and selection decorations. None of it is content, so it is dropped before anything reads it.
+const parseLive = (html) => {
+  const doc = parse(html);
+  doc.querySelectorAll('.ProseMirror-yjs-cursor, .ProseMirror-trailingBreak, .ProseMirror-separator')
+    .forEach((element) => element.remove());
+  doc.querySelectorAll('span.ProseMirror-yjs-selection').forEach((span) => span.replaceWith(...span.childNodes));
+  doc.querySelectorAll('.ProseMirror-yjs-selection').forEach((element) => {
+    element.removeAttribute('class');
+    element.removeAttribute('style');
+  });
+  doc.querySelectorAll('[data-prose-index]').forEach((element) => element.removeAttribute('data-prose-index'));
+  return doc;
+};
 const text = (value) => value.replace(/\s+/g, ' ').trim();
 const targetFor = (index, extra = {}) => ({ attribute: 'source-block', index, ...extra });
 const sourceRows = new WeakMap();
 const sourceCells = new WeakMap();
+let richCodec;
+// The ProseMirror codec loads only when a rich text cell is written.
+const loadRichCodec = () => {
+  richCodec ??= import('./rich-text-schema.js').catch((error) => { richCodec = undefined; throw error; });
+  return richCodec;
+};
 export const IMAGE_FILE_TYPES = {
   png: 'image/png',
   jpg: 'image/jpeg',
@@ -100,14 +121,21 @@ export function describeBlock({ html, index = 0 }) {
   const variant = match?.[2] || '';
   const target = targetFor(index);
   const rows = [...table.rows].slice(1).map((row, rowIndex) => ({
-    cells: [...row.cells].map((cell, cellIndex) => ({
-      colspan: cell.colSpan,
-      rowspan: cell.rowSpan,
-      fields: contentFields(cell).map((element, fieldIndex) => ({
-        ...describeField(element, { ...target, rowIndex, cellIndex, fieldIndex }),
-        ...(dropsText(cell) ? { partial: true } : {}),
-      })),
-    })),
+    cells: [...row.cells].map((cell, cellIndex) => {
+      const rich = inspectRichHtml(cell);
+      return {
+        colspan: cell.colSpan,
+        rowspan: cell.rowSpan,
+        fields: contentFields(cell).map((element, fieldIndex) => ({
+          ...describeField(element, { ...target, rowIndex, cellIndex, fieldIndex }),
+          ...(dropsText(cell) ? { partial: true } : {}),
+        })),
+        html: rich.ok ? rich.key : cell.innerHTML,
+        richTarget: { ...target, rowIndex, cellIndex },
+        richReadOnly: !rich.ok,
+        richUses: rich.uses ?? [],
+      };
+    }),
   }));
   rows.forEach((row) => {
     if (row.cells.length !== 2) return;
@@ -150,7 +178,7 @@ function replaceText(element, value) {
   });
 }
 
-function applyChange(table, change) {
+function applyChange(table, change, codec) {
   const { target } = change;
   const row = table.rows[change.rowIndex + 1];
   if (change.type === 'setBlockVariant') {
@@ -175,6 +203,17 @@ function applyChange(table, change) {
     if (!moved || change.to < 0 || change.to > rows.length) throw fail('INVALID_CHANGE', 'Invalid row destination.');
     rows.splice(change.to, 0, moved);
     rows.forEach((entry) => table.tBodies[0].append(entry));
+    return;
+  }
+  if (change.type === 'setCellHtml') {
+    const cell = table.rows[target.rowIndex + 1]?.cells[target.cellIndex];
+    if (!cell) throw fail('INVALID_CHANGE', 'The field is no longer available.');
+    if (!codec.checkRichHtml(cell).ok) {
+      throw fail('READ_ONLY', 'This cell has content the rich text editor cannot preserve.');
+    }
+    const value = codec.checkRichHtml(change.value);
+    if (!value.ok) throw fail('INVALID_CHANGE', `Unsupported rich text: ${value.reason}`);
+    cell.replaceChildren(...[...value.container.childNodes].map((node) => cell.ownerDocument.importNode(node, true)));
     return;
   }
   const element = fieldElement(table, target);
@@ -222,6 +261,13 @@ function writeTable(element, table, change) {
   if (element.tagName === 'TABLE') {
     element.replaceWith(table);
     return table;
+  }
+  if (change.type === 'setCellHtml') {
+    // Patch only the source cell so the rest of the block keeps its markup and whitespace.
+    const cell = table.rows[change.target.rowIndex + 1].cells[change.target.cellIndex];
+    const nodes = [...cell.childNodes].map((node) => element.ownerDocument.importNode(node, true));
+    sourceCells.get(cell).replaceChildren(...nodes);
+    return element;
   }
   if (change.type === 'setBlockVariant') {
     const { name, variant } = describeBlock({ html: table.outerHTML });
@@ -327,7 +373,7 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
         throw fail('INVALID_LIVE', 'The host did not provide a valid live document and block selection.');
       }
       if (!live || live.html !== html) {
-        const doc = parse(html);
+        const doc = parseLive(html);
         if (!doc.querySelector('main')) throw fail('INVALID_LIVE', 'The live document has no main content.');
         const elements = sourceBlocks(doc);
         const blocks = elements.map((element, blockIndex) => {
@@ -351,7 +397,7 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
       const change = { type: 'setImage', target: request.target };
       const guarded = { ...request, changes: [change] };
       assertRequest(guarded);
-      const element = sourceBlocks(parse(live.html))[live.index];
+      const element = sourceBlocks(parseLive(live.html))[live.index];
       const field = fieldElement(blockTable(element), request.target);
       const descriptor = field && describeField(field, request.target);
       if (descriptor?.type !== 'image' || descriptor.readOnly) {
@@ -388,13 +434,16 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
       assertRequest(request);
       busy = true;
       try {
+        const rich = request.changes.some((change) => change.type === 'setCellHtml');
+        const codec = rich ? await loadRichCodec() : null;
+        if (codec) assertRequest(request);
         const expected = { html: live.html, blockIndex: live.index };
-        const doc = parse(live.html);
+        const doc = parseLive(live.html);
         const elements = sourceBlocks(doc);
         let element = elements[live.index];
         request.changes.forEach((change) => {
           const table = blockTable(element);
-          applyChange(table, change);
+          applyChange(table, change, codec);
           element = writeTable(element, table, change);
         });
         const result = await sdk.actions.sendHTML(element.outerHTML, { replace: true, expected });
