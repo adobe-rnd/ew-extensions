@@ -47,17 +47,38 @@ function textContainer(element) {
   return container;
 }
 
+const LINK_IMAGE = 'a[data-edit-as="image"]';
+const matchesAll = (element, selector) => (
+  element.matches(selector) ? [element] : [...element.querySelectorAll(selector)]
+);
+
 function describeField(element, target) {
-  const image = element.matches('img') ? element : element.querySelector('img');
-  if (image) {
-    const images = element.matches('img') ? [element] : [...element.querySelectorAll('img')];
+  const images = matchesAll(element, 'img');
+  const linkImages = matchesAll(element, LINK_IMAGE);
+  if (images.length || linkImages.length) {
+    const caption = element.cloneNode(true);
+    caption.querySelectorAll(LINK_IMAGE).forEach((link) => link.remove());
+    const readOnly = images.length + linkImages.length !== 1
+      || (!element.matches(LINK_IMAGE) && !!caption.textContent.trim());
+    if (!images.length) {
+      const [link] = linkImages;
+      return {
+        type: 'image',
+        tagName: element.tagName,
+        value: link.getAttribute('href') || '',
+        alt: link.getAttribute('title') || '',
+        linkImage: true,
+        target,
+        readOnly,
+      };
+    }
     return {
       type: 'image',
       tagName: element.tagName,
-      value: image.getAttribute('src') || '',
-      alt: image.alt,
+      value: images[0].getAttribute('src') || '',
+      alt: images[0].alt,
       target,
-      readOnly: images.length !== 1 || !!element.textContent.trim(),
+      readOnly,
     };
   }
   if (element.matches('ul, ol')) {
@@ -176,6 +197,9 @@ function applyChange(table, change) {
   if (!element) throw fail('INVALID_CHANGE', 'The field is no longer available.');
   const descriptor = describeField(element, target);
   if (descriptor.readOnly) throw fail('READ_ONLY', 'This rich or unsupported field cannot be edited safely.');
+  if (change.type === 'setImage' && descriptor.linkImage) {
+    throw fail('READ_ONLY', 'Linked AEM Assets images can only be replaced in the canvas.');
+  }
   if (change.type === 'setImage' && descriptor.type === 'image') {
     validateImageUrl(change.src);
     const image = element.matches('img') ? element : element.querySelector('img');
@@ -348,7 +372,7 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
       const element = sourceBlocks(parse(live.html))[live.index];
       const field = fieldElement(blockTable(element), request.target);
       const descriptor = field && describeField(field, request.target);
-      if (descriptor?.type !== 'image' || descriptor.readOnly) {
+      if (descriptor?.type !== 'image' || descriptor.readOnly || descriptor.linkImage) {
         throw fail('READ_ONLY', 'Select a single image field before uploading.');
       }
       if (!(file instanceof File) || !file.size) throw fail('INVALID_FILE', 'Choose a non-empty image file.');

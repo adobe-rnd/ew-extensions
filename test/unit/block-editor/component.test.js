@@ -747,6 +747,32 @@ describe('block editor sidebar workflow', () => {
     }]);
     expect(element._documentBusy).to.equal(false);
   });
+  const templateOf = (result, text) => {
+    if (!result || typeof result !== 'object') return null;
+    if (Array.isArray(result)) return result.map((entry) => templateOf(entry, text)).find(Boolean) || null;
+    if (result.strings?.join('').includes(text)) return result;
+    return templateOf(result.values, text);
+  };
+  const attributeValues = (template, name) => template.strings
+    .flatMap((part, index) => (part.trimEnd().endsWith(`${name}=`) ? [template.values[index]] : []));
+  it('keeps link-image replacement unavailable with an explanatory hint', async () => {
+    const asset = 'https://delivery-p1-e1.adobeaemcloud.com/adobe/assets/urn:aaid:aem:1/as/x.jpeg';
+    const image = {
+      ...field, type: 'image', value: asset, linkImage: true, readOnly: false, label: 'Image', key: 'image',
+    };
+    sdk.callback({ ...snapshot(), blocks: [{ ...block, rows: [{ cells: [{ fields: [image] }] }] }] });
+    element._fieldDefinitions = [{ ...element._fieldDefinitions[0], type: 'image', label: 'Image' }];
+    const [resolved] = element._fields;
+    const rendered = element._renderField(resolved);
+    expect(JSON.stringify(rendered)).to.include('Linked AEM Assets images can only be replaced in the canvas.');
+    expect(attributeValues(templateOf(rendered, 'Replace image'), '?disabled')).to.deep.equal([true, true]);
+    expect(JSON.stringify(rendered)).to.include(asset);
+    element._chooseImage(resolved, { currentTarget: { closest: () => { throw new Error('opened'); } } });
+    expect(element._imageUploadTarget).to.equal(null);
+    const ordinary = element._renderField({ ...resolved, linkImage: false });
+    expect(JSON.stringify(ordinary)).not.to.include('Linked AEM Assets');
+    expect(attributeValues(templateOf(ordinary, 'Replace image'), '?disabled')).to.deep.equal([false, false]);
+  });
   it('does nothing on picker cancellation or read-only image fields', async () => {
     chooseImage();
     await element._uploadImage(imageEvent(null));
