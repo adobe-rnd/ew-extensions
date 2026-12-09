@@ -83,6 +83,13 @@ describe('block editor live HTML replacement adapter', () => {
     expect(latest().editable).to.equal(true);
     expect(latest().revision).to.equal(edited);
   });
+  it('ignores DA editor markup in the live document', () => {
+    select(0, `<main><div><div class="hero"><div><div><h2 data-prose-index="4">One<br class="ProseMirror-yjs-selection" style="color: red">two</h2><p data-prose-index="9">Hi<span class="ProseMirror-yjs-cursor">Ann</span></p></div></div></div></div></main>`);
+    const [cell] = latest().blocks[0].rows[0].cells;
+    expect(cell.richReadOnly).to.equal(false);
+    expect(cell.html).to.equal('<h2>One<br>two</h2><p>Hi</p>');
+  });
+
   it('reads library configuration through authenticated fetching, not document source', async () => {
     const config = await actions.getEditorConfig();
     expect(config.configs).to.have.length(2);
