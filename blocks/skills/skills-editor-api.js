@@ -181,18 +181,45 @@ export async function saveDaConfig(org, site, fullConfig) {
 // config that exists but hasn't propagated). Every read-modify-write goes
 // through this: fresh read, refuse unless DA returned an existing multi-sheet
 // config. Nothing ever creates a config from scratch here.
-const CONFIG_SINGLE_SHEET_MSG = 'This site config is a single sheet. Convert it to a multi-sheet config in DA before saving from here.';
+const CONFIG_SINGLE_SHEET_MSG = 'This site config could not be read as a sheet. Nothing was saved, to avoid overwriting it.';
 const CONFIG_MISSING_MSG = 'Could not read this site\'s config (it may still be propagating). Nothing was saved, to avoid overwriting it. Try again in a minute; if this site has no config yet, create it in DA first.';
+
+// Only a real multi-sheet config holding at least one sheet can be written over.
+// An empty or unrecognizable body can't be told apart from a bad read.
+function isWritableConfig(json) {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) return false;
+  if (json[':type'] !== 'multi-sheet') return false;
+  return Object.keys(json).some((k) => !k.startsWith(':')
+    && json[k] && typeof json[k] === 'object' && Array.isArray(json[k].data));
+}
+
+// DA's config editor saves a one-sheet config as a single sheet (':type':
+// 'sheet', ':sheetname', data at the top level). Adding a sheet means turning
+// it into the multi-sheet shape DA itself writes for 2+ sheets. Returns null
+// when it isn't a recognizable single sheet.
+function singleToMultiSheet(json) {
+  const name = json[':sheetname'];
+  if (typeof name !== 'string' || !name || name.startsWith(':') || !Array.isArray(json.data)) return null;
+  const sheet = Object.fromEntries(Object.entries(json).filter(([k]) => !k.startsWith(':')));
+  return {
+    [name]: sheet,
+    ':names': [name],
+    ':version': json[':version'] ?? 3,
+    ':type': 'multi-sheet',
+    ...(json[':private'] ? { ':private': json[':private'] } : {}),
+  };
+}
 
 export async function loadConfigForWrite(org, site) {
   const loaded = await fetchDaConfigSheets(org, site, { force: true });
   if (loaded.missing) return { ok: false, error: CONFIG_MISSING_MSG };
   if (!loaded.ok) return { ok: false, error: loaded.error || `Could not load config (${loaded.status})` };
   const { json } = loaded;
-  if (!json || typeof json !== 'object' || Array.isArray(json)) return { ok: false, error: CONFIG_MISSING_MSG };
-  if (json[':type'] && json[':type'] !== 'multi-sheet') {
-    return { ok: false, error: CONFIG_SINGLE_SHEET_MSG };
+  if (json && typeof json === 'object' && json[':type'] === 'sheet') {
+    const multi = singleToMultiSheet(json);
+    return multi ? { ok: true, cfg: multi } : { ok: false, error: CONFIG_SINGLE_SHEET_MSG };
   }
+  if (!isWritableConfig(json)) return { ok: false, error: CONFIG_MISSING_MSG };
   return { ok: true, cfg: { ...json } };
 }
 

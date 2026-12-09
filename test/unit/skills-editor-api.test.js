@@ -905,14 +905,17 @@ describe('AO / bridge backend switch', () => {
     });
 
     it('addMarketplaceSource rejects a source already registered', async () => {
-      trackFetch(() => okCfg({ 'marketplace-sources': { data: [{ source: 'acme/plugins' }] } }, true));
+      trackFetch(() => okCfg({ ':type': 'multi-sheet', ':names': ['marketplace-sources'], 'marketplace-sources': { data: [{ source: 'acme/plugins' }] } }, true));
       const result = await addMarketplaceSource('org-mkt', 'site-add-dup', 'ACME/plugins');
       expect(result.ok).to.be.false;
       expect(result.error).to.match(/already registered/);
     });
 
     it('addMarketplaceSource probes config-write then GETs config and POSTs the appended row', async () => {
-      const calls = trackFetch(() => okCfg({}, true));
+      // A real one-sheet DA config (single-sheet shape); a bare {} read is refused (config-write-guard).
+      const calls = trackFetch(() => okCfg({
+        total: 1, limit: 1, offset: 0, data: [{ key: 'ew.coworker', value: 'cma' }], ':sheetname': 'flags', ':type': 'sheet',
+      }, true));
       const result = await addMarketplaceSource('org-mkt', 'site-add-ok', 'https://github.com/acme/plugins');
       expect(result.ok).to.be.true;
       expect(calls.every((c) => c.opts.method === undefined || c.opts.method === 'GET' || c.opts.method === 'POST')).to.be.true; // never HEAD on /config
@@ -920,6 +923,7 @@ describe('AO / bridge backend switch', () => {
       expect(postCall).to.exist;
       const saved = JSON.parse(postCall.opts.body.get('config'));
       expect(saved['marketplace-sources'].data).to.deep.equal([{ source: 'acme/plugins' }]);
+      expect(saved.flags.data).to.deep.equal([{ key: 'ew.coworker', value: 'cma' }]);
     });
 
     it('removeMarketplaceSource rejects a caller without config-write (no config write performed)', async () => {
@@ -934,6 +938,8 @@ describe('AO / bridge backend switch', () => {
       const calls = trackFetch((url, opts) => {
         if (opts?.method === 'POST') return okCfg({}, true);
         return okCfg({
+          ':type': 'multi-sheet',
+          ':names': ['marketplace-sources'],
           'marketplace-sources': { data: [{ source: 'acme/plugins' }, { source: 'other/thing' }] },
         }, true);
       });

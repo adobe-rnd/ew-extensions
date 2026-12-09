@@ -82,6 +82,22 @@ describe('site config write guard', () => {
     expect(posts).to.have.length(0);
   });
 
+  // Review (#96): an empty or unrecognizable 200 must never be written over.
+  [
+    ['an empty {} body', {}],
+    ['a body without :type', { skills: { data: [] }, flags: { data: [] } }],
+    ['a multi-sheet body with no sheets', { ':type': 'multi-sheet', ':names': [] }],
+    ['a sheet without a data array', { ':type': 'multi-sheet', flags: { rows: [] } }],
+  ].forEach(([label, body]) => {
+    it(`refuses ${label} and never POSTs`, async () => {
+      stored = body;
+      const r = await upsertSkillInConfig('org', site, 'my-skill', 'body');
+      expect(r.ok).to.equal(false);
+      expect(r.error).to.match(/Nothing was saved/);
+      expect(posts).to.have.length(0);
+    });
+  });
+
   it('saving a skill keeps every other sheet and every listed :name', async () => {
     const r = await upsertSkillInConfig('org', site, 'my-skill', 'body');
     expect(r.ok).to.equal(true);
@@ -99,7 +115,22 @@ describe('site config write guard', () => {
     expect(posts[0].prompts.data[0].title).to.equal('added elsewhere');
   });
 
-  it('refuses to write over a single-sheet config', async () => {
+  it('converts a DA single-sheet config to multi-sheet, keeping its sheet and private sheets', async () => {
+    stored = {
+      total: 1, limit: 1, offset: 0, data: [{ key: 'ew.coworker', value: 'cma' }],
+      ':sheetname': 'flags', ':type': 'sheet', ':private': { 'private-acl': { data: [{ path: '/x' }] } },
+    };
+    const r = await upsertSkillInConfig('org', site, 'my-skill', 'body');
+    expect(r.ok).to.equal(true);
+    const saved = posts[0];
+    expect(saved[':type']).to.equal('multi-sheet');
+    expect(saved[':names']).to.deep.equal(['flags', 'skills']);
+    expect(saved.flags.data).to.deep.equal([{ key: 'ew.coworker', value: 'cma' }]);
+    expect(saved[':private']).to.deep.equal(stored[':private']);
+    expect(saved.data).to.equal(undefined);
+  });
+
+  it('refuses a single-sheet body it cannot recognize (no :sheetname)', async () => {
     stored = { ':type': 'sheet', data: [{ key: 'a', value: 'b' }], total: 1 };
     const r = await upsertSkillInConfig('org', site, 'my-skill', 'body');
     expect(r.ok).to.equal(false);
