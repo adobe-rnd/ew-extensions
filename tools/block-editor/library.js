@@ -169,6 +169,9 @@ export const isMultiBlock = async (org, site, name) => (
 export const resetBlockLibraryCache = () => libraries.clear();
 export const resetBlockOptionsCache = resetBlockLibraryCache;
 
+const blockTables = (item) => (item.dom.tagName === 'TABLE' ? [item.dom]
+  : [...item.dom.children].filter((child) => child.tagName === 'TABLE'));
+
 function fieldFit(candidate, { block, multi }) {
   if (!('fields' in candidate.item)) return 0;
   let definitions;
@@ -183,11 +186,9 @@ export async function getBlockFieldTemplate(blocks, name, variant, actions, sele
   const variants = (await Promise.all(blocks.map(async (block) => (
     (await block.loadVariants).map((item) => ({ item, path: block.path }))
   )))).flat();
-  const candidates = await Promise.all(variants.flatMap(({ item, path }) => {
-    const tables = item.dom.tagName === 'TABLE' ? [item.dom]
-      : [...item.dom.children].filter((child) => child.tagName === 'TABLE');
-    return tables.map((dom) => ({ item: { ...item, dom }, path }));
-  })
+  const candidates = await Promise.all(variants.flatMap(({ item, path }) => (
+    blockTables(item).map((dom) => ({ item: { ...item, dom }, path }))
+  ))
     .map(async (candidate) => {
       const html = candidate.item.dom.outerHTML;
       if (!cache.has(html)) {
@@ -204,11 +205,13 @@ export async function getBlockFieldTemplate(blocks, name, variant, actions, sele
 export async function getBlockVariantOptions(blocks, name) {
   const found = new Set();
   (await Promise.all(blocks.map((block) => block.loadVariants))).flat().forEach((item) => {
-    const header = item.dom.tagName === 'TABLE' ? item.dom.rows[0]?.textContent.trim() : null;
-    const match = (header || item.name || '').match(/^(.*\S)\s*\(([^)]+)\)\s*$/);
-    const base = match?.[1] || (item.variants ? item.name : header || item.name);
-    const variant = match?.[2] || item.variants;
-    if (variant && normalizeBlockName(base) === normalizeBlockName(name)) found.add(variant);
+    const headers = blockTables(item).map((table) => table.rows[0]?.textContent.trim());
+    (headers.length ? headers : [null]).forEach((header) => {
+      const match = (header || item.name || '').match(/^(.*\S)\s*\(([^)]+)\)\s*$/);
+      const base = match?.[1] || (item.variants ? item.name : header || item.name);
+      const variant = match?.[2] || item.variants;
+      if (variant && normalizeBlockName(base) === normalizeBlockName(name)) found.add(variant);
+    });
   });
   return [...found];
 }
@@ -217,21 +220,27 @@ export async function getBlockVariantChoices(blocks, name) {
   const choices = new Map();
   const items = (await Promise.all(blocks.map((block) => block.loadVariants))).flat();
   items.forEach((item) => {
-    const header = item.dom.rows?.[0]?.textContent.trim() || '';
-    const source = header.match(/^(.*\S)\s*\(([^)]+)\)\s*$/);
-    if (!source || normalizeBlockName(source[1]) !== normalizeBlockName(name)) return;
     const display = item.name?.match(/^(.*\S)\s*\(([^)]+)\)\s*$/);
-    const value = source[2].trim();
-    choices.set(value, { value, label: display?.[2]?.trim() || value });
+    const grouped = item.dom.tagName !== 'TABLE';
+    blockTables(item).forEach((table) => {
+      const header = table.rows[0]?.textContent.trim() || '';
+      const source = header.match(/^(.*\S)\s*\(([^)]+)\)\s*$/);
+      if (!source || normalizeBlockName(source[1]) !== normalizeBlockName(name)) return;
+      const value = source[2].trim();
+      const label = grouped && normalizeBlockName(display?.[1]) !== normalizeBlockName(name)
+        ? null : display?.[2]?.trim();
+      choices.set(value, { value, label: label || value });
+    });
   });
   return [...choices.values()];
 }
 
 export async function getMultiBlockTemplateRow(org, site, name) {
   const { blocks } = await loadBlockLibrary(org, site);
-  const match = (await Promise.all(blocks.map((block) => block.loadVariants))).flat().find((item) => {
-    const header = item.dom.rows?.[0]?.textContent.trim() || item.name;
-    return normalizeBlockName(header.replace(/\s*\([^)]*\)\s*$/, '')) === normalizeBlockName(name);
-  });
-  return match?.dom.rows?.[1] || null;
+  const match = (await Promise.all(blocks.map((block) => block.loadVariants))).flat()
+    .flatMap(blockTables).find((table) => {
+      const header = table.rows[0]?.textContent.trim() || '';
+      return normalizeBlockName(header.replace(/\s*\([^)]*\)\s*$/, '')) === normalizeBlockName(name);
+    });
+  return match?.rows[1] || null;
 }

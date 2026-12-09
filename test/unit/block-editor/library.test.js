@@ -2,6 +2,7 @@ import { expect } from '@esm-bundle/chai';
 import {
   parseVariants, getBlockTableHtml, getBlockFieldTemplate, getBlockVariantOptions,
   getBlockVariantChoices, configureLibrary, loadBlockLibrary, resetBlockLibraryCache,
+  getMultiBlockTemplateRow,
 } from '../../../tools/block-editor/library.js';
 import {
   config, getConfig, validateBase, isLocalHost, setAdminEnvironment, ADMIN_URLS,
@@ -296,6 +297,49 @@ describe('block editor library parsing', () => {
     'https://example.com/library');
     const choices = await getBlockVariantChoices([{ loadVariants: Promise.resolve(items) }], 'hero');
     expect(choices).to.deep.equal([{ value: 'left', label: 'Text Start' }]);
+  });
+});
+
+describe('block editor grouped library templates', () => {
+  const source = `<main><div>
+    <h2>Slideshow (Dark)</h2>
+    <div class="library-container-start"></div>
+    <div class="slideshow dark"><div><div>Dark slide</div></div></div>
+    <div class="section-metadata"><div><div>style</div><div>dark</div></div></div>
+    <div class="library-container-end"></div>
+    <h2>Slideshow (Light)</h2>
+    <div class="library-container-start"></div>
+    <div class="slideshow light"><div><div>Light slide</div></div></div>
+    <div class="cards compact"><div><div>Card</div></div></div>
+    <div class="library-container-end"></div>
+    </div></main>`;
+  const items = () => parseVariants(source, 'https://example.com/library/slideshow');
+
+  afterEach(() => {
+    configureLibrary(undefined);
+    resetBlockLibraryCache();
+  });
+
+  it('offers variants of blocks inside container groups', async () => {
+    const blocks = [{ loadVariants: Promise.resolve(items()) }];
+    expect(await getBlockVariantChoices(blocks, 'slideshow')).to.deep.equal([
+      { value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' },
+    ]);
+    expect(await getBlockVariantOptions(blocks, 'slideshow')).to.deep.equal(['dark', 'light']);
+    expect(await getBlockVariantChoices(blocks, 'cards')).to.deep.equal([{ value: 'compact', label: 'compact' }]);
+    expect(await getBlockVariantOptions(blocks, 'cards')).to.deep.equal(['compact']);
+  });
+
+  it('uses the first matching grouped block as the multi-item template row', async () => {
+    const index = 'https://content.da.live/org/site/blocks.json';
+    const template = 'https://content.da.live/org/site/library/slideshow';
+    configureLibrary({
+      getEditorConfig: async () => ({ configs: [{ library: { data: [{ title: 'Blocks', path: index }] } }] }),
+      daFetch: async (url) => (url === index
+        ? Response.json({ data: [{ name: 'Slideshow', path: template }] }) : new Response(source)),
+    });
+    expect((await getMultiBlockTemplateRow('org', 'site', 'slideshow')).textContent).to.equal('Dark slide');
+    expect((await getMultiBlockTemplateRow('org', 'site', 'cards')).textContent).to.equal('Card');
   });
 });
 
