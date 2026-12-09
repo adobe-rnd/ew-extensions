@@ -80,6 +80,137 @@ export class ProposalReview {
     return response.json();
   }
 
+  async request(url, options, label, allowMissing = false) {
+    const response = await this.fetch(url, { ...options, cache: 'no-store' });
+    if (!response.ok && !(allowMissing && response.status === 404)) {
+      throw new Error(`${label} (${response.status}).`);
+    }
+    return response;
+  }
+
+  async manifest(id, allowMissing = false) {
+    if (!this.owns(id)) throw new Error('This snapshot does not belong to your current user.');
+    const response = await this.request(`${this.snapshotBase}/${id}`, {}, 'Could not load snapshot', allowMissing);
+    if (response.status === 404) return null;
+    const { manifest } = await response.json();
+    if (manifest?.id !== id || !Array.isArray(manifest.resources)) {
+      throw new Error(`Invalid snapshot manifest for ${id}.`);
+    }
+    if (manifest.locked) throw new Error('This snapshot is locked. Unlock it through its review workflow before managing it.');
+    return manifest;
+  }
+
+  capturedPage(manifest, webPath) {
+    const page = this.page(manifest.id, webPath);
+    if (!page || !manifest.resources.some((resource) => (
+      resource?.path === webPath && resource.status === 200
+    ))) throw new Error(`Not an editable captured HTML page: ${webPath}.`);
+    return page;
+  }
+
+  async readSource(path) {
+    const response = await this.request(`${ADMIN}/source${path}`, {}, `Could not read ${path}`);
+    return response.text();
+  }
+
+  async writeSource(path, content) {
+    const body = new FormData();
+    body.append('data', new Blob([content], { type: 'text/html' }), path.split('/').pop());
+    await this.request(`${ADMIN}/source${path}`, { method: 'POST', body }, `Could not save ${path}`);
+  }
+
+  async acceptPage(id, webPath) {
+    const page = this.capturedPage(await this.manifest(id), webPath);
+    await this.writeSource(page.baseline, await this.readSource(page.path));
+  }
+
+  async acceptSnapshot(id) {
+    const manifest = await this.manifest(id);
+    const pages = [...new Map(manifest.resources.map((resource) => {
+      const page = this.capturedPage(manifest, resource?.path);
+      if (resource.status !== 200) throw new Error(`Cannot accept resource ${resource.path} with status ${resource.status}.`);
+      return [page.path, page];
+    })).values()];
+    if (!pages.length) throw new Error('This snapshot has no captured HTML pages to accept.');
+    // Read every candidate before overwriting any original.
+    const contents = await mapLimited(pages, (page) => this.readSource(page.path));
+    let accepted = 0;
+    for (const [index, page] of pages.entries()) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await this.writeSource(page.baseline, contents[index]);
+        accepted += 1;
+      } catch (error) {
+        throw new Error(`${accepted} of ${pages.length} pages accepted before failure. ${error.message} No content was published; the snapshot is retained.`);
+      }
+    }
+    return accepted;
+  }
+
+  async resetPage(id, webPath) {
+    const page = this.capturedPage(await this.manifest(id), webPath);
+    await this.writeSource(page.path, await this.readSource(page.baseline));
+    const previewPath = page.path.slice(this.siteRoot.length).replace(/\.html$/, '');
+    try {
+      await this.request(`https://admin.hlx.page/preview${this.siteRoot}/main${previewPath}`, {
+        method: 'POST',
+      }, 'Could not refresh snapshot preview');
+      this.capturedPage(await this.manifest(id), webPath);
+    } catch (error) {
+      throw new Error(`Snapshot source was reset, but its review preview could not be verified. Retry Reset page to refresh it. ${error.message}`);
+    }
+  }
+
+  async scrapSnapshot(id) {
+    const manifest = await this.manifest(id, true);
+    const paths = [...new Set((manifest?.resources || []).map((resource) => resource?.path))];
+    if (paths.some((path) => typeof path !== 'string' || !path.startsWith('/') || path.includes('*')
+      || (path !== '/' && !safeSegments(path.slice(1))))) {
+      throw new Error('The snapshot contains an unsafe resource path; nothing was deleted.');
+    }
+    for (let index = 0; index < paths.length; index += 200) {
+      // Exact-path batches stay synchronous and also remove orphaned manifest entries.
+      // eslint-disable-next-line no-await-in-loop
+      await this.request(`${this.snapshotBase}/${id}/*`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: paths.slice(index, index + 200), delete: true }),
+      }, 'Could not remove captured snapshot resources');
+    }
+    const captured = await this.manifest(id, true);
+    if (captured?.resources.length) throw new Error('Captured resources remain. Retry Scrap snapshot.');
+    const sourceRoot = `${this.root}/${id}`;
+    let continuationToken;
+    const tokens = new Set();
+    do {
+      const body = new FormData();
+      if (continuationToken) body.append('continuation-token', continuationToken);
+      // eslint-disable-next-line no-await-in-loop
+      const response = await this.request(`${ADMIN}/source${sourceRoot}`, {
+        method: 'DELETE', body,
+      }, 'Could not delete snapshot source files', true);
+      if (response.status !== 206) break;
+      // eslint-disable-next-line no-await-in-loop
+      ({ continuationToken } = await response.json());
+      if (!continuationToken || tokens.has(continuationToken)) {
+        throw new Error('Snapshot source deletion did not finish. Retry Scrap snapshot.');
+      }
+      tokens.add(continuationToken);
+    } while (continuationToken);
+    const listing = await this.request(`${ADMIN}/list${sourceRoot}`, {}, 'Could not verify snapshot source deletion', true);
+    if (listing.status !== 404) {
+      const remaining = await listing.json();
+      if (!Array.isArray(remaining) || remaining.length) {
+        throw new Error('Some snapshot source files remain. Check your delete permissions and retry Scrap snapshot.');
+      }
+    }
+    const remaining = await this.manifest(id, true);
+    if (remaining?.resources.length) throw new Error('Captured resources remain. Retry Scrap snapshot.');
+    await this.request(`${this.snapshotBase}/${id}`, { method: 'DELETE' }, 'Could not delete snapshot manifest', true);
+    const check = await this.request(`${this.snapshotBase}/${id}`, {}, 'Could not verify snapshot deletion', true);
+    if (check.status !== 404) throw new Error('The snapshot still exists. Retry Scrap snapshot.');
+  }
+
   async list() {
     const result = await this.json(this.snapshotBase);
     if (!Array.isArray(result.snapshots)) throw new Error('Invalid snapshot listing.');

@@ -28,7 +28,7 @@ Extensions add capabilities to EW â€” editors, panels, tools, and integrations â
 |-----------|------|-------------|-------------|
 | **Skills Editor** | `apps/skills/` | `tools/skills.html` | Manage skills, agents, MCP servers, prompts, and memory |
 | **[Brand Visibility](tools/brand-visibility/README.md)** | `tools/brand-visibility/` | `tools/brand-visibility/brand-visibility.html` | Review LLMO opportunities and page-specific suggestions |
-| **Proposed Changes** | `tools/proposal-review/` | `tools/proposal-review/proposal-review.html` | Review accessible staged HTML pages in the current site, view diffs, and discard or apply drafts |
+| **Proposed Changes** | `tools/proposal-review/` | `tools/proposal-review/proposal-review.html` | Review your AI snapshots, compare pages, accept or reset changes, and scrap snapshots |
 
 > More extensions coming soon.
 
@@ -68,8 +68,23 @@ Unsaved editor changes are not included. The host owns loading, sanitization,
 refresh, close, and source-read errors. There is no comparison acknowledgement,
 so both the SDK and host must support source-path operands. Each page also
 has an **Open in aem.reviews** link that opens the snapshot review page in a new tab.
-The panel is review-only: it does not apply or discard edits, delete snapshots,
-preview content, or publish anything.
+Management actions require explicit confirmation:
+
+- **Accept page** copies the saved snapshot HTML into the original DA source.
+- **Reset page** replaces the snapshot HTML with the current saved original,
+  then refreshes its snapshot-specific preview and review page.
+- **Accept complete snapshot** saves every captured HTML page to its original.
+  All candidates are read before any original is written; unsupported resources
+  or unreadable sources stop the operation. Saves are sequential, not atomic:
+  failures report how many originals were already saved.
+- **Scrap snapshot** removes captured review resources, deletes the snapshot's
+  DA source folder (including files not listed in the manifest), then deletes
+  the empty manifest. Failed cleanup can be retried.
+
+Accept retains the snapshot. Reset uses saved content, not unsaved editor
+changes. Locked snapshots must be unlocked through their review workflow.
+Original pages are never deleted and no action publishes content. Chat-turn
+refreshes wait while a confirmation or management action is in progress.
 
 The extension's `?nx=<branch>` option selects the SDK branch using the same NX
 origin rules as the Skills Editor; `?nx=local` uses `http://localhost:6456`.

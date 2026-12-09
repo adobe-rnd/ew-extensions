@@ -1,6 +1,4 @@
 :root {
-  --nx-background: #fff;
-
   color-scheme: light;
   background: #fff;
 }
@@ -17,94 +15,153 @@ proposal-review-app {
   width: 100%;
   max-width: 960px;
   margin: 0 auto;
-  padding: 16px;
-  color: var(--s2-gray-900, #242424);
-  font: 14px/1.5 var(--body-font-family, system-ui, sans-serif);
+  padding: var(--s2-spacing-400) var(--s2-spacing-300);
+  color: var(--s2-gray-800);
+  font: var(--s2-component-m-regular-font-size)/1.5 var(--s2-font-family);
 }
 
-proposal-review-app header,
-proposal-review-app .title,
-proposal-review-app .actions {
+proposal-review-app :is(h1, h2, h3, p) { margin: 0; }
+
+proposal-review-app :is(header, .title, .actions, .snapshot-header) {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--s2-spacing-100);
 }
 
 proposal-review-app header {
   justify-content: space-between;
+  margin-bottom: var(--s2-spacing-300);
 }
 
 proposal-review-app .title { flex: 1; min-width: 0; }
 
-proposal-review-app h1 { font-size: 14px; margin: 0; }
-
-proposal-review-app h2,
-proposal-review-app h3 { font-size: 14px; font-weight: 400; margin: 0; overflow-wrap: anywhere; }
-proposal-review-app p { margin: 4px 0; }
+proposal-review-app h1 {
+  color: var(--s2-gray-900);
+  font-size: var(--s2-heading-size-xs);
+  font-weight: 700;
+  line-height: 1.3;
+}
 
 proposal-review-app .badge {
-  background: var(--s2-blue-200, #e5f0fe);
-  padding: 2px 6px;
-  border-radius: 4px;
-  font-size: 12px;
+  padding: var(--s2-spacing-50) var(--s2-spacing-100);
+  border-radius: var(--s2-corner-radius-200);
+  background: var(--s2-blue-200);
+  color: var(--s2-gray-800);
+  font-size: var(--s2-component-xs-regular-font-size);
+  line-height: var(--s2-component-xs-regular-line-height);
   white-space: nowrap;
 }
 
-proposal-review-app .help,
-proposal-review-app .site,
-proposal-review-app .path { color: var(--s2-gray-700, #616161); font-size: 12px; }
-proposal-review-app .path { overflow-wrap: anywhere; }
-proposal-review-app .site { margin-top: 8px; }
+proposal-review-app .settings-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2-spacing-200);
+  margin-bottom: var(--s2-spacing-300);
+  padding: var(--s2-spacing-300);
+  border-radius: var(--s2-corner-radius-500);
+  background: var(--s2-gray-75);
+}
+
+proposal-review-app .settings-panel p { flex: 1 1 240px; }
+
 proposal-review-app [role="status"]:empty { display: none; }
 
-proposal-review-app .snapshot,
-proposal-review-app footer { border-top: 1px solid var(--s2-gray-200, #e1e1e1); padding: 8px 0 12px; }
-proposal-review-app article { margin-top: 12px; }
-proposal-review-app .actions { gap: 4px; margin-top: 4px; }
-proposal-review-app .error { color: #b12b24; }
-proposal-review-app .empty { padding: 32px 0; }
+proposal-review-app :is(.message, .notice, .error) {
+  margin-bottom: var(--s2-spacing-300);
+  padding: var(--s2-spacing-100) var(--s2-spacing-200);
+  border-radius: var(--s2-corner-radius-500);
+}
 
-proposal-review-app button,
-proposal-review-app .review-link {
-  display: inline-flex;
+proposal-review-app .message { padding-inline: 0; color: var(--s2-gray-700); }
+proposal-review-app .notice { background: var(--s2-green-100); color: var(--s2-green-1000); }
+proposal-review-app .error { background: var(--s2-red-100); color: var(--s2-red-900); }
+proposal-review-app .settings-panel .error { flex-basis: 100%; margin: 0; }
+
+proposal-review-app .empty {
+  padding: var(--s2-spacing-500) 0;
+  color: var(--s2-gray-700);
+  text-align: center;
+}
+
+proposal-review-app .snapshot {
+  margin-bottom: var(--s2-spacing-300);
+  border: 1px solid var(--s2-gray-200);
+  border-radius: var(--s2-corner-radius-500);
+  background: var(--s2-gray-25);
+}
+
+proposal-review-app .snapshot-header {
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: var(--s2-spacing-300) var(--s2-spacing-100) var(--s2-spacing-300) var(--s2-spacing-300);
+  border-bottom: 1px solid var(--s2-gray-200);
+}
+
+proposal-review-app .snapshot-heading {
+  display: flex;
+  flex: 1 1 240px;
+  flex-direction: column;
+  gap: var(--s2-spacing-50);
+  min-width: 0;
+}
+
+proposal-review-app .snapshot h2 {
+  color: var(--s2-gray-900);
+  font-size: var(--s2-component-l-bold-font-size);
+  font-weight: var(--s2-component-l-bold-font-weight);
+  line-height: var(--s2-component-l-bold-line-height);
+  overflow-wrap: anywhere;
+}
+
+proposal-review-app :is(.meta, .help, .site) {
+  color: var(--s2-gray-700);
+  font-size: var(--s2-component-s-regular-font-size);
+  line-height: var(--s2-component-s-regular-line-height);
+}
+
+proposal-review-app .meta { overflow-wrap: anywhere; }
+
+proposal-review-app .snapshot > .help { padding: var(--s2-spacing-300); }
+
+proposal-review-app article {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: var(--s2-spacing-200);
   min-height: 32px;
-  padding: 7px 12px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--s2-gray-800, #292929);
-  font: inherit;
-  line-height: 18px;
-  font-weight: 600;
-  cursor: pointer;
-  text-decoration: none;
+  padding: var(--s2-spacing-100) var(--s2-spacing-100) var(--s2-spacing-100) var(--s2-spacing-300);
 }
 
-proposal-review-app header > button { padding: 7px 8px; font-size: 12px; }
-proposal-review-app button svg { flex-shrink: 0; }
-proposal-review-app button:disabled { opacity: 0.5; cursor: default; }
+proposal-review-app article + article { border-top: 1px solid var(--s2-gray-100); }
+proposal-review-app article:hover { background: var(--s2-gray-50); }
+proposal-review-app .snapshot > article:last-child { border-radius: 0 0 var(--s2-corner-radius-500) var(--s2-corner-radius-500); }
 
-proposal-review-app button:focus-visible,
-proposal-review-app .review-link:focus-visible { outline: 2px solid #365aff; outline-offset: 3px; }
-
-proposal-review-app button:hover:not(:disabled),
-proposal-review-app .review-link:hover { background: var(--s2-gray-100, #f0f0f0); }
-
-proposal-review-app button.accent {
-  margin-top: 4px;
-  border-radius: 20px;
-  background: var(--s2-blue-900, #465cff);
-  color: white;
-  font-weight: 700;
+proposal-review-app h3 {
+  flex: 1;
+  min-width: 0;
+  color: var(--s2-gray-900);
+  font-size: var(--s2-component-m-regular-font-size);
+  font-weight: 400;
+  line-height: var(--s2-component-m-regular-line-height);
+  overflow-wrap: anywhere;
 }
-proposal-review-app button.accent:hover:not(:disabled) { background: var(--s2-blue-1000, #3045d8); }
-proposal-review-app .settings-toggle { padding: 7px; }
-proposal-review-app .settings-panel { background: #f0f5ff; padding: 12px; border-radius: 8px; margin-bottom: 16px; }
 
-@media (width <= 360px) {
-  proposal-review-app { padding: 12px; }
+proposal-review-app .actions { flex-shrink: 0; gap: var(--s2-spacing-75); }
+proposal-review-app .menu-item.negative { color: var(--s2-red-900); }
+
+proposal-review-app footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2-spacing-100);
+  margin-top: var(--s2-spacing-400);
+  padding-top: var(--s2-spacing-300);
+  border-top: 1px solid var(--s2-gray-200);
+}
+
+@media (width <= 480px) {
+  proposal-review-app { padding: var(--s2-spacing-300) var(--s2-spacing-200); }
+
+  proposal-review-app .snapshot-header > .actions { width: 100%; justify-content: space-between; }
 }

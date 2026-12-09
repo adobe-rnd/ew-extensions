@@ -36,11 +36,18 @@ test.afterAll(async () => {
   await new Promise((resolve) => { server.close(resolve); });
 });
 
+async function blockRemoteStyles(page) {
+  const requested = [];
+  await page.route((url) => url.origin !== origin && url.pathname.endsWith('.css'), (route) => {
+    requested.push(route.request().url());
+    return route.abort();
+  });
+  return requested;
+}
+
 test('lists user-attributed snapshots, compares source, opens reviews and refreshes after chat without writes', async ({ page }) => {
   await page.setViewportSize({ width: 585, height: 640 });
-  await page.route('https://da.live/nx/styles/nexter.css', (route) => route.fulfill({
-    contentType: 'text/css', body: 'body { background: rgb(245 245 245); }',
-  }));
+  const remoteStyles = await blockRemoteStyles(page);
   await page.route('https://feature-diff--da-nx--adobe.aem.live/nx/utils/sdk.js', (route) => route.fulfill({
     contentType: 'text/javascript',
     body: `export default Promise.resolve({
@@ -126,9 +133,18 @@ headers: {
   await expect(page.getByText('1 snapshot', { exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'AI change by Test Author: Demo edits' })).toBeVisible();
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await expect(page.locator('proposal-review-app')).toHaveCSS('font-family', /^"Adobe Clean"/);
+  expect(remoteStyles).toEqual([]);
   await expect(page.getByRole('button', { name: 'View diff', exact: true }).locator('svg')).toBeVisible();
   await expect(page.getByRole('button', { name: /Apply|Discard/ })).toHaveCount(0);
-  const review = page.getByRole('link', { name: 'Open in aem.reviews', exact: true });
+  const more = page.getByRole('button', { name: 'More actions for /campaigns/demo', exact: true });
+  await expect(more).toHaveAttribute('aria-haspopup', 'menu');
+  expect(await more.getAttribute('title')).toBeNull();
+  await expect(page.getByRole('link', { name: 'Open in aem.reviews' })).toHaveCount(0);
+  await more.click();
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+  const review = page.getByRole('menuitem', { name: 'Open in aem.reviews', exact: true });
+  await expect(review).toBeFocused();
   const reviewUrl = `https://${ID}--main--site--org.aem.reviews/campaigns/demo`;
   await expect(review).toHaveAttribute('href', reviewUrl);
   await expect(review).toHaveAttribute('rel', 'noopener noreferrer');
@@ -137,11 +153,15 @@ headers: {
   await expect(gear).toHaveAttribute('aria-expanded', 'false');
   await expect(page.getByRole('button', { name: 'Install Skill', exact: true })).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath('proposal-review-wide.png'), fullPage: true });
+  await page.keyboard.press('Escape');
+  await expect(review).toBeHidden();
+  await expect(more).toBeFocused();
   await page.getByRole('button', { name: 'View diff', exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.proposalReviewComparisons))
     .toEqual([{ candidate: DRAFT, baseline: ORIGINAL }]);
   await expect(page.locator('dialog, iframe')).toHaveCount(0);
   expect(writes).toHaveLength(0);
+  await more.click();
   const [popup] = await Promise.all([page.waitForEvent('popup'), review.click()]);
   await expect(popup).toHaveURL(reviewUrl);
   await expect(popup.getByRole('heading', { name: 'Proposed heading' })).toBeVisible();
@@ -150,7 +170,7 @@ headers: {
   await page.setViewportSize({ width: 320, height: 640 });
   await page.evaluate(() => window.proposalReviewTurnCompleted({ status: 'completed' }));
   await expect(page.locator('article')).toHaveCount(2);
-  await expect(page.getByRole('link', { name: 'Open in aem.reviews', exact: true })).toHaveCount(2);
+  await expect(page.locator('a[role="menuitem"]', { hasText: 'Open in aem.reviews' })).toHaveCount(2);
   await page.getByRole('button', { name: 'View diff', exact: true }).nth(1).click();
   await expect.poll(() => page.evaluate(() => window.proposalReviewComparisons?.at(-1)))
     .toEqual({
@@ -184,4 +204,140 @@ headers: {
   await page.keyboard.press('Escape');
   await expect(page.getByRole('region', { name: 'Settings', exact: true })).toHaveCount(0);
   await expect(gear).toBeFocused();
+});
+
+async function choose(scope, label) {
+  await scope.getByRole('button', { name: /^More actions for / }).click();
+  await scope.getByRole('menuitem', { name: label, exact: true }).click();
+}
+
+test('confirms page accept/reset and complete snapshot accept/scrap without publishing', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const remoteStyles = await blockRemoteStyles(page);
+  await page.route('https://feature-diff--da-nx--adobe.aem.live/nx/utils/sdk.js', (route) => route.fulfill({
+    contentType: 'text/javascript',
+    body: `export default Promise.resolve({
+      token: 'test.eyJ1c2VyX2lkIjoidGVzdC11c2VyQEFkb2JlSUQifQ.test',
+      project: { org: 'org', repo: 'site' },
+      actions: { daFetch: (url, options = {}) => fetch(url, {
+        ...options, headers: { ...options.headers, Authorization: 'Bearer test-token' }
+      }) }
+    });`,
+  }));
+  const secondDraft = `/org/site/.snapshots/${ID}/second.html`;
+  const secondOriginal = '/org/site/second.html';
+  const contents = new Map([
+    [DRAFT, '<main><p>Proposed demo</p></main>'],
+    [ORIGINAL, '<main><p>Base demo</p></main>'],
+    [secondDraft, '<main><p>Proposed second</p></main>'],
+    [secondOriginal, '<main><p>Base second</p></main>'],
+    [`/org/site/.snapshots/${ID}/uncaptured/nested.html`, 'Uncaptured draft'],
+  ]);
+  let resources = [{ path: '/campaigns/demo', status: 200 }, { path: '/second', status: 200 }];
+  let exists = true;
+  const writes = [];
+  const previews = [];
+  await page.route(/^https:\/\/admin\.(?:da\.live|hlx\.page)\//, async (route) => {
+    const req = route.request();
+    const method = req.method();
+    const { pathname } = new URL(req.url());
+    const headers = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': '*',
+      'Access-Control-Allow-Headers': '*',
+    };
+    if (method === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers });
+      return;
+    }
+    expect(req.headers().authorization).toBe('Bearer test-token');
+    if (['POST', 'DELETE'].includes(method)) writes.push({ method, pathname });
+    const snapshotBase = '/snapshot/org/site/main';
+    const snapshotPath = `${snapshotBase}/${ID}`;
+    if (pathname === snapshotBase) {
+      await route.fulfill({ headers, json: { snapshots: exists ? [ID] : [] } });
+    } else if (pathname === snapshotPath && method === 'DELETE') {
+      expect(resources).toEqual([]);
+      exists = false;
+      await route.fulfill({ status: 204, headers });
+    } else if (pathname === snapshotPath) {
+      await route.fulfill({ headers,
+status: exists ? 200 : 404,
+        json: exists ? { manifest: { id: ID, title: 'AI change by Test Author', resources } } : {} });
+    } else if (pathname === `${snapshotPath}/*` && method === 'POST') {
+      const payload = req.postDataJSON();
+      expect(payload.delete).toBe(true);
+      resources = resources.filter(({ path }) => !payload.paths.includes(path));
+      await route.fulfill({ status: 204, headers });
+    } else if (pathname.startsWith('/source/')) {
+      const path = pathname.slice('/source'.length);
+      if (method === 'POST') {
+        const form = await new Response(req.postDataBuffer(), {
+          headers: { 'Content-Type': req.headers()['content-type'] },
+        }).formData();
+        contents.set(path, await form.get('data').text());
+        await route.fulfill({ status: 200, headers });
+      } else if (method === 'DELETE') {
+        [...contents.keys()].filter((key) => key.startsWith(`${path}/`)).forEach((key) => contents.delete(key));
+        await route.fulfill({ status: 204, headers });
+      } else {
+        await route.fulfill({ headers,
+status: contents.has(path) ? 200 : 404,
+          body: method === 'HEAD' ? '' : contents.get(path) || '' });
+      }
+    } else if (pathname.startsWith('/list/')) {
+      const prefix = `${pathname.slice('/list'.length)}/`;
+      await route.fulfill({ headers,
+        json: [...contents.keys()].filter((path) => path.startsWith(prefix)).map((path) => ({ path })) });
+    } else if (pathname === `/preview/org/site/main/.snapshots/${ID}/campaigns/demo` && method === 'POST') {
+      previews.push(contents.get(DRAFT));
+      await route.fulfill({ headers, status: 200 });
+    } else {
+      throw new Error(`Unexpected API request: ${method} ${pathname}`);
+    }
+  });
+  await page.goto(`${origin}?nx=feature-diff`);
+  await expect(page.locator('article')).toHaveCount(2);
+  const first = page.locator('article').first();
+  await choose(first, 'Accept page');
+  let dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+  await expect(dialog).toContainText('Nothing will be published');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(first.getByRole('button', { name: 'More actions for /campaigns/demo', exact: true })).toBeFocused();
+  expect(writes).toEqual([]);
+  await choose(first, 'Accept page');
+  await dialog.getByRole('button', { name: 'Accept page', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('Accepted /campaigns/demo');
+  expect(contents.get(ORIGINAL)).toBe('<main><p>Proposed demo</p></main>');
+  expect(contents.get(secondOriginal)).toBe('<main><p>Base second</p></main>');
+  expect(exists).toBe(true);
+
+  contents.set(ORIGINAL, '<main><p>Newer saved original</p></main>');
+  await choose(first, 'Reset page');
+  await page.keyboard.press('Escape');
+  expect(previews).toEqual([]);
+  await choose(first, 'Reset page');
+  await dialog.getByRole('button', { name: 'Reset page', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('refreshed its review preview');
+  expect(contents.get(DRAFT)).toBe(contents.get(ORIGINAL));
+  expect(previews).toEqual(['<main><p>Newer saved original</p></main>']);
+
+  await page.getByRole('button', { name: 'Accept complete snapshot', exact: true }).click();
+  dialog = page.getByRole('dialog');
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await dialog.getByRole('button', { name: 'Accept complete snapshot', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('Accepted 2 pages');
+  expect(contents.get(secondOriginal)).toBe('<main><p>Proposed second</p></main>');
+  expect(exists).toBe(true);
+
+  await choose(page.locator('.snapshot-header'), 'Scrap snapshot');
+  await dialog.getByRole('button', { name: 'Scrap snapshot', exact: true }).click();
+  await expect(page.getByText('No AI change snapshots for your user yet.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('status')).toContainText('snapshot-specific files deleted');
+  expect(exists).toBe(false);
+  expect([...contents.keys()]).toEqual([ORIGINAL, secondOriginal]);
+  expect(writes.filter(({ pathname }) => pathname.startsWith('/preview/'))).toHaveLength(1);
+  expect(writes.some(({ pathname }) => pathname.startsWith('/live/'))).toBe(false);
+  expect(remoteStyles).toEqual([]);
 });

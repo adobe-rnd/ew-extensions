@@ -14,12 +14,18 @@ function server() {
     resources: [{ path: '/campaigns/demo', status: 200 }],
   }]]);
   const sources = new Map([[SOURCE, 200]]);
+  const contents = new Map([
+    [SOURCE, '<main><p>Snapshot edit</p></main>'],
+    ['/org/site/campaigns/demo.html', '<main><p>Current original</p></main>'],
+  ]);
+  const failWrites = new Map();
   const calls = [];
   const state = {
-    snapshots, sources, calls, failListing: 0,
+    snapshots, sources, contents, failWrites, calls, failListing: 0, previewStatus: 200,
   };
   state.daFetch = async (url, options = {}) => {
     const { pathname } = new URL(url);
+    const method = options.method || 'GET';
     calls.push({ url, path: pathname, options });
     if (pathname === BASE) {
       return state.failListing
@@ -27,10 +33,47 @@ function server() {
         : Response.json({ snapshots: [...snapshots.keys()] });
     }
     if (pathname.startsWith(`${BASE}/`)) {
-      const manifest = snapshots.get(pathname.slice(BASE.length + 1));
+      const suffix = pathname.slice(BASE.length + 1);
+      const id = suffix.split('/')[0];
+      const webPath = suffix.slice(id.length);
+      const manifest = snapshots.get(id);
       if (manifest instanceof Response) return manifest;
+      if (!manifest) return new Response(null, { status: 404 });
+      if (method === 'POST' && webPath === '/*') {
+        const payload = JSON.parse(options.body);
+        if (payload.delete !== true) throw new Error('Expected resource deletion, not capture or publish');
+        manifest.resources = manifest.resources.filter(({ path }) => !payload.paths.includes(path));
+        return new Response(null, { status: 204 });
+      }
+      if (method === 'DELETE') {
+        if (webPath) manifest.resources = manifest.resources.filter(({ path }) => path !== webPath);
+        else snapshots.delete(id);
+        return new Response(null, { status: 204 });
+      }
       return Response.json({ manifest });
     }
+    if (pathname.startsWith('/preview/')) return new Response(null, { status: state.previewStatus });
+    if (pathname.startsWith('/list/')) {
+      const prefix = `${pathname.slice('/list'.length)}/`;
+      return Response.json([...sources.keys()].filter((path) => path.startsWith(prefix)).map((path) => ({ path })));
+    }
+    const path = pathname.slice('/source'.length);
+    if (['POST', 'DELETE'].includes(method) && failWrites.has(path)) {
+      return new Response(null, { status: failWrites.get(path) });
+    }
+    if (method === 'POST') {
+      contents.set(path, await options.body.get('data').text());
+      sources.set(path, 200);
+      return new Response(null, { status: 200 });
+    }
+    if (method === 'DELETE') {
+      [...sources.keys()].filter((key) => key === path || key.startsWith(`${path}/`)).forEach((key) => {
+        sources.delete(key);
+        contents.delete(key);
+      });
+      return new Response(null, { status: 204 });
+    }
+    if (method === 'GET' && contents.has(path)) return new Response(contents.get(path));
     return new Response(null, { status: sources.get(pathname.slice('/source'.length)) || 404 });
   };
   state.review = new ProposalReview({
@@ -170,5 +213,151 @@ describe('AI change snapshot API', () => {
     });
     expect(longSite.owns(ID)).to.equal(false);
     expect(longSite.page(ID, '/campaigns/demo')).to.equal(null);
+  });
+
+  it('accepts one saved page without publishing or deleting the snapshot', async () => {
+    const state = server();
+    const original = '/org/site/campaigns/demo.html';
+    const candidate = '<main>\n<p>Exact snapshot HTML &amp; text</p>\n</main>';
+    state.contents.set(SOURCE, candidate);
+    await state.review.acceptPage(ID, '/campaigns/demo');
+    expect(state.contents.get(original)).to.equal(candidate);
+    expect(state.contents.get(SOURCE)).to.equal(candidate);
+    expect(state.snapshots.has(ID)).to.equal(true);
+    expect(state.calls.filter(({ options }) => options.method === 'POST')
+      .map(({ path }) => path)).to.deep.equal([`/source${original}`]);
+    expect(state.calls.every(({ options }) => options.cache === 'no-store')).to.equal(true);
+  });
+
+  it('rejects other users, uncaptured pages and locked snapshots before writing', async () => {
+    const state = server();
+    await failure(() => state.review.acceptPage('ai-change-deadbeef-abc123', '/campaigns/demo'), 'does not belong');
+    await failure(() => state.review.scrapSnapshot('../other'), 'does not belong');
+    await failure(() => state.review.resetPage(ID, '/uncaptured'), 'Not an editable');
+    state.snapshots.get(ID).locked = '2026-12-08';
+    await failure(() => state.review.acceptSnapshot(ID), 'locked');
+    await failure(() => state.review.acceptPage(ID, '/campaigns/demo'), 'locked');
+    await failure(() => state.review.resetPage(ID, '/campaigns/demo'), 'locked');
+    await failure(() => state.review.scrapSnapshot(ID), 'locked');
+    expect(state.calls.every(({ options }) => !options.method)).to.equal(true);
+  });
+
+  it('resets from the current original and previews only the snapshot source', async () => {
+    const state = server();
+    const currentOriginal = '<main><p>Newer original</p></main>';
+    state.contents.set('/org/site/campaigns/demo.html', currentOriginal);
+    await state.review.resetPage(ID, '/campaigns/demo');
+    expect(state.contents.get(SOURCE)).to.equal(currentOriginal);
+    expect(state.calls.filter(({ options }) => options.method === 'POST').map(({ path }) => path))
+      .to.deep.equal([`/source${SOURCE}`, `/preview/org/site/main/.snapshots/${ID}/campaigns/demo`]);
+    state.previewStatus = 503;
+    await failure(() => state.review.resetPage(ID, '/campaigns/demo'), 'source was reset, but its review preview');
+    state.contents.delete('/org/site/campaigns/demo.html');
+    state.calls.length = 0;
+    await failure(() => state.review.resetPage(ID, '/campaigns/demo'), 'Could not read');
+    expect(state.calls.every(({ options }) => !options.method)).to.equal(true);
+  });
+
+  it('accepts all captured HTML including the home page and retains the snapshot', async () => {
+    const state = server();
+    state.snapshots.get(ID).resources.push({ path: '/', status: 200 });
+    const home = `/org/site/.snapshots/${ID}/index.html`;
+    state.contents.set(home, '<main>Snapshot home</main>');
+    expect(await state.review.acceptSnapshot(ID)).to.equal(2);
+    expect(state.contents.get('/org/site/index.html')).to.equal('<main>Snapshot home</main>');
+    expect(state.contents.get('/org/site/campaigns/demo.html')).to.equal(state.contents.get(SOURCE));
+    expect(state.snapshots.has(ID)).to.equal(true);
+    const firstWrite = state.calls.findIndex(({ options }) => options.method === 'POST');
+    expect(state.calls.slice(0, firstWrite).filter(({ path }) => path.startsWith('/source/'))).to.have.length(2);
+  });
+
+  it('preflights the entire snapshot instead of silently accepting only readable listed pages', async () => {
+    const state = server();
+    state.snapshots.get(ID).resources.push({ path: '/restricted', status: 200 });
+    state.sources.set(`/org/site/.snapshots/${ID}/restricted.html`, 403);
+    await failure(() => state.review.acceptSnapshot(ID), '403');
+    expect(state.calls.some(({ options }) => options.method === 'POST')).to.equal(false);
+    state.snapshots.get(ID).resources = [{ path: '/image.png', status: 200 }];
+    await failure(() => state.review.acceptSnapshot(ID), 'Not an editable captured HTML page');
+    state.snapshots.get(ID).resources = [{ path: '/removed', status: 404 }];
+    await failure(() => state.review.acceptSnapshot(ID), 'Not an editable captured HTML page');
+  });
+
+  it('reports the exact partial save count and stops writing after a bulk failure', async () => {
+    const state = server();
+    state.snapshots.get(ID).resources.push({ path: '/second', status: 200 }, { path: '/third', status: 200 });
+    state.contents.set(`/org/site/.snapshots/${ID}/second.html`, 'second');
+    state.contents.set(`/org/site/.snapshots/${ID}/third.html`, 'third');
+    state.failWrites.set('/org/site/second.html', 403);
+    await failure(() => state.review.acceptSnapshot(ID), '1 of 3 pages accepted before failure');
+    expect(state.contents.has('/org/site/third.html')).to.equal(false);
+    expect(state.calls.filter(({ options }) => options.method === 'POST')).to.have.length(2);
+    expect(state.snapshots.has(ID)).to.equal(true);
+  });
+
+  it('scraps every captured resource and the entire owned source tree, including uncaptured files', async () => {
+    const state = server();
+    state.snapshots.get(ID).resources.push({ path: '/asset.png', status: 200 }, { path: '/gone', status: 404 });
+    state.sources.set(`/org/site/.snapshots/${ID}/uncaptured/nested.html`, 200);
+    const otherSource = '/org/site/.snapshots/ai-change-deadbeef-abc123/first.html';
+    state.sources.set(otherSource, 200);
+    await state.review.scrapSnapshot(ID);
+    expect(state.snapshots.has(ID)).to.equal(false);
+    expect([...state.sources.keys()]).to.deep.equal([otherSource]);
+    expect(state.contents.get('/org/site/campaigns/demo.html')).to.equal('<main><p>Current original</p></main>');
+    expect(state.calls.filter(({ options }) => ['POST', 'DELETE'].includes(options.method)).map(({ path }) => path))
+      .to.deep.equal([
+        `${BASE}/${ID}/*`,
+        `/source/org/site/.snapshots/${ID}`, `${BASE}/${ID}`,
+      ]);
+    expect(JSON.parse(state.calls.find(({ options }) => options.method === 'POST').options.body))
+      .to.deep.equal({ paths: ['/campaigns/demo', '/asset.png', '/gone'], delete: true });
+  });
+
+  it('handles paginated source deletion and leaves a retryable snapshot on cleanup failure', async () => {
+    const state = server();
+    const fetchImpl = state.review.fetch;
+    const root = `/org/site/.snapshots/${ID}`;
+    let firstBatch = true;
+    state.review.fetch = async (url, options) => {
+      if (new URL(url).pathname === `/source${root}` && options.method === 'DELETE' && firstBatch) {
+        firstBatch = false;
+        return Response.json({ continuationToken: 'batch-2' }, { status: 206 });
+      }
+      return fetchImpl(url, options);
+    };
+    state.failWrites.set(root, 403);
+    await failure(() => state.review.scrapSnapshot(ID), 'Could not delete snapshot source files (403)');
+    expect(state.snapshots.has(ID)).to.equal(true);
+    const deletion = state.calls.find(({ path }) => path === `/source${root}`);
+    expect(deletion.options.body.get('continuation-token')).to.equal('batch-2');
+    state.failWrites.clear();
+    await state.review.scrapSnapshot(ID);
+    expect(state.snapshots.has(ID)).to.equal(false);
+  });
+
+  it('does not claim complete deletion if DA leaves files behind', async () => {
+    const state = server();
+    const fetchImpl = state.review.fetch;
+    state.review.fetch = async (url, options) => (
+      options.method === 'DELETE' && url.startsWith('https://admin.da.live/')
+        ? new Response(null, { status: 204 }) : fetchImpl(url, options)
+    );
+    await failure(() => state.review.scrapSnapshot(ID), 'Some snapshot source files remain');
+    expect(state.snapshots.has(ID)).to.equal(true);
+  });
+
+  it('uses synchronous exact-path batches for larger snapshots and rejects unsafe deletions', async () => {
+    const state = server();
+    state.snapshots.get(ID).resources = Array.from({ length: 201 }, (_, index) => ({
+      path: `/page-${index}`, status: 200,
+    }));
+    await state.review.scrapSnapshot(ID);
+    const batches = state.calls.filter(({ options }) => options.method === 'POST');
+    expect(batches.map(({ options }) => JSON.parse(options.body).paths.length)).to.deep.equal([200, 1]);
+    const invalid = server();
+    invalid.snapshots.get(ID).resources.push({ path: '/../other', status: 200 });
+    await failure(() => invalid.review.scrapSnapshot(ID), 'unsafe resource path');
+    expect(invalid.calls.every(({ options }) => !options.method)).to.equal(true);
   });
 });

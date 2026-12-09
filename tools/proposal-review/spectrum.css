@@ -1,0 +1,398 @@
+/* stylelint-disable no-descending-specificity -- keeps the upstream da-nx rule order */
+/*
+ * Minimal local copy of the EW style guide patterns used by this extension.
+ * Source: adobe/da-nx (Apache-2.0) nx/styles/nexter.css (foundation), nx2/styles/styles.css
+ * (tokens), nx2/styles/buttons.css,
+ * nx2/styles/form.css, nx2/blocks/shared/menu/menu.css and nx2/blocks/shared/dialog/dialog.css.
+ * Copied rather than imported so the extension does not depend on da-nx at runtime.
+ * Menu and dialog rules are adapted from shadow DOM to light DOM.
+ */
+
+:root {
+  --s2-gray-25: light-dark(rgb(255 255 255), rgb(17 17 17));
+  --s2-gray-50: light-dark(rgb(248 248 248), rgb(27 27 27));
+  --s2-gray-75: light-dark(rgb(243 243 243), rgb(34 34 34));
+  --s2-gray-100: light-dark(rgb(233 233 233), rgb(44 44 44));
+  --s2-gray-200: light-dark(rgb(225 225 225), rgb(50 50 50));
+  --s2-gray-300: light-dark(rgb(218 218 218), rgb(57 57 57));
+  --s2-gray-600: light-dark(rgb(113 113 113), rgb(138 138 138));
+  --s2-gray-700: light-dark(rgb(80 80 80), rgb(175 175 175));
+  --s2-gray-800: light-dark(rgb(41 41 41), rgb(219 219 219));
+  --s2-gray-900: light-dark(rgb(19 19 19), rgb(242 242 242));
+  --s2-gray-1000: light-dark(rgb(0 0 0), rgb(255 255 255));
+  --s2-blue-200: light-dark(rgb(229 240 254), rgb(15 28 82));
+  --s2-blue-800: light-dark(rgb(75 117 255), rgb(64 105 253));
+  --s2-blue-900: light-dark(rgb(59 99 251), rgb(86 129 255));
+  --s2-blue-1000: light-dark(rgb(39 77 234), rgb(105 149 254));
+  --s2-red-100: light-dark(rgb(255 246 245), rgb(54 10 3));
+  --s2-red-900: light-dark(rgb(215 50 32), rgb(252 67 46));
+  --s2-green-100: light-dark(rgb(237 252 241), rgb(0 30 23));
+  --s2-green-1000: light-dark(rgb(3 110 69), rgb(14 175 98));
+  --s2-spacing-50: 2px;
+  --s2-spacing-75: 4px;
+  --s2-spacing-100: 8px;
+  --s2-spacing-200: 12px;
+  --s2-spacing-300: 16px;
+  --s2-spacing-400: 24px;
+  --s2-spacing-500: 32px;
+  --s2-corner-radius-75: 3px;
+  --s2-corner-radius-200: 5px;
+  --s2-corner-radius-400: 7px;
+  --s2-corner-radius-500: 8px;
+  --s2-corner-radius-700: 10px;
+  --s2-corner-radius-800: 16px;
+  --s2-drop-shadow-elevated: 0 4px 12px light-dark(rgb(0 0 0 / 8%), rgb(0 0 0 / 24%)),
+    0 2px 6px light-dark(rgb(0 0 0 / 4%), rgb(0 0 0 / 12%)),
+    0 0 2px light-dark(rgb(0 0 0 / 12%), rgb(0 0 0 / 36%));
+  --s2-heading-size-xs: 18px;
+  --s2-component-xs-regular-font-size: 11px;
+  --s2-component-xs-regular-line-height: 14px;
+  --s2-component-s-regular-font-size: 12px;
+  --s2-component-s-regular-line-height: 16px;
+  --s2-component-s-medium-font-size: 12px;
+  --s2-component-s-medium-font-weight: 500;
+  --s2-component-s-medium-line-height: 16px;
+  --s2-component-s-bold-font-weight: 700;
+  --s2-component-m-regular-font-size: 14px;
+  --s2-component-m-regular-line-height: 18px;
+  --s2-component-m-medium-font-size: 14px;
+  --s2-component-m-medium-font-weight: 500;
+  --s2-component-m-medium-line-height: 18px;
+  --s2-component-m-bold-font-weight: 700;
+  --s2-component-l-bold-font-size: 16px;
+  --s2-component-l-bold-font-weight: 700;
+  --s2-component-l-bold-line-height: 20px;
+  --s2-component-xl-bold-font-size: 18px;
+  --s2-component-xl-bold-font-weight: 700;
+  --s2-component-xl-bold-line-height: 22px;
+  --s2-font-family: 'Adobe Clean', adobe-clean, 'Trebuchet MS', sans-serif;
+
+  color-scheme: light;
+}
+
+/* --- Foundation (nx/styles/nexter.css) --- */
+
+@font-face {
+  font-family: "Trebuchet MS";
+  font-weight: 700;
+  size-adjust: 95%;
+  src: local("Trebuchet MS Bold"), local("TrebuchetMSBold");
+}
+
+@font-face {
+  font-family: "Trebuchet MS";
+  font-weight: 400;
+  size-adjust: 93%;
+  src: local("Trebuchet MS"), local("TrebuchetMS");
+}
+
+body {
+  margin: 0;
+  color: var(--s2-gray-800);
+  font-family: var(--s2-font-family);
+  font-size: var(--s2-component-l-regular-font-size);
+  line-height: 1.5;
+  overflow-wrap: break-word;
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  font-family: var(--s2-font-family);
+}
+
+/* --- Buttons (nx2/styles/buttons.css) --- */
+
+.nx-action-btn,
+.nx-action-btn-icon,
+.nx-action-btn-quiet,
+.nx-btn-accent,
+.nx-btn-outline {
+  display: inline-flex;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  transition: transform 0.125s ease-out, background-color 0.125s ease-out, color 0.125s ease-out;
+  padding: 7px var(--s2-spacing-200);
+  font-family: var(--s2-font-family);
+  font-size: var(--s2-component-m-medium-font-size);
+  line-height: var(--s2-component-m-medium-line-height);
+  font-weight: var(--s2-component-m-medium-font-weight);
+  gap: 6px;
+  border: none;
+  cursor: pointer;
+  border-radius: var(--s2-corner-radius-400);
+  color: var(--s2-gray-800);
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  white-space: nowrap;
+  text-decoration: none;
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--s2-blue-800);
+    outline-offset: 4px;
+  }
+
+  svg {
+    flex-shrink: 0;
+    width: 18px;
+    height: 18px;
+  }
+
+  &:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  &:hover:not(:disabled) {
+    background: var(--s2-gray-200);
+    color: var(--s2-gray-900);
+  }
+
+  &.nx-btn-sm {
+    padding: var(--s2-spacing-75) 10px;
+    font-size: var(--s2-component-s-medium-font-size);
+    line-height: var(--s2-component-s-medium-line-height);
+    font-weight: var(--s2-component-s-medium-font-weight);
+    gap: var(--s2-spacing-75);
+    height: 24px;
+
+    svg {
+      width: 16px;
+      height: 16px;
+    }
+  }
+}
+
+.nx-btn-accent,
+.nx-btn-outline {
+  border-radius: var(--s2-corner-radius-800);
+  font-weight: var(--s2-component-m-bold-font-weight);
+
+  &.nx-btn-sm {
+    border-radius: 12px;
+    font-weight: var(--s2-component-s-bold-font-weight);
+  }
+}
+
+.nx-btn-accent {
+  background: var(--s2-blue-900);
+  color: white;
+
+  &:hover:not(:disabled) {
+    background: var(--s2-blue-1000);
+    color: white;
+  }
+}
+
+.nx-btn-outline {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--s2-gray-300);
+}
+
+.nx-action-btn {
+  background: var(--s2-gray-100);
+}
+
+.nx-action-btn-quiet,
+.nx-action-btn-icon {
+  background: transparent;
+}
+
+.nx-action-btn-icon {
+  width: 32px;
+  padding: 7px;
+
+  &.is-active {
+    background: var(--s2-gray-900);
+    color: var(--s2-gray-25);
+
+    &:hover:not(:disabled) {
+      color: var(--s2-gray-25);
+      background: var(--s2-gray-1000);
+    }
+  }
+
+  &.nx-btn-sm {
+    width: 24px;
+    padding: var(--s2-spacing-75);
+  }
+}
+
+/* --- Form buttons (nx2/styles/form.css) --- */
+
+.nx-form-btn-primary,
+.nx-form-btn-secondary {
+  height: 32px;
+  padding: 0 16px;
+  border: none;
+  border-radius: var(--s2-corner-radius-800);
+  font-family: var(--s2-font-family);
+  font-size: var(--s2-component-m-regular-font-size);
+  font-weight: 600;
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 2px solid var(--s2-blue-800);
+    outline-offset: 4px;
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
+.nx-form-btn-primary {
+  background: var(--s2-blue-900);
+  color: light-dark(var(--s2-gray-25), #fff);
+
+  &:hover:not(:disabled) {
+    background: var(--s2-blue-1000);
+  }
+}
+
+.nx-form-btn-secondary {
+  background: var(--s2-gray-100);
+  color: var(--s2-gray-800);
+
+  &:hover:not(:disabled) {
+    background: var(--s2-gray-200);
+    color: var(--s2-gray-900);
+  }
+}
+
+/* --- Menu (nx2/blocks/shared/menu + popover), light DOM --- */
+
+.nx-menu {
+  position: relative;
+  display: inline-flex;
+}
+
+.nx-menu-popover {
+  position: absolute;
+  z-index: 100;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-end: 0;
+  box-sizing: border-box;
+  min-width: 200px;
+  max-width: min(320px, calc(100vw - 2 * var(--s2-spacing-300)));
+  margin: 0;
+  padding: var(--s2-spacing-100);
+  list-style: none;
+  background: var(--s2-gray-25);
+  border-radius: var(--s2-corner-radius-700);
+  box-shadow: var(--s2-drop-shadow-elevated);
+  font-family: var(--s2-font-family);
+
+  &[hidden] {
+    display: none;
+  }
+
+  &.above {
+    inset-block: auto calc(100% + 4px);
+  }
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--s2-spacing-100);
+  width: 100%;
+  padding: 7px var(--s2-spacing-200);
+  border: none;
+  border-radius: var(--s2-corner-radius-400);
+  background: none;
+  color: var(--s2-gray-900);
+  font-family: inherit;
+  font-size: var(--s2-component-s-regular-font-size);
+  line-height: var(--s2-component-s-regular-line-height);
+  text-align: start;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  box-sizing: border-box;
+  outline: none;
+
+  &:hover:not(:disabled),
+  &:focus {
+    background: var(--s2-gray-100);
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  svg {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+  }
+}
+
+.menu-divider {
+  margin: calc(var(--s2-spacing-100) - 2px) var(--s2-spacing-200) var(--s2-spacing-100);
+  border-top: 1px solid var(--s2-gray-200);
+}
+
+/* --- Dialog (nx2/blocks/shared/dialog), applied to a native <dialog> --- */
+
+.nx-dialog {
+  box-sizing: border-box;
+  flex-flow: column nowrap;
+  gap: var(--s2-spacing-300);
+  width: min(var(--nx-dialog-max-width, 480px), calc(100vw - 2 * var(--s2-spacing-300)));
+  max-height: min(90dvh, calc(100dvh - 2 * var(--s2-spacing-300)));
+  padding: var(--s2-spacing-500);
+  overflow: auto;
+  border: 1px solid var(--s2-gray-200);
+  border-radius: var(--s2-corner-radius-500);
+  background: var(--s2-gray-25);
+  color: var(--s2-gray-900);
+  font-family: var(--s2-font-family);
+  box-shadow: 0 8px 32px light-dark(rgb(0 0 0 / 18%), rgb(0 0 0 / 45%));
+  overflow-wrap: anywhere;
+
+  &[open] {
+    display: flex;
+  }
+
+  &::backdrop {
+    background: light-dark(rgb(0 0 0 / 40%), rgb(0 0 0 / 60%));
+    backdrop-filter: blur(0.5px);
+  }
+
+  .title {
+    margin: 0;
+    padding-bottom: var(--s2-spacing-200);
+    font-size: var(--s2-component-xl-bold-font-size);
+    font-weight: var(--s2-component-xl-bold-font-weight);
+    line-height: var(--s2-component-xl-bold-line-height);
+    color: var(--s2-gray-900);
+  }
+
+  .body {
+    margin: 0;
+    font-size: var(--s2-component-m-medium-font-size);
+    line-height: 1.5;
+    color: var(--s2-gray-800);
+  }
+
+  .actions {
+    display: flex;
+    flex-flow: row wrap;
+    justify-content: flex-end;
+    gap: var(--s2-spacing-100);
+    padding-top: var(--s2-spacing-200);
+  }
+}
+
+@media (width <= 480px) {
+  .nx-dialog {
+    padding: var(--s2-spacing-400);
+  }
+}

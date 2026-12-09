@@ -30,6 +30,15 @@ function click(app, label, parent = app) {
   button.click();
 }
 
+function choose(app, label, parent) {
+  const trigger = parent.querySelector('[aria-haspopup="menu"]');
+  trigger.click();
+  expect(trigger.getAttribute('aria-expanded')).to.equal('true');
+  const item = [...parent.querySelectorAll('[role="menuitem"]')].find((node) => node.textContent === label);
+  expect(document.activeElement.closest('[role="menu"]')).to.equal(item.closest('[role="menu"]'));
+  item.click();
+}
+
 function finishChatTurn(status = 'completed') {
   chatTurnSubscribers.forEach((callback) => callback({ status }));
 }
@@ -74,13 +83,14 @@ describe('AI change snapshots extension UI', () => {
     delete window.proposalReviewFetch;
   });
 
-  it('groups current-user pages by attributed snapshot and exposes only review actions', () => {
+  it('groups current-user pages and exposes review and confirmed management actions without writes', () => {
     expect(app.textContent).to.include('org/site');
     expect(app.textContent).to.include('AI change by Test Author: Demo edits');
     expect(app.textContent).to.include('1 snapshot');
     expect(app.querySelectorAll('.snapshot')).to.have.length(1);
     const buttons = [...app.querySelectorAll('button')].map((button) => button.textContent);
     expect(buttons).not.to.include.members(['Discard', 'Apply this change', 'Apply all changes']);
+    expect(buttons).to.include.members(['Accept page', 'Reset page', 'Accept complete snapshot', 'Scrap snapshot']);
     const link = app.querySelector('article a');
     expect(link.textContent).to.equal('Open in aem.reviews');
     expect(link.href).to.equal(`https://${ID}--main--site--org.aem.reviews/first`);
@@ -88,6 +98,99 @@ describe('AI change snapshots extension UI', () => {
     expect(link.rel).to.include('noopener');
     expect(calls.every(({ method }) => ['GET', 'HEAD'].includes(method))).to.equal(true);
     expect(calls.some(({ pathname }) => pathname.includes('deadbeef'))).to.equal(false);
+  });
+
+  it('requires confirmation, focuses Cancel, and defers chat refreshes until dismissal', async () => {
+    const count = calls.length;
+    choose(app, 'Accept page', app.querySelector('article'));
+    const dialog = app.querySelector('dialog');
+    expect(dialog.open).to.equal(true);
+    expect(dialog.textContent).to.include('Overwrite the saved original of /first');
+    expect(document.activeElement.textContent).to.equal('Cancel');
+    finishChatTurn();
+    expect(calls).to.have.length(count);
+    expect(app.querySelector('dialog')).to.equal(dialog);
+    dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+    await until(() => !app._busy);
+    expect(app.querySelector('dialog')).to.equal(null);
+    expect(document.activeElement).to.equal(app.querySelector('article [aria-haspopup="menu"]'));
+    expect(calls.every(({ method }) => ['GET', 'HEAD'].includes(method))).to.equal(true);
+  });
+
+  it('keeps secondary page and snapshot actions in keyboard-operable overflow menus', () => {
+    const article = app.querySelector('article');
+    expect([...article.querySelectorAll('.actions > button')].map((button) => button.textContent))
+      .to.deep.equal(['View diff']);
+    const trigger = article.querySelector('[aria-haspopup="menu"]');
+    const menu = article.querySelector('[role="menu"]');
+    expect(trigger.getAttribute('aria-label')).to.equal('More actions for /first');
+    expect(trigger.getAttribute('aria-controls')).to.equal(menu.id);
+    expect(menu.hidden).to.equal(true);
+    expect([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent))
+      .to.deep.equal(['Open in aem.reviews', 'Accept page', 'Reset page']);
+    const key = (target, name) => target.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true }));
+    key(trigger, 'ArrowDown');
+    expect(menu.hidden).to.equal(false);
+    expect(document.activeElement.textContent).to.equal('Open in aem.reviews');
+    key(document.activeElement, 'ArrowUp');
+    expect(document.activeElement.textContent).to.equal('Reset page');
+    key(document.activeElement, 'Home');
+    key(document.activeElement, 'ArrowDown');
+    expect(document.activeElement.textContent).to.equal('Accept page');
+    key(document.activeElement, 'Escape');
+    expect(menu.hidden).to.equal(true);
+    expect(trigger.getAttribute('aria-expanded')).to.equal('false');
+    expect(document.activeElement).to.equal(trigger);
+    const snapshotMenu = app.querySelector('.snapshot-header [role="menu"]');
+    expect([...snapshotMenu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent))
+      .to.deep.equal(['Scrap snapshot']);
+    trigger.click();
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    expect(menu.hidden).to.equal(true);
+  });
+
+  [
+    ['Accept page', 'acceptPage', [ID, '/first'], 'Original saved; nothing published'],
+    ['Reset page', 'resetPage', [ID, '/first'], 'refreshed its review preview'],
+    ['Accept complete snapshot', 'acceptSnapshot', [ID], 'Accepted 2 pages'],
+    ['Scrap snapshot', 'scrapSnapshot', [ID], 'snapshot-specific files deleted'],
+  ].forEach(([label, method, args, feedback]) => {
+    it(`confirms ${label}, blocks duplicate actions and refreshes after success`, async () => {
+      let release;
+      const received = [];
+      app._review[method] = (...parameters) => {
+        received.push(parameters);
+        return new Promise((resolve) => { release = () => resolve(2); });
+      };
+      if (label === 'Accept complete snapshot') click(app, label);
+      else choose(app, label, label.endsWith('page') ? app.querySelector('article') : app.querySelector('.snapshot-header'));
+      expect(received).to.have.length(0);
+      click(app, label, app.querySelector('dialog'));
+      app._runAction();
+      expect(received).to.deep.equal([args]);
+      expect([...app.querySelectorAll('.snapshot button')]
+        .every((button) => button.disabled)).to.equal(true);
+      finishChatTurn();
+      const count = calls.length;
+      release();
+      await until(() => !app._busy);
+      expect(calls.length).to.be.greaterThan(count);
+      expect(app.textContent).to.include(feedback);
+      expect(app.querySelector('dialog')).to.equal(null);
+      expect(app.querySelector('header > button').disabled).to.equal(false);
+    });
+  });
+
+  it('shows partial-action failures without a success message and allows retry', async () => {
+    app._review.acceptSnapshot = async () => { throw new Error('1 of 2 pages accepted before failure. Save denied (403).'); };
+    click(app, 'Accept complete snapshot');
+    click(app, 'Accept complete snapshot', app.querySelector('dialog'));
+    await until(() => !app._busy);
+    expect(app.querySelector('[role="alert"]').textContent).to.include('1 of 2 pages accepted');
+    expect(app.textContent).not.to.include('Originals saved; nothing published');
+    click(app, 'Accept complete snapshot');
+    click(app, 'Cancel', app.querySelector('dialog'));
+    expect(app.querySelector('dialog')).to.equal(null);
   });
 
   it('refreshes manifests and distinguishes listing errors from an empty snapshot', async () => {
