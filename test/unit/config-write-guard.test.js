@@ -1,6 +1,9 @@
 import { expect } from '@esm-bundle/chai';
 import {
   upsertSkillInConfig,
+  upsertPromptInConfig,
+  deletePromptFromConfig,
+  setMcpServerEnabled,
   fetchDaConfigSheets,
   saveDaConfig,
   loadConfigForWrite,
@@ -65,6 +68,17 @@ describe('site config write guard', () => {
     const r = await upsertSkillInConfig('org', site, 'my-skill', 'body');
     expect(r.ok).to.equal(false);
     expect(r.error).to.match(/Nothing was saved/);
+    expect(posts).to.have.length(0);
+  });
+
+  it('every other config write path also refuses on a 404 and never POSTs', async () => {
+    status = 404;
+    const results = [
+      await upsertPromptInConfig('org', site, { title: 'p', prompt: 'x' }),
+      await deletePromptFromConfig('org', site, 'p'),
+      await setMcpServerEnabled('org', site, 'm1', false),
+    ];
+    results.forEach((r) => expect(r.ok).to.equal(false));
     expect(posts).to.have.length(0);
   });
 

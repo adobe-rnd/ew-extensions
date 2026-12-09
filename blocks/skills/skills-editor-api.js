@@ -181,6 +181,7 @@ export async function saveDaConfig(org, site, fullConfig) {
 // config that exists but hasn't propagated). Every read-modify-write goes
 // through this: fresh read, refuse unless DA returned an existing multi-sheet
 // config. Nothing ever creates a config from scratch here.
+const CONFIG_SINGLE_SHEET_MSG = 'This site config is a single sheet. Convert it to a multi-sheet config in DA before saving from here.';
 const CONFIG_MISSING_MSG = 'Could not read this site\'s config (it may still be propagating). Nothing was saved, to avoid overwriting it. Try again in a minute; if this site has no config yet, create it in DA first.';
 
 export async function loadConfigForWrite(org, site) {
@@ -190,7 +191,7 @@ export async function loadConfigForWrite(org, site) {
   const { json } = loaded;
   if (!json || typeof json !== 'object' || Array.isArray(json)) return { ok: false, error: CONFIG_MISSING_MSG };
   if (json[':type'] && json[':type'] !== 'multi-sheet') {
-    return { ok: false, error: 'This site config is a single sheet. Convert it to a multi-sheet config in DA before saving from here.' };
+    return { ok: false, error: CONFIG_SINGLE_SHEET_MSG };
   }
   return { ok: true, cfg: { ...json } };
 }
@@ -241,18 +242,15 @@ export async function fetchDaConfigSheets(org, site, options = {}) {
       if (resp.status === 404) return { ...EMPTY_CONFIG, missing: true };
 
       if (!resp.ok) {
-        return resp.status === 404
-          ? { ...EMPTY_CONFIG }
-          // eslint-disable-next-line max-len
-          : {
-            ok: false,
-            status: resp.status,
-            mcpRows: [],
-            agentRows: [],
-            configuredMcpServers: {},
-            configuredMcpServerHeaders: {},
-            toolOverrides: {},
-          };
+        return {
+          ok: false,
+          status: resp.status,
+          mcpRows: [],
+          agentRows: [],
+          configuredMcpServers: {},
+          configuredMcpServerHeaders: {},
+          toolOverrides: {},
+        };
       }
 
       const json = await resp.json();
@@ -322,7 +320,7 @@ export async function fetchDaConfigSheets(org, site, options = {}) {
  */
 export async function fetchEwFlags(org, site, siteConfig = null) {
   const [orgConfig, resolvedSite] = await Promise.all([
-    fetchDaConfigSheets(org, undefined, { skipMaterialize: true }),
+    fetchDaConfigSheets(org, undefined),
     siteConfig || fetchDaConfigSheets(org, site),
   ]);
   const flags = {};
