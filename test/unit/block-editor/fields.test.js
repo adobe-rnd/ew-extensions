@@ -1,7 +1,7 @@
 import { expect } from '@esm-bundle/chai';
 import {
   buildBlockFieldDefinitions, resolveBlockFields, matchFieldCount, isMultiBlockConfigured,
-  processBlockOptions, EditorSession, sameTarget, blockFieldStructure,
+  processBlockOptions, EditorSession, sameTarget, blockFieldStructure, richProjection,
 } from '../../../tools/block-editor/fields.js';
 
 const blockTarget = { attribute: 'data-block-index', index: 10 };
@@ -366,13 +366,31 @@ describe('revision-bound draft lifecycle', () => {
       expect(session.edit(field, 'value', 'Typing').conflict).to.equal(false);
     });
 
-    it('does not mistake a newer conflicting snapshot for its own acknowledgement', () => {
-      const edit = session.edit(field, 'value', 'Typing');
+    it('treats a plain-text value stored differently from what was sent as a conflict', () => {
+      const edit = session.edit(field, 'value', 'Typing ');
       session.draft(field, 'value', 'More typing');
-      session.receive(state(2, [['Remote title', 'Caption']]));
-      expect(session.acknowledge(edit, 'value', 'Typing')).to.equal(false);
+      session.receive(state(2, [['Typing', 'Caption']]));
+      expect(session.acknowledge(edit, 'value', 'Typing ')).to.equal(false);
       expect(session.edit(field, 'value', 'More typing').conflict).to.equal(true);
       expect(session.value(field, 'value')).to.equal('More typing');
+    });
+
+    it('accepts the markup DA stores for a rich-text save as the new base', () => {
+      const richTarget = { ...blockTarget, rowIndex: 0, cellIndex: 0 };
+      const richState = (revision, html) => {
+        const next = state(revision);
+        Object.assign(next.blocks[0].rows[0].cells[0], { html, richTarget, richReadOnly: false });
+        return next;
+      };
+      session = new EditorSession();
+      session.rich = richProjection([{ type: 'richtext', rowIndex: 0, cellIndex: 0, multi: false }]);
+      session.receive(richState(1, '<p>Old</p>'));
+      const rich = { type: 'richtext', value: '<p>Old</p>', target: richTarget };
+      session.draft(rich, 'value', '<p><b>New </b></p>');
+      const edit = session.edit(rich, 'value', '<p><b>New </b></p>');
+      session.receive(richState(2, '<p><b>New</b> </p>'));
+      expect(session.acknowledge(edit, 'value', '<p><b>New </b></p>')).to.equal(true);
+      expect(session.drafts.size).to.equal(0);
     });
 
     it('does not let an older no-op blur delete newer queued typing', () => {

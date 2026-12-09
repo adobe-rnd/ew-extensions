@@ -11,8 +11,9 @@ import { createImagePreviews } from './image-preview.js';
 import { loadBlockModel, resetBlockModelCache } from './models.js';
 import {
   normalizeBlockName, buildBlockFieldDefinitions, resolveBlockFields,
-  processBlockOptions, normalizeForSlashMenu, sameTarget, blockFieldStructure, EditorSession,
+  processBlockOptions, normalizeForSlashMenu, sameTarget, blockFieldStructure, EditorSession, richProjection,
 } from './fields.js';
+import { richCapabilities } from './rich-html.js';
 import {
   configureLibrary, loadBlockLibrary, loadBlockOptions, resetBlockLibraryCache,
   resetBlockOptionsCache, isMultiBlock, getMultiBlockTemplateRow,
@@ -116,6 +117,7 @@ export class EwBlockProperties extends LitElement {
     this._fieldError = '';
     this._fieldErrorCode = '';
     this._fieldErrorGeneration = 0;
+    this._richTarget = 0;
     this._libraryError = '';
     this._expandedItems = new Set();
     this._generateFieldsContext = null;
@@ -626,8 +628,9 @@ export class EwBlockProperties extends LitElement {
     const prevName = this._name;
     const prevVariant = this._variant;
     const previous = this._itemTable;
-    const structureChanged = blockFieldStructure(block, { multi: this._isMulti })
-      !== blockFieldStructure(previous, { multi: this._isMulti });
+    const fingerprint = { multi: this._isMulti, rich: this._session.rich };
+    const structureChanged = blockFieldStructure(block, fingerprint)
+      !== blockFieldStructure(previous, fingerprint);
     this._name = block?.name || '';
     this._variant = block?.variant || '';
     this._hasBlock = !!block;
@@ -637,6 +640,11 @@ export class EwBlockProperties extends LitElement {
       || documentChanged || !sameTarget(block?.target, previous?.target)) {
       this._fieldsGenerationRequested = false;
       this._expandedItems = new Set();
+      // Rich text drafts and editors are per target; they do not follow the author to another block.
+      this._richTarget += 1;
+      this._session.drafts.forEach((draft, key) => {
+        if (draft.rich) this._session.drafts.delete(key);
+      });
     } else if (previous && block) {
       const previousKeys = previous.rows.map((row) => row.key);
       const nextKeys = block.rows.map((row) => row.key);
@@ -900,6 +908,7 @@ export class EwBlockProperties extends LitElement {
     if (!keep) {
       this._isMulti = false;
       this._fieldDefinitions = [];
+      this._session.rich = null;
       this._blockOptions = null;
       this._siteSettings = null;
       this._generateFieldsContext = null;
@@ -941,6 +950,15 @@ export class EwBlockProperties extends LitElement {
         this._fieldDefinitions = [];
         this._generateFieldsContext = null;
         this._blockOptions = null;
+        // Rich cells compare as one field, so saving rich text is not a structure change.
+        const cells = resolveModelFields(this._session.snapshot, model, { multi })
+          .filter((field) => field.type === 'richtext' && field.target)
+          .map(({ target }) => ({
+            type: 'richtext', rowIndex: target.rowIndex, cellIndex: target.cellIndex, multi,
+          }));
+        this._session.rich = richProjection(cells);
+        if (this._session.rich) await this._loadRich();
+        if (loadId !== this._fieldLoadId || !this.isConnected) return;
       }
       const match = model && !multi ? null : await getBlockFieldTemplate(blocks, name, variant, this._actions, {
         block: this._itemTable, multi,
@@ -969,6 +987,7 @@ export class EwBlockProperties extends LitElement {
       };
       const definitions = fallback ? tryFieldDefinitions(match, multi) : buildBlockFieldDefinitions(match, { multi });
       this._fieldDefinitions = definitions ?? [];
+      this._session.rich = null;
       if (!definitions || (match && 'fields' in match.item)) this._generateFieldsContext = null;
     } catch (error) {
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
@@ -1196,6 +1215,133 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     return pending;
   }
 
+  /** Loads the editor module on first use, so blocks without rich text never load ProseMirror. */
+  _loadRich() {
+    if (this._richReady || this._richLoading) return this._richLoading;
+    this._richError = '';
+    this._richLoading = Promise.all([import('./rich-text-schema.js'), import('./rich-text.js')]).then(([{ checkRichHtml }]) => {
+      this._checkRich = checkRichHtml;
+      this._richReady = true;
+    }, (error) => {
+      this._richError = `Unable to load the rich text editor: ${error.message}`;
+    }).finally(() => {
+      this._richLoading = null;
+      this.requestUpdate();
+    });
+    return this._richLoading;
+  }
+
+  _richChange(key, value) {
+    const field = this._fields.find((entry) => entry.key === key);
+    if (!field?.target || field.readOnly) return;
+    const draftKey = `${key}:value`;
+    if (!this._session.drafts.has(draftKey) && value === field.value) return;
+    this._session.drafts.get(this._session.draft(field, 'value', value)).rich = true;
+    this.requestUpdate();
+  }
+
+  _discardRich(key) {
+    this._session.drafts.delete(`${key}:value`);
+    this.requestUpdate();
+  }
+
+  /** Saves the latest rich text draft for the field, superseding saves still waiting in the queue. */
+  _saveRich(key) {
+    const session = this._session;
+    const connection = this._connection;
+    const errorGeneration = this._fieldErrorGeneration;
+    const draftKey = `${key}:value`;
+    const draft = session.drafts.get(draftKey);
+    if (!draft) return this._fieldWriteQueue;
+    draft.saveGeneration = (draft.saveGeneration ?? 0) + 1;
+    const generation = draft.saveGeneration;
+    const pending = this._fieldWriteQueue.then(async () => {
+      while (this.isConnected && this._connection === connection && this._documentOperation) {
+        // eslint-disable-next-line no-await-in-loop
+        await this._documentOperation;
+      }
+      if (!this.isConnected || this._connection !== connection
+        || session.drafts.get(draftKey) !== draft
+        || draft.saveGeneration !== generation || this._fieldErrorGeneration !== errorGeneration
+        || (OUT_OF_SYNC_ERRORS.has(this._fieldErrorCode) && this._fieldErrorCode !== 'STALE_LIVE')) return null;
+      const field = this._fields.find((entry) => entry.key === key && !entry.readOnly);
+      if (!field || this._disabled) {
+        this._setFieldError({ code: 'STALE_LIVE' });
+        return null;
+      }
+      const { value } = draft;
+      const edit = session.edit(field, 'value', value);
+      if (!edit) return null;
+      if (edit.conflict) {
+        this._setFieldError({ code: 'STALE_LIVE' });
+        return null;
+      }
+      const result = await this._apply(edit.request, { type: 'setCellHtml', target: edit.request.target, value });
+      if (result && this.isConnected && this._connection === connection
+        && session.drafts.get(draftKey) === draft && !session.acknowledge(edit, 'value', value)) {
+        this._setFieldError({ code: 'STALE_LIVE' });
+      }
+      this.requestUpdate();
+      return result;
+    });
+    this._fieldWriteQueue = pending;
+    return pending;
+  }
+
+  // The button disables itself while the host writes, which drops focus to the page. Focus returns
+  // to Save or to the text unless the author has moved it elsewhere meanwhile.
+  _saveRichFromButton(key, saveButton) {
+    const editor = saveButton.parentElement?.parentElement?.querySelector('ew-rich-text');
+    const restore = async () => {
+      await this.updateComplete;
+      await editor?.updateComplete;
+      const active = this.shadowRoot?.activeElement;
+      if (!saveButton.isConnected || !document.hasFocus() || (active && active !== saveButton)) return;
+      if (!saveButton.disabled && this._session.drafts.has(`${key}:value`)) saveButton.focus();
+      else editor?.focusEditor?.();
+    };
+    const pending = this._saveRich(key);
+    pending.then(restore, restore);
+    return pending;
+  }
+
+  _renderRichField(field) {
+    const { notes } = this._renderFieldNotes(field);
+    return html`<label>${field.label}</label>${this._renderRichControl(field)}${notes}`;
+  }
+
+  _renderRichControl(field) {
+    const capabilities = richCapabilities(field.schema);
+    const draft = this._session.drafts.get(`${field.key}:value`);
+    const dirty = !!draft && draft.value !== draft.base;
+    const discard = html`<button type="button" class="nx-form-btn-secondary"
+      @click=${() => this._discardRich(field.key)}>Discard changes</button>`;
+    if (capabilities.error) return html`<p class="nx-input-error-msg" role="alert">${capabilities.error}</p>`;
+    if (field.readOnly || !field.uses.every((use) => capabilities.allowed.has(use))
+      || (this._richReady && !this._checkRich(field.value).ok)) {
+      return html`<p>This content is read-only: it has formatting or elements the rich text editor can't edit here.</p>
+        ${dirty ? html`
+          <p class="nx-input-error-msg" role="alert">This block changed on the canvas, so your unsaved changes can't be saved.</p>
+          ${discard}` : nothing}`;
+    }
+    if (this._richError) return html`<p class="nx-input-error-msg" role="alert">${this._richError}</p>`;
+    if (!this._richReady) return html`<p>Loading editor…</p>`;
+    const { help = '', default: value = '' } = field.schema;
+    const target = `${this._richTarget}:${field.key}`;
+    const description = [help, value && `Default: ${value}`].filter(Boolean);
+    return html`
+      <ew-rich-text .value=${this._session.value(field, 'value')}
+        .config=${{ target, label: field.label, description, capabilities }}
+        .disabled=${this._disabled || this._documentBusy}
+        @ew-rich-text-change=${(event) => this._richChange(field.key, event.detail)}></ew-rich-text>
+      <div>
+        <button type="button" class="nx-form-btn-primary"
+          ?disabled=${!dirty || this._disabled || this._documentBusy}
+          @click=${(event) => this._saveRichFromButton(field.key, event.currentTarget)}>Save changes</button>
+        ${dirty && !this._fieldError ? discard : nothing}
+      </div>`;
+  }
+
   _setFieldError(error, action) {
     this._fieldErrorGeneration += 1;
     this._fieldErrorCode = error.code || '';
@@ -1303,6 +1449,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
       control = this._renderTextField(field, disabled, undefined, locked);
     }
     if (field.type === 'list') control = this._renderListField(field, disabled, locked);
+    if (field.type === 'richtext') control = this._renderRichField(field);
     return html`
           <div class="nx-form-field ew-block-field ${field.type === 'list' || field.href !== undefined ? 'ew-block-field-group' : ''}"
             data-field=${field.label} ?inert=${this._documentBusy && !usesRadios(field)}
