@@ -11,9 +11,13 @@ import {
   processBlockOptions, resolveFieldOptions, sameTarget, blockFieldStructure, EditorSession,
 } from './fields.js';
 import {
+  mapBlockRows, planRowInsertion, planRowRemoval, describeExtraRows, rowDefaultValues,
+} from './rows.js';
+import {
   configureLibrary, loadBlockLibrary, loadBlockOptions, resetBlockLibraryCache,
   resetBlockOptionsCache, isMultiBlock, getMultiBlockTemplateRow,
   getBlockFieldTemplate, getBlockVariantChoices,
+  tryFieldDefinitions,
 } from './library.js';
 import {
   labelKey, resolveFieldSchema, splitTokens, hasToken, sameTokens, replaceTokens,
@@ -47,10 +51,6 @@ const inList = (values, value) => values.some((choice) => choice.value === value
 const usesRadios = (field) => (field.type === 'list'
   ? field.items.some(usesRadios) : field.optionDisplay === 'radio');
 
-function tryFieldDefinitions(match, multi) {
-  try { return buildBlockFieldDefinitions(match, { multi }); } catch { return null; }
-}
-
 export class EwBlockProperties extends LitElement {
   static properties = {
     _name: { state: true },
@@ -70,6 +70,7 @@ export class EwBlockProperties extends LitElement {
     _listDrop: { state: true },
     _fieldDefinitions: { state: true },
     _fieldSchema: { state: true },
+    _fieldTemplate: { state: true },
     _blockOptions: { state: true },
     _fieldError: { state: true },
     _fieldErrorCode: { state: true },
@@ -93,6 +94,7 @@ export class EwBlockProperties extends LitElement {
     this._multiTemplateRow = null;
     this._fieldDefinitions = [];
     this._fieldSchema = new Map();
+    this._fieldTemplate = null;
     this._blockOptions = null;
     this._fieldError = '';
     this._fieldErrorCode = '';
@@ -445,8 +447,14 @@ export class EwBlockProperties extends LitElement {
     const prevName = this._name;
     const prevVariant = this._variant;
     const previous = this._itemTable;
-    const structureChanged = blockFieldStructure(block, { multi: this._isMulti })
-      !== blockFieldStructure(previous, { multi: this._isMulti });
+    const sameSelection = this._documentId === snapshot.documentId
+      && sameTarget(block?.target, previous?.target)
+      && block?.name === prevName && block?.variant === prevVariant;
+    const includeRowKeys = sameSelection && !this._isMulti
+      && [...this._fieldSchema.values()].some((settings) => settings.optional === true);
+    const fingerprint = { multi: this._isMulti, includeRowKeys };
+    const structureChanged = blockFieldStructure(block, fingerprint)
+      !== blockFieldStructure(previous, fingerprint);
     this._name = block?.name || '';
     this._variant = block?.variant || '';
     this._hasBlock = !!block;
@@ -492,6 +500,7 @@ export class EwBlockProperties extends LitElement {
 
   async _reloadLibrary({ keep = false } = {}) {
     const loading = Promise.all([this._loadVariants(), this._loadFields({ keep })]);
+    this._libraryLoading = loading;
     const loadId = this._fieldLoadId;
     try {
       await loading;
@@ -707,6 +716,7 @@ export class EwBlockProperties extends LitElement {
   async _loadFields({ keep = false } = {}) {
     const loadId = (this._fieldLoadId ?? 0) + 1;
     this._fieldLoadId = loadId;
+    this._fieldTemplate = null;
     this._multiTemplateRow = null;
     this._libraryError = '';
     this._clearDragState();
@@ -726,9 +736,21 @@ export class EwBlockProperties extends LitElement {
         isMultiBlock(org, site, name), loadBlockLibrary(org, site), loadBlockOptions(org, site),
       ]);
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
-      const match = await getBlockFieldTemplate(blocks, name, variant, this._actions, {
-        block: this._itemTable, multi,
-      });
+      const schema = resolveFieldSchema(fields, name, variant);
+      const isOptional = (label) => schema.get(labelKey(label))?.optional === true;
+      // A key-only edit while selecting is not seen by _refresh until the schema is published.
+      const keyed = !multi && [...schema.values()].some((settings) => settings.optional === true);
+      const keys = (block) => blockFieldStructure(block, { includeRowKeys: true });
+      const findTemplate = async (selected) => {
+        const found = await getBlockFieldTemplate(blocks, name, variant, this._actions, {
+          block: selected, multi, isOptional,
+        });
+        const stale = loadId !== this._fieldLoadId || !this.isConnected;
+        return stale || !keyed || keys(this._itemTable) === keys(selected)
+          ? { found, stale } : findTemplate(this._itemTable);
+      };
+      const { found: match, stale } = await findTemplate(this._itemTable);
+      if (stale) return;
       const row = multi
         ? match?.item.dom.rows[1] ?? await getMultiBlockTemplateRow(org, site, name) : null;
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
@@ -751,9 +773,12 @@ export class EwBlockProperties extends LitElement {
         librarySources: ext?.sources ?? [],
         blockPath: fallback ? undefined : match?.path,
       };
-      const definitions = fallback ? tryFieldDefinitions(match, multi) : buildBlockFieldDefinitions(match, { multi });
+      const definitions = fallback ? tryFieldDefinitions(match, { multi, isOptional })
+        : buildBlockFieldDefinitions(match, { multi, isOptional });
+      // Definitions and their settings are published together, so they never mix selections.
       this._fieldDefinitions = definitions ?? [];
-      this._fieldSchema = resolveFieldSchema(fields, name, variant);
+      this._fieldSchema = schema;
+      this._fieldTemplate = match ?? null;
       if (!definitions || (match && 'fields' in match.item)) this._generateFieldsContext = null;
     } catch (error) {
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
@@ -1009,7 +1034,9 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
       return null;
     }
     this._documentBusy = true;
-    const operation = this._run('applyChanges', { ...request, changes: [change] });
+    const operation = this._run('applyChanges', {
+      ...request, changes: Array.isArray(change) ? change : [change],
+    });
     this._documentOperation = operation;
     try {
       return await operation;
@@ -1019,6 +1046,143 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         this._documentOperation = null;
       }
     }
+  }
+
+  _rowContext() {
+    if (!this._fieldTemplate || this._isMulti || !this._itemTable) return null;
+    return {
+      request: this._session.capture(this._itemTable.target),
+      template: this._fieldTemplate,
+      loadId: this._fieldLoadId,
+      connection: this._connection,
+    };
+  }
+
+  _rowContextCurrent(context) {
+    return context && this.isConnected && !this._documentBusy
+      && context.connection === this._connection && context.loadId === this._fieldLoadId
+      && context.template === this._fieldTemplate && this._isFieldTargetCurrent(context.request);
+  }
+
+  _defaultFor(label) {
+    return this._fieldSchema.get(labelKey(label))?.default;
+  }
+
+  _rowDefaults(row, request, rowIndex) {
+    const values = rowDefaultValues(row, (label) => this._defaultFor(label));
+    return values.map(({ cellIndex, fieldIndex, value }) => ({
+      type: 'setText',
+      target: { ...request.target, rowIndex, cellIndex, fieldIndex },
+      value,
+    }));
+  }
+
+  _addRowChanges(block, row, request) {
+    const plan = planRowInsertion(block, this._fieldDefinitions, row.index, {
+      defaultFor: (label) => this._defaultFor(label),
+    });
+    const example = this._fieldTemplate.item.dom.rows[row.index + 1];
+    if (!plan || !example) return null;
+    const { target } = request;
+    return {
+      changes: [
+        { type: 'appendBlockRow', target, html: example.outerHTML },
+        ...(plan.append ? [] : [{ type: 'moveBlockRow', target, from: block.rows.length, to: plan.index }]),
+        ...this._rowDefaults(row, request, plan.index),
+      ],
+    };
+  }
+
+  _removeRowChanges(block, row, request) {
+    const rowIndex = block.rows.length > 1 ? planRowRemoval(block, this._fieldDefinitions, row.index) : null;
+    return rowIndex === null ? null : { changes: [{ type: 'deleteBlockRow', target: request.target, rowIndex }] };
+  }
+
+  async _onRowAction(templateIndex, action, context) {
+    if (!this._rowContextCurrent(context)) return;
+    const block = this._itemTable;
+    const map = mapBlockRows(block, this._fieldDefinitions);
+    const row = map?.rows[templateIndex];
+    if (!row?.optional || map.invalid.has(templateIndex)) return;
+    const request = this._session.capture(block.target);
+    const plan = action === 'add' ? this._addRowChanges(block, row, request) : this._removeRowChanges(block, row, request);
+    if (!plan) return;
+    await this._keepFocus(async () => {
+      const result = await this._apply(request, plan.changes);
+      // An accepted structural change reloads the template; focus waits for that render.
+      await this._libraryLoading?.catch(() => {});
+      return result;
+    }, () => (this._sameBlockSelected(context) ? this._rowFocusTarget(templateIndex, action) : null));
+  }
+
+  // The write changes the revision, so only the connection, document and selected block are compared.
+  _sameBlockSelected({ connection, request }) {
+    return this.isConnected && !this._disabled && connection === this._connection
+      && this._session.snapshot?.documentId === request.documentId
+      && sameTarget(request.target, this._itemTable?.target);
+  }
+
+  // After an add, the new row's first field; otherwise the row's opposite action, or the block name.
+  _rowFocusTarget(templateIndex, action) {
+    const root = this.renderRoot ?? this.shadowRoot;
+    const marker = `[data-template-row="${templateIndex}"]`;
+    const usable = (control) => control && !control.disabled && !control.readOnly
+      && !control.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"]')
+      && control.getClientRects().length && getComputedStyle(control).visibility === 'visible';
+    const field = `.ew-block-field${marker}`;
+    const inputs = action === 'add'
+      ? root.querySelectorAll(`${field} input:not([type="file"]), ${field} textarea, ${field} nx-picker, ${field} button`) : [];
+    const toggle = `button${marker}[data-row-action="${action === 'add' ? 'remove' : 'add'}"]`;
+    return [...inputs, ...root.querySelectorAll(toggle), root.querySelector('.ew-block-name')].find(usable);
+  }
+
+  _renderOptionalFields(map) {
+    const fields = this._fields;
+    const context = this._rowContext();
+    return html`
+      ${map.rows.map((row) => {
+        const present = map.bindings.has(row.index);
+        const absent = map.absent.has(row.index);
+        const action = present ? 'remove' : 'add';
+        const available = row.optional && !map.invalid.has(row.index) && (present || absent);
+        const insertable = absent && planRowInsertion(this._itemTable, this._fieldDefinitions, row.index, {
+          defaultFor: (label) => this._defaultFor(label),
+        });
+        const finalRow = present && this._itemTable.rows.length <= 1;
+        const removable = present && planRowRemoval(this._itemTable, this._fieldDefinitions, row.index) !== null;
+        const reasonId = `ew-row-${row.index}-reason`;
+        return html`
+          <section class="ew-block-row" aria-label=${row.label || `Row ${row.index + 1}`}>
+            ${available && context ? html`
+              ${removable || finalRow || insertable ? html`
+                <button type="button" class="nx-form-btn-secondary ew-block-row-action"
+                  data-template-row=${row.index} data-row-action=${action}
+                  ?disabled=${this._disabled || this._documentBusy || finalRow}
+                  aria-describedby=${finalRow ? reasonId : nothing}
+                  @click=${() => this._onRowAction(row.index, action, context)}>
+                  ${`${present ? 'Remove' : 'Add'} ${row.label}`}
+                </button>
+                ${finalRow ? html`<p id=${reasonId} class="ew-block-field-help">At least one content row must remain.</p>` : nothing}
+              ` : html`<p class="ew-block-field-help">${row.label}: ${present ? 'Remove' : 'Add'} this row in the document.</p>`}
+            ` : nothing}
+            ${fields.filter((field) => field.rowIndex === row.index).map((field) => this._renderField(field))}
+          </section>`;
+      })}
+      ${this._renderExtraRows(map)}
+    `;
+  }
+
+  _renderExtraRows(map) {
+    const extras = describeExtraRows(this._itemTable, map);
+    return extras.length ? html`
+      <section class="ew-block-extra-rows" aria-labelledby="ew-extra-rows-note">
+        <p id="ew-extra-rows-note" class="ew-block-field-help">
+          ${extras.length === 1 ? 'This row does' : `These ${extras.length} rows do`} not match the template. Edit them in the document.
+        </p>
+        <ul>${extras.map((row) => html`
+          <li>${row.label}: ${row.duplicate ? 'duplicate key' : 'no matching template row'}</li>`)}
+        </ul>
+      </section>` : nothing;
   }
 
   _renderField(field) {
@@ -1031,6 +1195,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     return html`
           <div class="nx-form-field ew-block-field ${field.type === 'list' || field.href !== undefined ? 'ew-block-field-group' : ''}"
             data-field=${field.label} ?inert=${this._documentBusy && !usesRadios(field)}
+            data-template-row=${field.rowStatus ? field.rowIndex : nothing}
             aria-disabled=${(usesRadios(field) ? locked : disabled) || field.readOnly}>
             ${field.type === 'image' ? html`
               <label>${field.label}</label>
@@ -1061,6 +1226,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   _renderFields() {
+    const map = !this._isMulti && mapBlockRows(this._itemTable, this._fieldDefinitions);
     return html`
       ${this._generateFieldsContext ? html`
         <button type="button" class="nx-form-btn-secondary ew-block-generate-fields"
@@ -1075,7 +1241,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
           ${this._refreshingLibrary ? 'Refreshing...' : 'Refresh'}
         </button>
       ` : nothing}
-      ${this._isMulti ? nothing : this._fields.map((field) => this._renderField(field))}
+      ${map ? this._renderOptionalFields(map) : nothing}
+      ${this._isMulti || map ? nothing : this._fields.map((field) => this._renderField(field))}
       ${this._libraryError ? html`<p class="nx-input-error-msg" role="alert">${this._libraryError}</p>` : nothing}
       ${this._renderEditError(this._documentBusy)}`;
   }
