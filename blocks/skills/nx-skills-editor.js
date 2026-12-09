@@ -16,6 +16,11 @@ import {
   markSkillDeleted,
   setSkillsBackend,
   setSkillsSite,
+  readRollbackMarker,
+  fetchRollbackPlan,
+  hasRollbackItems,
+  runRollbackRestore,
+  retryRollbackRecord,
   isSkillsBackendCma,
   resolveCmaHarness,
   fetchMcpServersFromBridge,
@@ -171,6 +176,7 @@ class NxSkillsEditor extends LitElement {
     _gateSite: { state: true },
     _canWrite: { state: true },
     _confirmDialog: { state: true },
+    _rollback: { state: true },
     _configError: { state: true },
     chatImportUrl: { type: String, attribute: 'chat-import-url' },
     chatAoImportUrl: { type: String, attribute: 'chat-ao-import-url' },
@@ -717,6 +723,7 @@ class NxSkillsEditor extends LitElement {
         this._saveDataSnapshot();
 
         this._applySuggestion();
+        if (!cma && this._canWrite) this._checkRollback();
       }
     } finally {
       if (!silent) this._isLoading = false;
@@ -2296,6 +2303,123 @@ class NxSkillsEditor extends LitElement {
     };
   }
 
+  // ─── CMA -> da-agent rollback restore (claudebridge #530) ───
+  // Once per site: the DA marker suppresses it for good, sessionStorage for
+  // this tab after "Not now" or an empty plan.
+  async _checkRollback() {
+    const org = this._org;
+    const site = this._site;
+    const key = `ew:rollback-checked:${org}/${site}`;
+    try { if (sessionStorage.getItem(key)) return; } catch { /* storage off */ }
+    const marker = await readRollbackMarker(org, site);
+    if (marker.error) return;
+    if (marker.exists) {
+      if (marker.marker?.bridgeRecorded === false) await retryRollbackRecord(org, site, marker.marker);
+      return;
+    }
+    const res = await fetchRollbackPlan(org, site);
+    if (org !== this._org || site !== this._site) return;
+    if (!res.ok || !hasRollbackItems(res.plan)) {
+      try { sessionStorage.setItem(key, '1'); } catch { /* storage off */ }
+      return;
+    }
+    this._rollback = {
+      plan: res.plan,
+      skills: new Set(res.plan.skills.filter((s) => !s.disabled).map((s) => s.skillId)),
+      mcp: new Set(res.plan.mcpServers.filter((m) => m.enabled !== false).map((m) => m.urlSha256)),
+      busy: false,
+      result: null,
+    };
+  }
+
+  _toggleRollbackItem(kind, id) {
+    const next = new Set(this._rollback[kind]);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    this._rollback = { ...this._rollback, [kind]: next };
+  }
+
+  _dismissRollback() {
+    try { sessionStorage.setItem(`ew:rollback-checked:${this._org}/${this._site}`, '1'); } catch { /* storage off */ }
+    this._rollback = null;
+  }
+
+  async _runRollback(declined) {
+    const rb = this._rollback;
+    this._rollback = { ...rb, busy: true };
+    const selection = { skills: rb.skills, mcp: rb.mcp };
+    const result = await runRollbackRestore(this._org, this._site, rb.plan, selection, { declined });
+    this._rollback = { ...rb, busy: false, result };
+    if (result.failed.length) {
+      showToast(`Restored ${result.restored.length}; ${result.failed.length} failed. Reopen the editor to retry.`, VARIANT_ERROR);
+    } else if (!declined) {
+      showToast(`Restored ${result.restored.length} item(s) from CMA.`, VARIANT_SUCCESS);
+    }
+    if (result.restored.length) this._reload({ silent: true });
+  }
+
+  _renderRollbackDialog() {
+    const rb = this._rollback;
+    if (!rb) return nothing;
+    const { plan, result, busy } = rb;
+    const reasons = {
+      org_scope: 'org-wide, applies to every site',
+      deleted: 'deleted on CMA',
+      no_longer_configured: 'no longer configured',
+      content_unavailable: 'content unavailable',
+      no_skill_md: 'no SKILL.md',
+      exists_in_da: 'already in DA, kept DA\u2019s',
+      invalid_name: 'name not usable as a DA id',
+      not_selected: 'not selected',
+      declined: 'declined',
+      write_failed: 'write failed',
+    };
+    if (result) {
+      return html`
+        <div class="confirm-backdrop">
+          <div class="confirm-dialog rollback-dialog" role="dialog" aria-labelledby="rollback-title">
+            <p id="rollback-title" class="confirm-heading">${result.failed.length ? 'Restore partly failed' : 'Restore complete'}</p>
+            <p class="confirm-warning">Restored ${result.restored.length}, skipped ${result.skipped.length}${result.failed.length ? `, failed ${result.failed.length}` : ''}.
+              ${result.markerWritten ? 'This site won\u2019t be asked again.' : 'You\u2019ll be asked again for what\u2019s left.'}</p>
+            <ul class="rollback-list">
+              ${[...result.failed, ...result.skipped.filter((i) => i.reason !== 'not_selected')].map((i) => html`
+                <li><code>${i.name || i.id}</code> \u2014 ${reasons[i.reason] || i.reason}</li>`)}
+            </ul>
+            <div class="confirm-actions">
+              <button class="confirm-btn confirm-btn-confirm confirm-btn-confirm-primary" @click=${() => { this._rollback = null; }}>Close</button>
+            </div>
+          </div>
+        </div>`;
+    }
+    const row = (kind, id, label, meta, checked) => html`
+      <li><label class="rollback-item">
+        <input type="checkbox" .checked=${checked} ?disabled=${busy}
+               @change=${() => this._toggleRollbackItem(kind, id)} />
+        <code>${label}</code><span class="rollback-meta">${meta}</span>
+      </label></li>`;
+    return html`
+      <div class="confirm-backdrop">
+        <div class="confirm-dialog rollback-dialog" role="dialog" aria-labelledby="rollback-title" aria-describedby="rollback-desc">
+          <p id="rollback-title" class="confirm-heading">Restore items created on CMA?</p>
+          <p id="rollback-desc" class="confirm-warning">This site is back on the classic assistant. These were created on CMA for this site and aren\u2019t in DA yet. Selected items are written to this site\u2019s DA config with your permissions; anything already in DA is kept.</p>
+          ${plan.skills.length ? html`<p class="rollback-section">Skills</p><ul class="rollback-list">
+            ${plan.skills.map((s) => row('skills', s.skillId, s.name, `by ${s.owner}${s.disabled ? ', disabled on CMA' : ''}${s.extraFiles ? `, ${s.extraFiles} extra file(s) not restored` : ''}`, rb.skills.has(s.skillId)))}
+          </ul>` : nothing}
+          ${plan.mcpServers.length ? html`<p class="rollback-section">MCP servers</p><ul class="rollback-list">
+            ${plan.mcpServers.map((m) => row('mcp', m.urlSha256, m.key, `${new URL(m.url).host}, by ${m.owner}${m.enabled === false ? ', disabled' : ''}`, rb.mcp.has(m.urlSha256)))}
+          </ul>` : nothing}
+          ${plan.excluded?.length ? html`<p class="rollback-section">Not restorable here</p><ul class="rollback-list rollback-excluded">
+            ${plan.excluded.map((e) => html`<li><code>${e.name || e.id}</code> \u2014 ${reasons[e.reason] || e.reason}</li>`)}
+          </ul>` : nothing}
+          <div class="confirm-actions">
+            <button class="confirm-btn confirm-btn-cancel" ?disabled=${busy} @click=${() => this._dismissRollback()}>Not now</button>
+            <button class="confirm-btn confirm-btn-cancel" ?disabled=${busy} @click=${() => this._runRollback(true)}>Don\u2019t restore</button>
+            <button class="confirm-btn confirm-btn-confirm confirm-btn-confirm-primary" ?disabled=${busy || (!rb.skills.size && !rb.mcp.size)}
+                    @click=${() => this._runRollback(false)}>${busy ? 'Restoring\u2026' : 'Restore selected'}</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
   render() {
     if (!this._org || !this._site) {
       return html`
@@ -2399,6 +2523,7 @@ class NxSkillsEditor extends LitElement {
         </div>
       `;
       })() : nothing}
+      ${this._renderRollbackDialog()}
     </div>`;
   }
 }

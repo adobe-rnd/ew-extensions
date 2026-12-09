@@ -7,7 +7,9 @@
  */
 
 import { DA_ORIGIN, daFetch, getToken, waitForImsToken } from './utils/da-fetch.js';
-import { parseSheetBoolean, normaliseRowKey, isSafeId, isSafeSubPath } from './utils/sheet-utils.js';
+import {
+  parseSheetBoolean, normaliseRowKey, isSafeId, isSafeSubPath, toSafeId,
+} from './utils/sheet-utils.js';
 import { parseFrontmatter } from './utils/skill-frontmatter.js';
 import { EW_COWORKER_FLAG } from './constants.js';
 
@@ -2061,4 +2063,196 @@ export async function fetchSiteSourceText(org, site, pathUnderSite) {
   } catch (e) {
     return { error: String(e?.message ?? e) };
   }
+}
+
+// ─── CMA -> da-agent rollback restore (claudebridge #530) ───────────────────
+// On a site back on da-agent, a DA config-writer is offered the skills/MCP
+// servers created on CMA for this site. The bridge plans; DA writes use the
+// admin's own token. "Already ran" lives in ROLLBACK_MARKER_PATH (DA) and in
+// the bridge action log.
+
+export const ROLLBACK_MARKER_PATH = '.da/agent/cma-rollback.json';
+
+async function rollbackBridgeCtx() {
+  const ctx = await aoAuthContext();
+  if (!ctx) return null;
+  return {
+    base: BRIDGE_HTTP_BASE,
+    headers: {
+      authorization: `Bearer ${ctx.token}`,
+      'x-tenant-id': ctx.orgId,
+      'x-user-id': ctx.userId || '',
+    },
+    userId: ctx.userId || '',
+  };
+}
+
+const rollbackPath = (org, site, leaf) => `/api/v1/rollback/sites/${encodeURIComponent(org)}/${encodeURIComponent(site)}/${leaf}`;
+
+/** `{ exists: false }`, `{ exists: true, marker }`, or `{ error }` (unknown: don't prompt). */
+export async function readRollbackMarker(org, site) {
+  const res = await fetchSiteSourceText(org, site, ROLLBACK_MARKER_PATH);
+  if (res.error) return { error: res.error };
+  if (!res.text) return { exists: false };
+  try {
+    return { exists: true, marker: JSON.parse(res.text) };
+  } catch {
+    // Unreadable marker still means "it ran"; never re-prompt on garbage.
+    return { exists: true, marker: {} };
+  }
+}
+
+export async function writeRollbackMarker(org, site, marker) {
+  const body = new FormData();
+  body.append('data', new Blob([JSON.stringify(marker, null, 2)], { type: 'application/json' }), 'cma-rollback.json');
+  try {
+    const resp = await daFetch(`${DA_ORIGIN}/source/${org}/${site}/${ROLLBACK_MARKER_PATH}`, { method: 'PUT', body });
+    return { ok: resp.ok, status: resp.status };
+  } catch {
+    return { ok: false, error: 'Network error writing rollback marker' };
+  }
+}
+
+/** `{ ok: true, plan }` or `{ ok: false, status }`. 403/503/network = nothing to offer. */
+export async function fetchRollbackPlan(org, site) {
+  const ctx = await rollbackBridgeCtx();
+  if (!ctx) return { ok: false, status: 0 };
+  try {
+    const resp = await fetch(`${ctx.base}${rollbackPath(org, site, 'plan')}`, { headers: ctx.headers });
+    if (!resp.ok) return { ok: false, status: resp.status };
+    const plan = await resp.json();
+    if (!plan || !Array.isArray(plan.skills) || !Array.isArray(plan.mcpServers)) return { ok: false, status: 502 };
+    return { ok: true, plan };
+  } catch {
+    return { ok: false, status: 0 };
+  }
+}
+
+export async function completeRollback(org, site, { restored = [], skipped = [] }) {
+  const ctx = await rollbackBridgeCtx();
+  if (!ctx) return { ok: false, status: 0 };
+  try {
+    const resp = await fetch(`${ctx.base}${rollbackPath(org, site, 'complete')}`, {
+      method: 'POST',
+      headers: { ...ctx.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        restored: restored.map(({ kind, id }) => ({ kind, id })),
+        skipped: skipped.map(({ kind, id }) => ({ kind, id })),
+      }),
+    });
+    if (!resp.ok) return { ok: false, status: resp.status };
+    const json = await resp.json().catch(() => ({}));
+    return { ok: true, completedAt: json.completedAt || null };
+  } catch {
+    return { ok: false, status: 0 };
+  }
+}
+
+export function hasRollbackItems(plan) {
+  return !!plan && (plan.skills?.length > 0 || plan.mcpServers?.length > 0);
+}
+
+/**
+ * Writes the selected plan items into DA with the editor's own save helpers.
+ * Existing same-named skills / same key-or-url MCP rows win (reported as
+ * conflicts, never overwritten). Returns `{ restored, skipped, failed }`,
+ * each `[{ kind, id, name, reason? }]` (`id` = skillId or MCP urlSha256).
+ */
+export async function restoreRollbackItems(org, site, plan, selection) {
+  const restored = [];
+  const skipped = [];
+  const failed = [];
+  const loaded = await fetchDaConfigSheets(org, site, { force: true });
+  if (!loaded.ok) {
+    return { restored, skipped, failed: [{ kind: 'config', id: '', name: 'site config', reason: 'unreadable' }] };
+  }
+  const existingSkills = await loadSkillsWithStatuses(org, site, loaded);
+  const skillIds = new Set(Object.keys(existingSkills.map || {}).map((k) => k.toLowerCase()));
+  const mcpRows = loaded.json?.['mcp-servers']?.data || [];
+  const mcpKeys = new Set(mcpRows.map((r) => String(r?.key || '').trim().toLowerCase()).filter(Boolean));
+  const mcpUrls = new Set(mcpRows.map((r) => String(r?.url || r?.value || '').trim()).filter(Boolean));
+
+  for (const s of plan.skills || []) {
+    const item = { kind: 'skill', id: s.skillId, name: s.name };
+    if (!selection?.skills?.has(s.skillId)) { skipped.push({ ...item, reason: 'not_selected' }); continue; }
+    const id = toSafeId(s.name || '');
+    if (!id || !isSafeId(id)) { skipped.push({ ...item, reason: 'invalid_name' }); continue; }
+    if (skillIds.has(id.toLowerCase())) { skipped.push({ ...item, reason: 'exists_in_da' }); continue; }
+    // eslint-disable-next-line no-await-in-loop
+    const file = await writeSkillMdFile(org, site, id, s.skillMd);
+    // eslint-disable-next-line no-await-in-loop
+    const row = file.ok ? await upsertSkillInConfig(org, site, id, s.skillMd, { status: s.disabled ? 'draft' : 'approved' }) : file;
+    if (file.ok && row.ok) {
+      restored.push(item);
+      skillIds.add(id.toLowerCase());
+    } else {
+      failed.push({ ...item, reason: 'write_failed' });
+    }
+  }
+
+  for (const m of plan.mcpServers || []) {
+    const item = { kind: 'mcp', id: m.urlSha256, name: m.key };
+    if (!selection?.mcp?.has(m.urlSha256)) { skipped.push({ ...item, reason: 'not_selected' }); continue; }
+    const key = String(m.key || '').trim();
+    if (!key) { skipped.push({ ...item, reason: 'invalid_name' }); continue; }
+    if (mcpKeys.has(key.toLowerCase()) || mcpUrls.has(m.url)) { skipped.push({ ...item, reason: 'exists_in_da' }); continue; }
+    // eslint-disable-next-line no-await-in-loop
+    let res = await registerMcpServer(org, site, key, m.url);
+    // eslint-disable-next-line no-await-in-loop
+    if (res.ok && m.enabled === false) res = await setMcpServerEnabled(org, site, key, false);
+    if (res.ok) {
+      restored.push(item);
+      mcpKeys.add(key.toLowerCase());
+      mcpUrls.add(m.url);
+    } else {
+      failed.push({ ...item, reason: 'write_failed' });
+    }
+  }
+  return { restored, skipped, failed };
+}
+
+/**
+ * Full run: restore the selection (or nothing, when `declined`), record it on
+ * the bridge, then write the DA marker so the prompt doesn't come back. Any
+ * failed DA write leaves no marker (the next open offers what's left; already
+ * restored items are recorded so they aren't offered again). A failed bridge
+ * record still writes the marker, flagged `bridgeRecorded: false`, and
+ * `retryRollbackRecord` finishes it on a later open.
+ */
+export async function runRollbackRestore(org, site, plan, selection, { declined = false } = {}) {
+  const result = declined
+    ? {
+      restored: [],
+      skipped: [
+        ...(plan.skills || []).map((s) => ({ kind: 'skill', id: s.skillId, name: s.name, reason: 'declined' })),
+        ...(plan.mcpServers || []).map((m) => ({ kind: 'mcp', id: m.urlSha256, name: m.key, reason: 'declined' })),
+      ],
+      failed: [],
+    }
+    : await restoreRollbackItems(org, site, plan, selection);
+
+  const record = await completeRollback(org, site, result);
+  if (result.failed.length) return { ...result, bridgeRecorded: record.ok, markerWritten: false };
+
+  const ctx = await rollbackBridgeCtx();
+  const marker = {
+    version: 1,
+    completedAt: record.completedAt || new Date().toISOString(),
+    by: ctx?.userId || '',
+    declined,
+    restored: result.restored,
+    skipped: result.skipped,
+    excluded: plan.excluded || [],
+    bridgeRecorded: record.ok,
+  };
+  const written = await writeRollbackMarker(org, site, marker);
+  return { ...result, bridgeRecorded: record.ok, markerWritten: written.ok };
+}
+
+/** Finishes a run whose bridge record failed (marker says `bridgeRecorded: false`). */
+export async function retryRollbackRecord(org, site, marker) {
+  const record = await completeRollback(org, site, { restored: marker.restored || [], skipped: marker.skipped || [] });
+  if (!record.ok) return { ok: false };
+  const written = await writeRollbackMarker(org, site, { ...marker, bridgeRecorded: true });
+  return { ok: written.ok };
 }

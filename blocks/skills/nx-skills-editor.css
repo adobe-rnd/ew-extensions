@@ -526,3 +526,12 @@
     border-bottom: 1px solid var(--s2-gray-200);
   }
 }
+
+/* CMA -> da-agent rollback restore dialog */
+.rollback-dialog { max-width: 560px; max-height: 80vh; overflow: auto; }
+.rollback-section { margin: 12px 0 4px; font-weight: 700; }
+.rollback-list { list-style: none; margin: 0; padding: 0; }
+.rollback-list li { padding: 4px 0; }
+.rollback-item { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
+.rollback-meta { color: var(--s2-gray-700); font-size: 0.875em; }
+.rollback-excluded { color: var(--s2-gray-700); }
