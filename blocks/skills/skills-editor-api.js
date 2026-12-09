@@ -1504,6 +1504,8 @@ export function parseMarketplaceSourceInput(input) {
 
 const MARKETPLACE_CATALOG_TTL_MS = 5 * 60 * 1000;
 const marketplaceCatalogCache = new Map(); // `${owner}/${repo}` -> { entries, fetchedAt }
+const repoTreeCache = new Map(); // `${owner}/${repo}` -> { promise, fetchedAt }
+const pluginSkillsCache = new Map(); // `${owner}/${repo}/${path}` -> Promise<result>
 
 /**
  * Test-only: clears the in-memory marketplace catalog cache so each test can
@@ -1511,6 +1513,8 @@ const marketplaceCatalogCache = new Map(); // `${owner}/${repo}` -> { entries, f
  */
 export function __resetMarketplaceCatalogCacheForTests() {
   marketplaceCatalogCache.clear();
+  repoTreeCache.clear();
+  pluginSkillsCache.clear();
 }
 
 // Default branches to try, in order, when fetching a public repo file from
@@ -1597,6 +1601,7 @@ export async function fetchMarketplaceCatalog(sources = BUILT_IN_MARKETPLACE_SOU
           keywords: Array.isArray(p.keywords) ? p.keywords : [],
           sourceOwner: owner,
           sourceRepo: repo,
+          sourcePath: typeof p.source === 'string' ? p.source : '',
           builtIn,
         }));
       marketplaceCatalogCache.set(cacheKey, { entries: sourceEntries, fetchedAt: Date.now() });
@@ -1608,6 +1613,108 @@ export async function fetchMarketplaceCatalog(sources = BUILT_IN_MARKETPLACE_SOU
     });
   }));
   return { entries, hadError };
+}
+
+const SAFE_REL_PATH_RE = /^[\w.-]+(\/[\w.-]+)*$/;
+const MAX_PLUGIN_SKILLS = 50;
+// Frontmatter sits at the top of a SKILL.md; anything past this isn't read.
+const MAX_SKILL_MD_BYTES = 64 * 1024;
+
+async function readTextPrefix(resp, maxBytes) {
+  if (!resp.body) return '';
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (total < maxBytes) {
+    // eslint-disable-next-line no-await-in-loop
+    const { done, value } = await reader.read();
+    if (done) break;
+    const part = value.subarray(0, maxBytes - total);
+    chunks.push(part);
+    total += part.byteLength;
+  }
+  reader.cancel().catch(() => {});
+  const buffer = new Uint8Array(total);
+  let offset = 0;
+  chunks.forEach((chunk) => { buffer.set(chunk, offset); offset += chunk.byteLength; });
+  return new TextDecoder().decode(buffer);
+}
+
+// One recursive tree call per repo (anonymous api.github.com is 60/hr), cached.
+async function fetchRepoTree(owner, repo) {
+  const key = `${owner}/${repo}`;
+  const hit = repoTreeCache.get(key);
+  if (hit && Date.now() - hit.fetchedAt < MARKETPLACE_CATALOG_TTL_MS) return hit.promise;
+  const promise = (async () => {
+    for (const branch of GITHUB_DEFAULT_BRANCHES) {
+      let resp;
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        resp = await fetch(`https://api.github.com/repos/${owner}/${repo}/git/trees/${branch}?recursive=1`, {
+          signal: AbortSignal.timeout(10_000),
+        });
+      } catch {
+        return null;
+      }
+      if (resp.ok) {
+        // eslint-disable-next-line no-await-in-loop
+        const json = await resp.json().catch(() => null);
+        return json?.tree ? { branch, paths: json.tree.map((t) => t.path) } : null;
+      }
+      if (resp.status !== 404) return null;
+    }
+    return null;
+  })();
+  repoTreeCache.set(key, { promise, fetchedAt: Date.now() });
+  const result = await promise;
+  if (!result) repoTreeCache.delete(key);
+  return result;
+}
+
+/**
+ * Skills a marketplace plugin ships, read from its source repo:
+ * `<plugin source>/skills/<dir>/SKILL.md`, each parsed for its frontmatter
+ * name and description. Never throws; `{ ok: false }` when the repo tree
+ * can't be read (e.g. the anonymous GitHub API rate limit).
+ */
+export async function fetchMarketplacePluginSkills({ sourceOwner, sourceRepo, sourcePath } = {}) {
+  if (!GITHUB_OWNER_RE.test(sourceOwner || '') || !GITHUB_REPO_RE.test(sourceRepo || '')) {
+    return { ok: false, skills: [] };
+  }
+  const rel = String(sourcePath || '').replace(/^\.\//, '').replace(/\/+$/, '');
+  const isUnsafe = rel && (!SAFE_REL_PATH_RE.test(rel) || rel.split('/').some((seg) => seg === '.' || seg === '..'));
+  if (isUnsafe) return { ok: false, skills: [] };
+  const key = `${sourceOwner}/${sourceRepo}/${rel}`;
+  if (pluginSkillsCache.has(key)) return pluginSkillsCache.get(key);
+  const promise = (async () => {
+    const tree = await fetchRepoTree(sourceOwner, sourceRepo);
+    if (!tree) return { ok: false, skills: [] };
+    const prefix = rel ? `${rel}/skills/` : 'skills/';
+    const files = tree.paths
+      .filter((p) => p.startsWith(prefix) && /^[^/]+\/SKILL\.md$/i.test(p.slice(prefix.length)))
+      .slice(0, MAX_PLUGIN_SKILLS);
+    const skills = await Promise.all(files.map(async (path) => {
+      const dir = path.slice(prefix.length).split('/')[0];
+      let name = dir;
+      let description = '';
+      try {
+        const resp = await fetch(`https://raw.githubusercontent.com/${sourceOwner}/${sourceRepo}/${tree.branch}/${path}`, {
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (resp.ok) {
+          const fields = parseFrontmatter(await readTextPrefix(resp, MAX_SKILL_MD_BYTES))?.fields || {};
+          name = String(fields.name || dir).trim();
+          description = String(fields.description || '').trim();
+        }
+      } catch { /* keep the directory name */ }
+      return { name, description };
+    }));
+    return { ok: true, skills };
+  })();
+  pluginSkillsCache.set(key, promise);
+  const result = await promise;
+  if (!result.ok) pluginSkillsCache.delete(key);
+  return result;
 }
 
 // Authorization for managing marketplace sources is DA's own CONFIG ACL, the
@@ -1812,6 +1919,8 @@ export function mergeMarketplacePluginView(name, installed = [], catalog = []) {
     isInstalled: !!inst,
     enabled: inst ? inst.enabled !== false : false,
     skillCount: resolved?.skills?.length || 0,
+    resolvedSkillNames: (resolved?.skills || []).map((s) => s?.name).filter(Boolean),
+    sourcePath: cat?.sourcePath || '',
     mcpCount: resolved?.mcpServers?.length || 0,
     resolved: !!resolved,
   };

@@ -31,6 +31,7 @@ import {
   uninstallPlugin,
   fetchMarketplaceCatalog,
   __resetMarketplaceCatalogCacheForTests,
+  fetchMarketplacePluginSkills,
   parseMarketplaceSourceInput,
   loadMarketplaceSources,
   addMarketplaceSource,
@@ -1157,5 +1158,109 @@ describe('CMA harness resolution (ew.coworker=cma + entitlement)', () => {
     expect(await resolveCmaHarness({ 'ew.coworker': 'true' })).to.equal(false);
     expect(await resolveCmaHarness({ 'ew.coworker': 'CMA' })).to.equal(false);
     expect(await resolveCmaHarness({})).to.equal(false);
+  });
+});
+
+describe('fetchMarketplacePluginSkills', () => {
+  let originalFetch;
+  beforeEach(() => {
+    originalFetch = window.fetch;
+    __resetMarketplaceCatalogCacheForTests();
+  });
+  afterEach(() => { window.fetch = originalFetch; });
+
+  const src = { sourceOwner: 'adobe', sourceRepo: 'skills', sourcePath: './plugins/aem/p1' };
+
+  it('lists skills under <source>/skills/*/SKILL.md with frontmatter name and description', async () => {
+    const urls = [];
+    window.fetch = async (url) => {
+      urls.push(url);
+      if (url.includes('/git/trees/main')) {
+        return {
+          ok: true,
+          json: async () => ({
+            tree: [
+              { path: 'plugins/aem/p1/skills/alpha/SKILL.md' },
+              { path: 'plugins/aem/p1/skills/alpha/ref.md' },
+              { path: 'plugins/aem/p1/skills/beta/nested/SKILL.md' },
+              { path: 'plugins/aem/p2/skills/gamma/SKILL.md' },
+            ],
+          }),
+        };
+      }
+      if (url.endsWith('/alpha/SKILL.md')) {
+        return new Response('---\nname: Alpha\ndescription: Does alpha things\n---\n# A');
+      }
+      return { ok: false, status: 404 };
+    };
+    const result = await fetchMarketplacePluginSkills(src);
+    expect(result).to.deep.equal({ ok: true, skills: [{ name: 'Alpha', description: 'Does alpha things' }] });
+    expect(urls[1]).to.equal('https://raw.githubusercontent.com/adobe/skills/main/plugins/aem/p1/skills/alpha/SKILL.md');
+  });
+
+  it('returns ok:false when the repo tree is unavailable (e.g. rate limited)', async () => {
+    window.fetch = async () => ({ ok: false, status: 403 });
+    expect(await fetchMarketplacePluginSkills(src)).to.deep.equal({ ok: false, skills: [] });
+  });
+
+  it('rejects unsafe source paths without fetching', async () => {
+    let called = false;
+    window.fetch = async () => { called = true; return { ok: false }; };
+    const result = await fetchMarketplacePluginSkills({ ...src, sourcePath: '../../etc' });
+    expect(result.ok).to.equal(false);
+    expect(called).to.equal(false);
+  });
+
+  it('caps the number of skills read at MAX_PLUGIN_SKILLS even when the repo has more', async () => {
+    const tree = Array.from({ length: 60 }, (_, i) => ({ path: `plugins/aem/p1/skills/skill-${i}/SKILL.md` }));
+    window.fetch = async (url) => {
+      if (url.includes('/git/trees/main')) return { ok: true, json: async () => ({ tree }) };
+      return new Response('---\nname: x\ndescription: y\n---\n');
+    };
+    const result = await fetchMarketplacePluginSkills(src);
+    expect(result.ok).to.equal(true);
+    expect(result.skills.length).to.equal(50);
+  });
+
+  it('falls back to the directory name and an empty description when a per-file fetch throws', async () => {
+    window.fetch = async (url) => {
+      if (url.includes('/git/trees/main')) {
+        return { ok: true, json: async () => ({ tree: [{ path: 'plugins/aem/p1/skills/alpha/SKILL.md' }] }) };
+      }
+      throw new Error('network error');
+    };
+    const result = await fetchMarketplacePluginSkills(src);
+    expect(result).to.deep.equal({ ok: true, skills: [{ name: 'alpha', description: '' }] });
+  });
+
+  it('reads a large SKILL.md only up to the cap, keeps its frontmatter and cancels the rest', async () => {
+    const encoder = new TextEncoder();
+    let pulledBytes = 0;
+    let isCancelled = false;
+    window.fetch = async (url) => {
+      if (url.includes('/git/trees/main')) {
+        return { ok: true, json: async () => ({ tree: [{ path: 'plugins/aem/p1/skills/alpha/SKILL.md' }] }) };
+      }
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(encoder.encode('---\nname: Alpha\ndescription: Big one\n---\n')); },
+        pull(controller) { pulledBytes += 1024; controller.enqueue(new Uint8Array(1024)); }, // endless body
+        cancel() { isCancelled = true; },
+      }));
+    };
+    const result = await fetchMarketplacePluginSkills(src);
+    expect(result).to.deep.equal({ ok: true, skills: [{ name: 'Alpha', description: 'Big one' }] });
+    expect(isCancelled).to.equal(true);
+    expect(pulledBytes).to.be.below(2 * 64 * 1024);
+  });
+
+  it('keeps the directory name when the frontmatter itself is cut off by the cap', async () => {
+    window.fetch = async (url) => {
+      if (url.includes('/git/trees/main')) {
+        return { ok: true, json: async () => ({ tree: [{ path: 'plugins/aem/p1/skills/alpha/SKILL.md' }] }) };
+      }
+      return new Response(`---\nname: Alpha\ndescription: ${'x'.repeat(70 * 1024)}\n---\n`);
+    };
+    const result = await fetchMarketplacePluginSkills(src);
+    expect(result).to.deep.equal({ ok: true, skills: [{ name: 'alpha', description: '' }] });
   });
 });

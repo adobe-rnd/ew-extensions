@@ -37,6 +37,8 @@ import {
   setMcpServerEnabled,
   deleteMcpServer,
   fetchMarketplaceCatalog,
+  fetchMarketplacePluginSkills,
+  mergeMarketplacePluginView,
   loadInstalledPlugins,
   loadMarketplaceSources,
   addMarketplaceSource,
@@ -60,12 +62,21 @@ import {
 } from './skills-editor-api.js';
 import {
   BUILTIN_AGENTS,
+  BUILTIN_MCP_SERVERS,
   BUILTIN_TOOL_IDS,
   FRESH_FORM_STATE,
   HIDDEN_TABS,
+  LEGACY_NAV_ITEM_TYPES,
+  NAV_VIEW,
   STATUS,
   STATUS_TYPE,
+  TAB_AGENTS,
   TAB_CONTEXT,
+  TAB_MARKETPLACE,
+  TAB_MCPS,
+  TAB_MEMORY,
+  TAB_PROMPTS,
+  TAB_SKILLS,
 } from './constants.js';
 import {
   renderTopNav,
@@ -117,6 +128,7 @@ class NxSkillsEditor extends LitElement {
     _marketplaceSourceInput: { state: true },
     _marketplaceSourceBusy: { state: true },
     _viewingPluginName: { state: true },
+    _pluginSkills: { state: true },
     _canManageSources: { state: true },
     _pluginBusyRef: { state: true },
     _agentRows: { state: true },
@@ -171,8 +183,8 @@ class NxSkillsEditor extends LitElement {
     _canWrite: { state: true },
     _confirmDialog: { state: true },
     _configError: { state: true },
-    chatImportUrl: { type: String, attribute: 'chat-import-url' },
-    chatAoImportUrl: { type: String, attribute: 'chat-ao-import-url' },
+    chatUtilsUrl: { type: String, attribute: 'chat-utils-url' },
+    _chatEl: { state: true },
     chatAgentId: { type: String, attribute: 'chat-agent-id' },
   };
 
@@ -187,12 +199,15 @@ class NxSkillsEditor extends LitElement {
 
   _editorTriggerSelector = null; // CSS selector for the element that opened the drawer
 
-  _chatLoaded = false;
+  _chatUtils = null; // da-nx nx2/utils/chat.js module, once imported
 
-  // The chat module currently imported ('' until one loads). Tracked so the
-  // CMA flip (da-agent nx-chat ↔ CMA nx-chat-ao) re-imports the right
-  // component.
-  _loadedChatUrl = '';
+  _chatKey = null; // org/site the mounted chat element was created for
+
+  _historyKey = null; // [tab, view] key of the current history entry
+
+  _isHistoryReady = false;
+
+  _isApplyingHistory = false;
 
   // Marketplace/plugins (bridge-only, Claude marketplace concept) require the
   // site to resolve to the CMA bridge harness (resolveCmaHarness: ew.coworker
@@ -244,6 +259,7 @@ class NxSkillsEditor extends LitElement {
     this._marketplaceSourceInput = '';
     this._marketplaceSourceBusy = false;
     this._viewingPluginName = null;
+    this._pluginSkills = {};
     this._canManageSources = false;
     this._pluginBusyRef = {};
     this._agentRows = [];
@@ -355,12 +371,10 @@ class NxSkillsEditor extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     this.shadowRoot.adoptedStyleSheets = [styles, catalogStyles, editorStyles, toolsStyles];
-    this._isChatOpen = this.chatImportUrl
+    this._isChatOpen = this.chatUtilsUrl
       ? sessionStorage.getItem('nx-skills-editor-chat-open') === '1'
       : false;
-    // Defer the chat import until _reload resolves the harness, so a CMA
-    // site loads nx-chat-ao directly instead of flashing the
-    // da-agent nx-chat first.
+    // The chat mounts after _reload (org/site known), via da-nx loadChat().
 
     // BroadcastChannel listeners (future da-nx + cross-tab)
     this._unsubBC = [
@@ -431,6 +445,9 @@ class NxSkillsEditor extends LitElement {
       }
       // Restore panel state after data is available (must come after _reload)
       await this._restoreNavState();
+      this._historyKey = this._navKey();
+      history.replaceState(this._historyState(), '');
+      this._isHistoryReady = true;
     }
     if (changed?.has('_catalogTab') && this._catalogTab === 'memory' && this._memory === null) {
       this._loadMemory();
@@ -496,13 +513,15 @@ class NxSkillsEditor extends LitElement {
         });
       }
     }
+    if (this._isHistoryReady && !this._isApplyingHistory) this._syncHistory();
     // Persist navigation state when structural nav properties change.
     // We skip this during the initial load cycle (before _loadedKey is set) to
     // avoid overwriting a saved state with the blank initial state.
     if (changed && this._loadedKey) {
       const itemChanged = (changed.has('_formSkillId') && this._isFormEdit)
         || (changed.has('_formPromptTitle') && this._isFormPromptEdit)
-        || changed.has('_editingMcpKey');
+        || changed.has('_editingMcpKey')
+        || changed.has('_viewingMcpServerId');
       if (changed.has('_isEditorOpen') || changed.has('_catalogTab') || itemChanged) {
         this._saveNavState();
       }
@@ -585,18 +604,21 @@ class NxSkillsEditor extends LitElement {
     const payload = { tab, editorOpen: this._isEditorOpen };
 
     if (this._isEditorOpen) {
-      if ((tab === 'skills' || tab === 'agents') && this._viewingSkillId && !this._isFormEdit) {
-        payload.itemType = 'skill-view';
+      if ((tab === TAB_SKILLS || tab === TAB_AGENTS) && this._viewingSkillId && !this._isFormEdit) {
+        payload.itemType = NAV_VIEW.SKILL_VIEW;
         payload.itemId = this._viewingSkillId;
-      } else if ((tab === 'skills' || tab === 'agents') && this._isFormEdit && this._formSkillId) {
-        payload.itemType = 'skill';
+      } else if ((tab === TAB_SKILLS || tab === TAB_AGENTS) && this._isFormEdit && this._formSkillId) {
+        payload.itemType = NAV_VIEW.SKILL_EDIT;
         payload.itemId = this._formSkillId;
-      } else if (tab === 'prompts' && this._isFormPromptEdit && this._formPromptTitle) {
-        payload.itemType = 'prompt';
+      } else if (tab === TAB_PROMPTS && this._isFormPromptEdit && this._formPromptTitle) {
+        payload.itemType = NAV_VIEW.PROMPT;
         payload.itemId = this._formPromptTitle;
-      } else if (tab === 'mcps' && this._editingMcpKey) {
-        payload.itemType = 'mcp';
+      } else if (tab === TAB_MCPS && this._editingMcpKey) {
+        payload.itemType = NAV_VIEW.MCP_EDIT;
         payload.itemId = this._editingMcpKey;
+      } else if (tab === TAB_MCPS && this._viewingMcpServerId) {
+        payload.itemType = NAV_VIEW.MCP_VIEW;
+        payload.itemId = this._viewingMcpServerId;
       }
     }
 
@@ -620,28 +642,16 @@ class NxSkillsEditor extends LitElement {
 
     if (!editorOpen) return;
 
-    if (tab === 'memory') {
+    if (tab === TAB_MEMORY) {
       this._isEditorOpen = true;
       return;
     }
 
-    if (!itemId) {
-      this._isEditorOpen = true;
-      return;
-    }
+    // Reopen only an item that still exists; a blank "new" form or an item
+    // that was added/removed since lands on the list instead.
+    if (!itemId) return;
 
-    if (itemType === 'skill-view') {
-      this._onViewSkill(itemId);
-    } else if (itemType === 'skill') {
-      await this._onEditSkill(itemId);
-    } else if (itemType === 'prompt') {
-      const row = (this._prompts || []).find((p) => p.title === itemId);
-      if (row) this._openEditor(row);
-    } else if (itemType === 'mcp') {
-      const row = (this._mcpRows || []).find((r) => r.key === itemId);
-      if (row) this._onEditMcp(row);
-      else { this._editingMcpKey = itemId; this._isEditorOpen = true; }
-    }
+    await this._applyNavView(LEGACY_NAV_ITEM_TYPES[itemType] ?? itemType, itemId);
   }
 
   // ─── data loading ─────────────────────────────────────────────────────────
@@ -719,10 +729,8 @@ class NxSkillsEditor extends LitElement {
     } finally {
       if (!silent) this._isLoading = false;
       if (showRefreshIndicator) this._refreshingCount = Math.max(0, this._refreshingCount - 1);
-      // Load the chat in `finally` so a restored-open chat always mounts even if
-      // the config/harness load above threw. _ensureChatLoaded falls back to
-      // the da-agent nx-chat when the harness is unresolved (legacy path must
-      // keep working); on success it picks nx-chat-ao for CMA sites. Idempotent.
+      // Mount a restored-open chat even if the config load above threw;
+      // da-nx's loadChat() picks the element and harness. Idempotent.
       if (this._isChatOpen) this._ensureChatLoaded();
     }
   }
@@ -860,23 +868,24 @@ class NxSkillsEditor extends LitElement {
     if (!this._isFormDirty) this._clearForm();
   }
 
-  // The chat component to mount: nx-chat-ao (CMA) on the alt harness, else the
-  // da-agent nx-chat. Falls back to the da-agent URL if the AO one wasn't
-  // provided.
-  _activeChatImportUrl() {
-    return isSkillsBackendCma() && this.chatAoImportUrl
-      ? this.chatAoImportUrl
-      : this.chatImportUrl;
-  }
-
+  // Mount the chat exactly like da-live canvas/browse: da-nx's loadChat()
+  // returns nx-chat or nx-chat-ao with the resolved harness (legacy /
+  // coworker / cma, ?nx-chat-ao override). Re-created when org/site changes.
   async _ensureChatLoaded() {
-    const url = this._activeChatImportUrl();
-    if (!url) return;
-    if (this._loadedChatUrl !== url) {
-      await import(url);
-      this._loadedChatUrl = url;
+    const url = this.chatUtilsUrl;
+    const key = this._org && this._site ? `${this._org}/${this._site}` : null;
+    if (!url || !key || this._chatKey === key) return;
+    this._chatKey = key;
+    try {
+      this._chatUtils ??= await import(url);
+      const chat = await this._chatUtils.loadChat({ context: { org: this._org, site: this._site } });
+      if (this._chatKey !== key) return;
+      if (this.chatAgentId) chat.setAttribute('agent-id', this.chatAgentId);
+      this._chatEl = chat;
+    } catch {
+      this._chatKey = null;
+      this._setStatus('Chat is not available', STATUS_TYPE.ERR);
     }
-    this._chatLoaded = true;
   }
 
   async _toggleChat() {
@@ -963,35 +972,149 @@ class NxSkillsEditor extends LitElement {
       this._clearForm();
       this._isEditorOpen = newTab === 'memory' || newTab === TAB_CONTEXT;
     }
-
-    this._pushTabState(newTab);
   }
 
-  _pushTabState(tab) {
-    // Merge with existing page state so we don't blow away the app's own history data.
-    history.pushState({ ...history.state, skillsEditorTab: tab }, '');
+  // ─── browser history ──────────────────────────────────────────────────────
+  // One entry per tab/detail the user opens; Back/Forward replay them.
+
+  _navView() {
+    if (!this._isEditorOpen) return null;
+    const tab = this._catalogTab;
+    if (tab === TAB_SKILLS) {
+      if (this._viewingSkillId && !this._isFormEdit) return { type: NAV_VIEW.SKILL_VIEW, id: this._viewingSkillId };
+      if (this._isFormEdit && this._formSkillId) return { type: NAV_VIEW.SKILL_EDIT, id: this._formSkillId };
+      return { type: NAV_VIEW.NEW };
+    }
+    if (tab === TAB_AGENTS) {
+      if (this._isAgentViewTools && this._selectedAgentId) {
+        return { type: NAV_VIEW.AGENT_VIEW, id: this._selectedAgentId };
+      }
+      return { type: NAV_VIEW.NEW };
+    }
+    if (tab === TAB_PROMPTS) {
+      return this._isFormPromptEdit
+        ? { type: NAV_VIEW.PROMPT, id: this._formPromptOriginalTitle }
+        : { type: NAV_VIEW.NEW };
+    }
+    if (tab === TAB_MCPS) {
+      if (this._editingMcpKey) return { type: NAV_VIEW.MCP_EDIT, id: this._editingMcpKey };
+      if (this._viewingMcpServerId) return { type: NAV_VIEW.MCP_VIEW, id: this._viewingMcpServerId };
+      return { type: NAV_VIEW.NEW };
+    }
+    if (tab === TAB_MARKETPLACE && this._viewingPluginName) {
+      return { type: NAV_VIEW.PLUGIN_VIEW, id: this._viewingPluginName };
+    }
+    return null;
   }
 
-  _onPopstate(e) {
-    const { skillsEditorTab } = e.state || {};
+  _navKey() {
+    return JSON.stringify([this._catalogTab, this._navView()]);
+  }
+
+  _historyState(prev) {
+    return {
+      ...history.state,
+      skillsEditorTab: this._catalogTab,
+      skillsEditorView: this._navView(),
+      skillsEditorPrev: prev ?? null,
+    };
+  }
+
+  _syncHistory() {
+    const key = this._navKey();
+    if (key === this._historyKey) return;
+    // In-app "back" to the entry we came from: step history back instead of
+    // stacking a duplicate (popstate then re-applies the same state).
+    if (!this._navView() && history.state?.skillsEditorPrev === key) {
+      this._historyKey = key;
+      history.back();
+      return;
+    }
+    history.pushState(this._historyState(this._historyKey), '');
+    this._historyKey = key;
+  }
+
+  // Reopens a detail view for reload and Back/Forward; a missing item stays on the list.
+  async _applyNavView(type, id) {
+    switch (type) {
+      case NAV_VIEW.SKILL_VIEW:
+        if (id in this._skills) this._onViewSkill(id);
+        break;
+      case NAV_VIEW.SKILL_EDIT:
+        if (id in this._skills) await this._onEditSkill(id);
+        break;
+      case NAV_VIEW.AGENT_VIEW: {
+        const agent = [...BUILTIN_AGENTS, ...(this._agents || [])].find((a) => a.id === id);
+        if (agent) this._onSelectAgent(agent);
+        break;
+      }
+      case NAV_VIEW.PROMPT: {
+        const row = (this._prompts || []).find((p) => p.title === id);
+        if (row) this._openEditor(row);
+        break;
+      }
+      case NAV_VIEW.MCP_EDIT: {
+        const row = (this._mcpRows || []).find((r) => r.key === id);
+        if (row) this._onEditMcp(row);
+        break;
+      }
+      case NAV_VIEW.MCP_VIEW:
+        if (this._isKnownMcpServerId(id)) this._onViewMcpTools(id);
+        break;
+      case NAV_VIEW.PLUGIN_VIEW:
+        this._onViewPlugin(id);
+        break;
+      default:
+        break;
+    }
+  }
+
+  _isKnownMcpServerId(id) {
+    return (this._builtinMcpServers || []).some((s) => s.id === id) || BUILTIN_MCP_SERVERS.some((s) => s.id === id);
+  }
+
+  async _applyHistoryView(view) {
+    if (view?.type === NAV_VIEW.NEW) {
+      // Only an unsaved draft is worth replaying; a blank form lands on the list.
+      const saved = this._dirtyForms[this._catalogTab];
+      if (saved) {
+        this._restoreForm(saved);
+        this._isFormDirty = true;
+        this._isEditorOpen = true;
+      }
+      return;
+    }
+    await this._applyNavView(view?.type, view?.id);
+  }
+
+  async _onPopstate(e) {
+    const { skillsEditorTab, skillsEditorView } = e.state || {};
     if (!skillsEditorTab || HIDDEN_TABS.has(skillsEditorTab)) return;
+    if (JSON.stringify([skillsEditorTab, skillsEditorView ?? null]) === this._navKey()) {
+      this._historyKey = this._navKey();
+      return;
+    }
+    this._isApplyingHistory = true;
+    try {
+      // Snapshot current dirty edits before leaving
+      if (this._isFormDirty) this._dirtyForms[this._catalogTab] = this._captureForm();
 
-    // Snapshot current dirty edits before leaving
-    if (this._isFormDirty) this._dirtyForms[this._catalogTab] = this._captureForm();
-
-    this._isFormDirty = false;
-    this._statusMsg = '';
-    this._catalogTab = skillsEditorTab;
-    this._promptSearch = '';
-    this._catalogFilter = 'all'; // filter is tab-local; reset on back/forward
-
-    const saved = this._dirtyForms[skillsEditorTab];
-    if (saved) {
-      this._restoreForm(saved);
-      this._isFormDirty = true;
-    } else {
+      this._isFormDirty = false;
+      this._statusMsg = '';
+      if (skillsEditorTab !== this._catalogTab) {
+        this._promptSearch = '';
+        this._catalogFilter = 'all'; // filter is tab-local; reset on back/forward
+      }
+      this._catalogTab = skillsEditorTab;
       this._clearForm();
-      this._isEditorOpen = skillsEditorTab === 'memory';
+      this._clearMcpForm();
+      this._isAgentViewTools = false;
+      this._isEditorOpen = skillsEditorTab === TAB_CONTEXT;
+      await this._applyHistoryView(skillsEditorView);
+    } finally {
+      this._historyKey = this._navKey();
+      await this.updateComplete;
+      this._isApplyingHistory = false;
     }
   }
 
@@ -1060,8 +1183,10 @@ class NxSkillsEditor extends LitElement {
       this._setStatus(result.error || 'Failed to upload skill', STATUS_TYPE.ERR);
       return;
     }
-    this._setStatus('Skill uploaded');
+    this._viewingSkillId = null;
+    this._isEditorOpen = false;
     await this._reload();
+    this._setStatus('Skill uploaded');
   }
 
   _openNewMcpEditor() {
@@ -1685,17 +1810,15 @@ class NxSkillsEditor extends LitElement {
     // closed (that also imports + mounts nx-chat), wait for Lit to render, then
     // prefer the shadow-DOM chat and fall back to a document-level one
     // (canvas/browse mount nx-chat at the document level).
-    if (this.chatImportUrl && !this._isChatOpen) await this._toggleChat();
+    if (this.chatUtilsUrl && !this._isChatOpen) await this._toggleChat();
     await this.updateComplete;
-    // The drawer mounts nx-chat (da-agent) or nx-chat-ao (CMA) depending on the
-    // harness, so match either.
-    const chat = this.shadowRoot.querySelector('nx-chat, nx-chat-ao')
-      ?? document.querySelector('nx-chat, nx-chat-ao');
-    if (!chat) {
+    const setPromptEvent = this._chatUtils?.CHAT_EVENT?.SET_PROMPT;
+    if (!this._chatEl || !setPromptEvent) {
       this._setStatus('Chat is not available', STATUS_TYPE.ERR);
       return;
     }
-    chat.setPrompt(prompt, { autoSend: true });
+    // Same contract canvas uses; whichever chat element is mounted handles it.
+    document.dispatchEvent(new CustomEvent(setPromptEvent, { detail: { text: prompt, autoSend: true } }));
     this._setStatus('Sent to chat');
   }
 
@@ -1747,6 +1870,8 @@ class NxSkillsEditor extends LitElement {
       this._mcpHeaders = [];
       this._editingMcpKey = null;
       this._clearDirty();
+      this._clearMcpForm();
+      this._isEditorOpen = false;
       this._setStatus(isUpdate ? 'MCP server updated' : 'MCP server registered');
     }
     this._isSaveBusy = false;
@@ -1764,8 +1889,12 @@ class NxSkillsEditor extends LitElement {
       this._setStatus(result.error || 'Failed to remove MCP server', STATUS_TYPE.ERR);
       return;
     }
-    if (this._editingMcpKey === key) this._closeEditor();
+    if (this._editingMcpKey === key || this._viewingMcpServerId === key) {
+      this._clearMcpForm();
+      this._isEditorOpen = false;
+    }
     await this._reload();
+    this._setStatus('MCP server removed');
   }
 
   async _onRetryMcpTools() {
@@ -1896,6 +2025,16 @@ class NxSkillsEditor extends LitElement {
     this._viewingPluginName = ref;
     this._catalogTab = 'marketplace';
     this._isEditorOpen = true;
+    this._loadPluginSkills(ref);
+  }
+
+  async _loadPluginSkills(ref) {
+    if (this._pluginSkills[ref]?.ok || this._pluginSkills[ref]?.loading) return;
+    const view = mergeMarketplacePluginView(ref, this._plugins, this._marketplaceCatalog);
+    if (!view) return;
+    this._pluginSkills = { ...this._pluginSkills, [ref]: { loading: true, skills: [] } };
+    const result = await fetchMarketplacePluginSkills(view);
+    this._pluginSkills = { ...this._pluginSkills, [ref]: { ...result, loading: false } };
   }
 
   _openMarketplaceTab() {
@@ -2131,13 +2270,8 @@ class NxSkillsEditor extends LitElement {
       catalogFilter: this._catalogFilter,
       isChatOpen: this._isChatOpen,
       chatAgentId: this.chatAgentId,
-      chatCma: isSkillsBackendCma(),
+      chatEl: this._chatEl,
       marketplaceAvailable: this._marketplaceAvailable,
-      // `{ key, harness }` is the da-nx nx-chat-ao contract.
-      chatHarnessConfig: {
-        key: this._org && this._site ? `${this._org}/${this._site}` : null,
-        harness: isSkillsBackendCma() ? 'cma' : 'coworker',
-      },
       isEditorOpen: this._isEditorOpen,
       isFormDirty: this._isFormDirty,
       isFormEdit: this._isFormEdit,
@@ -2164,6 +2298,7 @@ class NxSkillsEditor extends LitElement {
       marketplaceSourceBusy: this._marketplaceSourceBusy,
       canManageSources: this._canManageSources,
       viewingPluginName: this._viewingPluginName,
+      pluginSkills: this._pluginSkills,
       pluginBusyRef: this._pluginBusyRef,
       agentRows: this._agentRows,
       mcpRows: this._mcpRows,

@@ -162,109 +162,87 @@ describe('NxSkillsEditor._reload — CMA harness detection', () => {
     expect(calls.some((c) => c.u.includes('/api/v1/mcp-servers'))).to.be.false;
   });
 
-  // ─── chat harness selection (legacy da-agent must keep working) ──────────
-  const CHAT_URL = 'https://da.live/nx2/blocks/chat/chat.js';
-  const CHAT_AO_URL = 'https://da.live/nx2/blocks/chat-ao/chat-ao.js';
-
-  // The stub LitElement does no attribute↔property reflection, so set the
-  // import-url properties directly. _isChatOpen stays false (element never
-  // connected), so _reload's finally does NOT trigger a real dynamic import of
-  // the external da.live URL — we only assert the selection logic.
-  function makeChatEditor(org, site) {
-    const el = makeEditor(org, site);
-    el._isChatOpen = false; // guard: keep _reload's finally from importing a real URL
-    el.chatImportUrl = CHAT_URL;
-    el.chatAoImportUrl = CHAT_AO_URL;
-    return el;
-  }
-
-  it('legacy: with no CMA flag, the drawer selects the da-agent chat URL', async () => {
-    stubFetch({ orgFlags: [], siteFlags: [] });
-    const el = makeChatEditor('ew-unflagged', 'site-chat-1');
-
-    await el._reload();
-
-    expect(el._activeChatImportUrl()).to.equal(CHAT_URL);
-    expect(el._buildViewModel().chatHarnessConfig.harness).to.equal('coworker');
-  });
-
-  it('CMA: the drawer selects nx-chat-ao and passes { key, harness: "cma" } in harnessConfig', async () => {
-    stubFetch({ orgFlags: [], siteFlags: [{ key: 'ew.coworker', value: 'cma' }] });
-    const el = makeChatEditor('ew-site-flagged', 'site-chat-2');
-
-    await el._reload();
-
-    expect(el._activeChatImportUrl()).to.equal(CHAT_AO_URL);
-    const cfg = el._buildViewModel().chatHarnessConfig;
-    expect(cfg.key).to.equal('ew-site-flagged/site-chat-2');
-    expect(cfg.harness).to.equal('cma');
-  });
-
-  it('a legacy ew.altHarness value does NOT select the chat-ao harness (#192 - the flag is gone)', async () => {
-    stubFetch({ orgFlags: [], siteFlags: [{ key: 'ew.altHarness', value: 'cma-key' }] });
-    const el = makeChatEditor('ew-legacy-site', 'site-chat-2b');
-
-    await el._reload();
-
-    expect(el._activeChatImportUrl()).to.equal(CHAT_URL);
-    const cfg = el._buildViewModel().chatHarnessConfig;
-    expect(cfg.harness).to.equal('coworker');
-    expect(cfg.altHarness).to.equal(undefined);
-    expect(cfg.activationKey).to.equal(undefined);
-  });
-
-  it('falls back to the da-agent chat URL when no chat-ao URL is provided', async () => {
-    stubFetch({ orgFlags: [], siteFlags: [{ key: 'ew.coworker', value: 'cma' }] });
-    const el = makeEditor('ew-site-flagged', 'site-chat-3');
-    el._isChatOpen = false;
-    el.chatImportUrl = CHAT_URL; // chatAoImportUrl intentionally unset
-
-    await el._reload();
-
-    expect(el._activeChatImportUrl()).to.equal(CHAT_URL);
-  });
 });
 
 /**
- * Pure regression guard for the drawer branching: the legacy da-agent path
- * must keep mounting <nx-chat>, and only the CMA harness mounts <nx-chat-ao>.
- * da-lit is stubbed (html -> { strings, values }), so flatten the template to
- * text and assert on the tag it renders.
+ * The drawer chat is mounted exactly like da-live canvas/browse: import da-nx's
+ * nx2/utils/chat.js and mount whatever loadChat() returns (it owns nx-chat vs
+ * nx-chat-ao and the harness). A data: URL module stands in for da-nx here.
  */
-describe('renderChatDrawer — harness branching', () => {
-  function flattenTemplate(node) {
-    if (node == null || typeof node === 'boolean' || typeof node === 'function') return '';
-    if (typeof node === 'string' || typeof node === 'number') return String(node);
-    if (Array.isArray(node)) return node.map(flattenTemplate).join('');
-    if (node.strings) {
-      return node.strings.reduce((acc, s, i) => acc + s + flattenTemplate(node.values[i]), '');
+describe('NxSkillsEditor — chat via da-nx loadChat()', () => {
+  const FAKE_CHAT_UTILS = `data:text/javascript,${encodeURIComponent(`
+    export const CHAT_EVENT = { SET_PROMPT: 'nx-set-prompt' };
+    export const calls = [];
+    export async function loadChat(opts) {
+      calls.push(opts);
+      const el = document.createElement('div');
+      el.className = 'fake-chat';
+      return el;
     }
-    return '';
+  `)}`;
+
+  function makeEditor(org, site) {
+    const el = document.createElement('nx-skills-editor');
+    el._hash = { value: { org, site } };
+    el.chatUtilsUrl = FAKE_CHAT_UTILS;
+    el.chatAgentId = 'skills-engineer';
+    return el;
   }
 
-  const baseVm = {
-    isChatOpen: true,
-    chatAgentId: 'skills-engineer',
-    chatHarnessConfig: { key: 'org/site', harness: 'cma' },
-    onToggleChat() {},
-  };
-
-  it('mounts the legacy da-agent nx-chat when CMA is off', () => {
-    const out = flattenTemplate(renderChatDrawer({ ...baseVm, chatCma: false }));
-    expect(out).to.include('<nx-chat ');
-    expect(out).to.not.include('nx-chat-ao');
+  it('mounts the element loadChat() returns, with the org/site context and agent id', async () => {
+    const el = makeEditor('org-a', 'site-a');
+    await el._ensureChatLoaded();
+    const { calls } = await import(FAKE_CHAT_UTILS);
+    expect(calls.at(-1)).to.deep.equal({ context: { org: 'org-a', site: 'site-a' } });
+    expect(el._chatEl.className).to.equal('fake-chat');
+    expect(el._chatEl.getAttribute('agent-id')).to.equal('skills-engineer');
   });
 
-  it('mounts nx-chat-ao when CMA is on', () => {
-    const out = flattenTemplate(renderChatDrawer({ ...baseVm, chatCma: true }));
-    expect(out).to.include('nx-chat-ao');
+  it('creates the chat once per org/site and again when it changes', async () => {
+    const el = makeEditor('org-b', 'site-b');
+    const { calls } = await import(FAKE_CHAT_UTILS);
+    const before = calls.length;
+    await el._ensureChatLoaded();
+    await el._ensureChatLoaded();
+    expect(calls.length - before).to.equal(1);
+    el._hash = { value: { org: 'org-b', site: 'site-c' } };
+    await el._ensureChatLoaded();
+    expect(calls.length - before).to.equal(2);
+    expect(calls.at(-1).context.site).to.equal('site-c');
   });
 
-  it('mounts no chat element while the drawer is closed (either harness)', () => {
-    const legacyClosed = flattenTemplate(renderChatDrawer({ ...baseVm, isChatOpen: false, chatCma: false }));
-    const cmaClosed = flattenTemplate(renderChatDrawer({ ...baseVm, isChatOpen: false, chatCma: true }));
-    expect(legacyClosed).to.not.include('<nx-chat');
-    expect(cmaClosed).to.not.include('<nx-chat');
+  it('sends a prompt via the nx-set-prompt document event (same contract as canvas)', async () => {
+    const el = makeEditor('org-d', 'site-d');
+    el._isChatOpen = true;
+    await el._ensureChatLoaded();
+    el._formPromptBody = 'Summarize this page';
+    el._setStatus = () => {}; // toast needs real Lit; not under test here
+    const received = [];
+    const listener = (e) => received.push(e.detail);
+    document.addEventListener('nx-set-prompt', listener);
+    await el._onRunPrompt();
+    document.removeEventListener('nx-set-prompt', listener);
+    expect(received).to.deep.equal([{ text: 'Summarize this page', autoSend: true }]);
+  });
+});
+
+describe('renderChatDrawer', () => {
+  function values(node) {
+    if (node == null || typeof node !== 'object') return [];
+    if (Array.isArray(node)) return node.flatMap(values);
+    if (node.values) return [...node.values, ...node.values.flatMap(values)];
+    return [];
+  }
+
+  const chatEl = document.createElement('div');
+  const baseVm = { chatEl, onToggleChat() {} };
+
+  it('renders the loadChat() element while the drawer is open', () => {
+    expect(values(renderChatDrawer({ ...baseVm, isChatOpen: true }))).to.include(chatEl);
+  });
+
+  it('renders no chat while the drawer is closed', () => {
+    expect(values(renderChatDrawer({ ...baseVm, isChatOpen: false }))).to.not.include(chatEl);
   });
 });
 
@@ -364,6 +342,36 @@ describe('NxSkillsEditor — Marketplace tab (list + detail)', () => {
 
 // ─── Marketplace plugin detail render (name/description/source + Adobe logo) ────
 describe('renderMarketplacePluginDetail', () => {
+  // Templates whose static strings contain `marker`; same `strings` object => Lit reuses the DOM node.
+  function findTemplates(node, marker, out = []) {
+    if (Array.isArray(node)) node.forEach((n) => findTemplates(n, marker, out));
+    else if (node && node.strings) {
+      if (node.strings.join('').includes(marker)) out.push(node);
+      node.values.forEach((v) => findTemplates(v, marker, out));
+    }
+    return out;
+  }
+
+  it('announces the skills loading/error/empty states from one persistent status node', () => {
+    const statusFor = (pluginSkills) => {
+      const tpl = findTemplates(renderMarketplacePluginDetail(detailVm({ pluginSkills })), 'role="status"');
+      expect(tpl, 'exactly one status node').to.have.length(1);
+      return tpl[0];
+    };
+    const loading = statusFor({ web: { loading: true, skills: [] } });
+    const failed = statusFor({ web: { ok: false, loading: false, skills: [] } });
+    const empty = statusFor({ web: { ok: true, loading: false, skills: [] } });
+    const listed = statusFor({ web: { ok: true, loading: false, skills: [{ name: 'a', description: '' }] } });
+
+    // Same call site in every state, and it is the section template itself (not a per-state child).
+    [failed, empty, listed].forEach((t) => expect(t.strings).to.equal(loading.strings));
+    expect(loading.strings.join('')).to.include('plugin-detail-skills');
+
+    expect(loading.values).to.include('Loading skills…');
+    expect(failed.values).to.include('Couldn\'t load this plugin\'s skills. Try again later.');
+    expect(empty.values).to.include('This plugin doesn\'t ship any skills.');
+    expect(listed.values).to.include(''); // hidden while the list shows
+  });
   // String-flatten a lit-stub template (same approach as the chat-drawer tests).
   function flatten(node) {
     if (node == null || typeof node === 'boolean' || typeof node === 'function') return '';
@@ -491,5 +499,239 @@ describe('NxSkillsEditor — MCP harness snapshot', () => {
     const el = makeEditor('old-org', 'old-site');
     expect(el._restoreDataSnapshot()).to.equal(true);
     expect(el._mcpCma).to.equal(null);
+  });
+});
+
+describe('resolveChatUrl (mirrors da-live getNx)', () => {
+  let resolveChatUrl;
+  before(async () => { ({ resolveChatUrl } = await import('../../blocks/skills/skills.js')); });
+  const at = (href) => new URL(href);
+  const P = '/nx2/utils/chat.js';
+
+  it('prod host without ?nx uses da.live', () => {
+    expect(resolveChatUrl(P, at('https://da.live/apps/skills'))).to.equal(`https://da.live${P}`);
+  });
+  it('non-prod host without ?nx uses the main da-nx branch', () => {
+    expect(resolveChatUrl(P, at('http://localhost:3000/apps/skills'))).to.equal(`https://main--da-nx--adobe.aem.live${P}`);
+    expect(resolveChatUrl(P, at('https://main--da-live--adobe.aem.page/apps/skills'))).to.equal(`https://main--da-nx--adobe.aem.live${P}`);
+  });
+  it('?nx=local uses localhost:6456 and ?nx=<branch> that branch', () => {
+    expect(resolveChatUrl(P, at('http://localhost:3000/x?nx=local'))).to.equal(`http://localhost:6456${P}`);
+    expect(resolveChatUrl(P, at('https://da.live/x?nx=feat-a'))).to.equal(`https://feat-a--da-nx--adobe.aem.live${P}`);
+  });
+  it('ignores an unsafe ?nx value', () => {
+    expect(resolveChatUrl(P, at('https://da.live/x?nx=evil.com/%2F'))).to.equal(`https://da.live${P}`);
+  });
+  it('an unsafe ?nx value on a non-prod host falls back to the main da-nx branch', () => {
+    expect(resolveChatUrl(P, at('http://localhost:3000/x?nx=evil.com/%2F'))).to.equal(`https://main--da-nx--adobe.aem.live${P}`);
+  });
+});
+
+/**
+ * Browser history (Back/Forward) for in-app navigation: _navView describes the
+ * open detail, _syncHistory pushes one entry per change (or steps back when an
+ * in-app close returns to the entry we came from), and _onPopstate replays a
+ * popped entry through the same _applyNavView used by the sessionStorage
+ * restore. Only items that still exist are reopened.
+ */
+describe('NxSkillsEditor — browser history', () => {
+  let savedState;
+  let pushed;
+  let backCalls;
+
+  function makeEditor() {
+    const el = document.createElement('nx-skills-editor');
+    el.attachShadow({ mode: 'open' }); // real Lit does this; _captureTriggerSelector reads shadowRoot
+    el._hash = { value: { org: 'org-h', site: 'site-h' } };
+    el._loadedKey = 'org-h/site-h';
+    el._skills = { alpha: '---\nname: alpha\n---\n' }; // body present: _ensureSkillBody won't fetch
+    el._prompts = [{ title: 'Summarize', prompt: 'Summarize this page' }];
+    el._mcpRows = [{ key: 'github', url: 'https://mcp.example/mcp' }];
+    el._builtinMcpServers = [{ id: 'aem' }];
+    return el;
+  }
+
+  const popstate = (state) => ({ state: { ...state } });
+
+  beforeEach(() => {
+    savedState = history.state;
+    pushed = [];
+    backCalls = 0;
+    history.pushState = (state) => { pushed.push(state); };
+    history.back = () => { backCalls += 1; };
+    history.replaceState({}, '');
+    sessionStorage.removeItem('da-skills-editor-nav:org-h/site-h');
+  });
+
+  afterEach(() => {
+    delete history.pushState; // drop the own-property stubs; the prototype methods take over again
+    delete history.back;
+    history.replaceState(savedState, '');
+    sessionStorage.removeItem('da-skills-editor-nav:org-h/site-h');
+  });
+
+  it('_navView describes the open detail per tab, and null on the list', () => {
+    const el = makeEditor();
+    expect(el._navView()).to.equal(null);
+
+    el._onViewSkill('alpha');
+    expect(el._navView()).to.deep.equal({ type: 'skill-view', id: 'alpha' });
+
+    el._onViewMcpTools('aem');
+    expect(el._navView()).to.deep.equal({ type: 'mcp-view', id: 'aem' });
+
+    el._onEditMcp(el._mcpRows[0]);
+    expect(el._navView()).to.deep.equal({ type: 'mcp-edit', id: 'github' });
+
+    el._clearForm();
+    el._onViewPlugin('web');
+    expect(el._navView()).to.deep.equal({ type: 'plugin-view', id: 'web' });
+
+    el._clearForm();
+    el._catalogTab = 'prompts';
+    el._isEditorOpen = true;
+    expect(el._navView()).to.deep.equal({ type: 'new' });
+  });
+
+  it('_syncHistory pushes one entry per navigation change, carrying the previous key', () => {
+    const el = makeEditor();
+    el._historyKey = el._navKey();
+    const listKey = el._historyKey;
+
+    el._onViewSkill('alpha');
+    el._syncHistory();
+    el._syncHistory(); // same view: no duplicate entry
+
+    expect(pushed).to.have.length(1);
+    expect(pushed[0]).to.include({ skillsEditorTab: 'skills', skillsEditorPrev: listKey });
+    expect(pushed[0].skillsEditorView).to.deep.equal({ type: 'skill-view', id: 'alpha' });
+    expect(backCalls).to.equal(0);
+  });
+
+  it('_syncHistory steps back instead of pushing when an in-app close returns to the previous entry', () => {
+    const el = makeEditor();
+    el._historyKey = el._navKey();
+    const listKey = el._historyKey;
+    el._onViewSkill('alpha');
+    el._syncHistory();
+    // The browser is now on the pushed entry.
+    history.replaceState(pushed[0], '');
+
+    el._isEditorOpen = false; // in-app "back" to the list
+    el._viewingSkillId = null;
+    el._syncHistory();
+
+    expect(backCalls).to.equal(1);
+    expect(pushed).to.have.length(1);
+    expect(el._historyKey).to.equal(listKey);
+  });
+
+  it('Back/Forward replays a detail view through _applyNavView', async () => {
+    const el = makeEditor();
+    await el._onPopstate(popstate({ skillsEditorTab: 'skills', skillsEditorView: { type: 'skill-view', id: 'alpha' } }));
+    expect(el._catalogTab).to.equal('skills');
+    expect(el._isEditorOpen).to.equal(true);
+    expect(el._viewingSkillId).to.equal('alpha');
+
+    await el._onPopstate(popstate({ skillsEditorTab: 'mcps', skillsEditorView: { type: 'mcp-edit', id: 'github' } }));
+    expect(el._catalogTab).to.equal('mcps');
+    expect(el._editingMcpKey).to.equal('github');
+    expect(el._viewingSkillId).to.equal(null); // previous detail cleared
+
+    await el._onPopstate(popstate({ skillsEditorTab: 'skills', skillsEditorView: null }));
+    expect(el._isEditorOpen).to.equal(false); // list
+    expect(el._editingMcpKey).to.equal(null);
+  });
+
+  it('Back to an item deleted since lands on the list', async () => {
+    const el = makeEditor();
+    await el._onPopstate(popstate({ skillsEditorTab: 'skills', skillsEditorView: { type: 'skill-view', id: 'gone' } }));
+    expect(el._catalogTab).to.equal('skills');
+    expect(el._isEditorOpen).to.equal(false);
+    expect(el._viewingSkillId).to.equal(null);
+
+    await el._onPopstate(popstate({ skillsEditorTab: 'mcps', skillsEditorView: { type: 'mcp-view', id: 'unknown' } }));
+    expect(el._isEditorOpen).to.equal(false);
+    expect(el._viewingMcpServerId).to.equal(null);
+  });
+
+  it('keeps an unsaved draft across Back/Forward and drops a blank "new" form', async () => {
+    const el = makeEditor();
+    el._catalogTab = 'prompts';
+    el._isEditorOpen = true;
+    el._formPromptTitle = 'my draft';
+    el._isFormDirty = true;
+
+    // Leaving snapshots the draft...
+    await el._onPopstate(popstate({ skillsEditorTab: 'skills', skillsEditorView: null }));
+    expect(el._dirtyForms.prompts.formPromptTitle).to.equal('my draft');
+    expect(el._formPromptTitle).to.equal('');
+
+    // ...and Forward to the "new" entry restores it.
+    await el._onPopstate(popstate({ skillsEditorTab: 'prompts', skillsEditorView: { type: 'new' } }));
+    expect(el._isEditorOpen).to.equal(true);
+    expect(el._isFormDirty).to.equal(true);
+    expect(el._formPromptTitle).to.equal('my draft');
+
+    // A "new" entry with no draft lands on the list.
+    await el._onPopstate(popstate({ skillsEditorTab: 'mcps', skillsEditorView: { type: 'new' } }));
+    expect(el._isEditorOpen).to.equal(false);
+  });
+
+  it('ignores hidden tabs and entries that match the current view', async () => {
+    const el = makeEditor();
+    await el._onPopstate(popstate({ skillsEditorTab: 'memory', skillsEditorView: null }));
+    expect(el._catalogTab).to.not.equal('memory');
+
+    el._onViewSkill('alpha');
+    const before = el._navKey();
+    await el._onPopstate(popstate({ skillsEditorTab: 'skills', skillsEditorView: { type: 'skill-view', id: 'alpha' } }));
+    expect(el._navKey()).to.equal(before);
+    expect(el._historyKey).to.equal(before);
+  });
+
+  it('updated() does not push history while a popped entry is being replayed', () => {
+    const el = makeEditor();
+    el._isHistoryReady = true;
+    el._historyKey = el._navKey();
+    el._onViewSkill('alpha'); // nav changed since the last entry
+
+    el._isApplyingHistory = true;
+    el.updated(new Map());
+    expect(pushed).to.have.length(0);
+
+    el._isApplyingHistory = false;
+    el.updated(new Map());
+    expect(pushed).to.have.length(1);
+  });
+
+  it('a reload restores the same detail from sessionStorage (shared item types with history)', async () => {
+    const saver = makeEditor();
+    saver._onEditMcp(saver._mcpRows[0]);
+    saver._saveNavState();
+    const saved = JSON.parse(sessionStorage.getItem('da-skills-editor-nav:org-h/site-h'));
+    expect(saved).to.include({ tab: 'mcps', itemType: 'mcp-edit', itemId: 'github' });
+
+    const reloaded = makeEditor();
+    await reloaded._restoreNavState();
+    expect(reloaded._catalogTab).to.equal('mcps');
+    expect(reloaded._editingMcpKey).to.equal('github');
+
+    // The same saved item, removed since, lands on the list.
+    const removed = makeEditor();
+    removed._mcpRows = [];
+    await removed._restoreNavState();
+    expect(removed._catalogTab).to.equal('mcps');
+    expect(removed._isEditorOpen).to.equal(false);
+  });
+
+  it('a tab saved before NAV_VIEW (itemType "mcp") still reopens the edit form', async () => {
+    sessionStorage.setItem('da-skills-editor-nav:org-h/site-h', JSON.stringify({
+      tab: 'mcps', editorOpen: true, itemType: 'mcp', itemId: 'github',
+    }));
+    const el = makeEditor();
+    await el._restoreNavState();
+    expect(el._editingMcpKey).to.equal('github');
+    expect(el._isEditorOpen).to.equal(true);
   });
 });
