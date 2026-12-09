@@ -478,6 +478,30 @@ describe('optional fields', () => {
       [true, 'append'], [true, 'append'], [true, 'append'],
     ]);
   });
+  describe('single-field templates with an empty live cell', () => {
+    const kinds = {
+      image: '<picture><img src="/t.png"></picture>',
+      heading: '<h2>Heading</h2>',
+      list: '<ul><li>One</li></ul>',
+      link: '<p><a href="/cta">CTA</a></p>',
+    };
+    Object.entries(kinds).forEach(([kind, content]) => it(`shows a ${kind} as absent with an Add insertion point`, () => {
+      const template = describeBlock({ html: `<table><tr><td>hero</td></tr><tr><td>${content}</td></tr></table>` });
+      const single = buildBlockFieldDefinitions({ template, item: { fields: metadata('<tr><td>Fields</td></tr><tr><td><p>Field</p></td></tr>') } });
+      [' ', ''].forEach((cell) => {
+        const [field] = resolveBlockFields(describeBlock({ html: `<table><tr><td>hero</td></tr><tr><td>${cell}</td></tr></table>` }), single);
+        expect(field).to.include({ absent: true, error: '', readOnly: true, target: null });
+        expect(field.insert).to.deep.equal({ rowIndex: 0, cellIndex: 0, fieldIndex: 0, position: 'append' });
+      });
+    }));
+    it('keeps a bare-cell template field editable in an empty cell', () => {
+      const template = describeBlock({ html: '<table><tr><td>hero</td></tr><tr><td>Green</td></tr></table>' });
+      const single = buildBlockFieldDefinitions({ template, item: { fields: metadata('<tr><td>Fields</td></tr><tr><td>Color</td></tr>') } });
+      const [field] = resolveBlockFields(describeBlock({ html: '<table><tr><td>hero</td></tr><tr><td></td></tr></table>' }), single);
+      expect(field).to.include({ error: '', readOnly: false, value: '' });
+      expect(field.absent).to.equal(undefined);
+    });
+  });
   it('keeps the mismatch error when actual fields cannot be aligned in order', () => {
     const block = describeBlock({
       html: `<table><tr><td colspan="2">slideshow hero</td></tr><tr><td>${image}</td><td>${cta('First')}<h1>Late heading</h1></td></tr></table>`,

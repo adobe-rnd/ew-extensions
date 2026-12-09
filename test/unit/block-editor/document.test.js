@@ -476,6 +476,21 @@ describe('block editor live HTML replacement adapter', () => {
     });
     expect(live).to.include('<div class="hero"><div><div><p>Body</p></div></div></div>');
   });
+  it('adds a single template field into an empty live cell', async () => {
+    const fields = document.createElement('table');
+    fields.innerHTML = '<tr><td>Fields</td></tr><tr><td><p>Field</p></td></tr>';
+    const kinds = ['<picture><img src="/t.png"></picture>', '<h2>Heading</h2>', '<ul><li>One</li></ul>', '<p><a href="/cta">CTA</a></p>'];
+    for (const content of kinds) {
+      const template = `<table><tr><td>hero</td></tr><tr><td>${content}</td></tr></table>`;
+      live = '<main><div><div class="hero"><div><div></div></div></div></div></main>';
+      select();
+      const [field] = resolveBlockFields(latest().blocks[0], buildBlockFieldDefinitions({ template: describeBlock({ html: template }), item: { fields } }));
+      await apply({
+        type: 'insertField', target: { ...latest().selectedBlock, ...field.insert }, template, source: field.templateTarget,
+      });
+      expect(live).to.include(`<div class="hero"><div><div>${content}</div></div></div>`);
+    }
+  });
   describe('inserting absent fields across blockquote boundaries', () => {
     const addField = async (template, labels, cell, label) => {
       const fields = document.createElement('table');

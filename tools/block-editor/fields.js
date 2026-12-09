@@ -16,6 +16,8 @@ export const fieldSignature = (field) => (field?.type === 'text' ? [
   ...(field.href !== undefined ? ['link'] : []),
 ].join(':') : field?.type);
 
+const isBareCell = (field) => /^T[DH]$/.test(field.tagName || '');
+
 function alignFields(fields, signatures) {
   const aligned = [];
   let next = 0;
@@ -84,6 +86,7 @@ export function buildBlockFieldDefinitions(match, { multi = false, includeIgnore
           fieldIndex,
           type: fields[fieldIndex].type,
           signature: fieldSignature(fields[fieldIndex]),
+          templateTagName: fields[fieldIndex].tagName,
           cellSignatures: fields.map(fieldSignature),
           templateTarget: fields[fieldIndex].target,
           multiline: fields[fieldIndex].multiline,
@@ -105,12 +108,14 @@ export function resolveBlockFields(block, definitions, { itemIndex = 0 } = {}) {
     const rowIndex = definition.multi ? itemIndex : definition.rowIndex;
     const row = block.rows[rowIndex];
     const cell = row?.cells[definition.cellIndex];
-    const fields = matchFieldCount(cell?.fields || [], definition.fieldCount);
+    const content = cell?.fields || [];
+    const emptyCell = content.length === 1 && isBareCell(content[0]) && !content[0].value.trim()
+      && !isBareCell({ tagName: definition.templateTagName });
+    const fields = emptyCell ? [] : matchFieldCount(content, definition.fieldCount);
     const shape = (definition.multi || block.rows.length === definition.rowCount)
       && row?.cells.length === definition.cellCount;
-    const emptyCell = fields.length === 1 && /^T[DH]$/.test(fields[0].tagName || '') && !fields[0].value;
     const aligned = shape && definition.cellSignatures && fields.length < definition.fieldCount
-      ? alignFields(emptyCell ? [] : fields, definition.cellSignatures) : null;
+      ? alignFields(fields, definition.cellSignatures) : null;
     const field = aligned ? aligned[definition.fieldIndex] : fields[definition.fieldIndex];
     if (aligned && !field) {
       return {

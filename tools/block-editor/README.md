@@ -126,6 +126,8 @@ heading and a link shows **Heading** and **CTA**, and shows **Subheading** as
 template at its position in the cell. A field that is quoted in the template is
 added inside a blockquote, joining an adjacent one or creating it; a field that is
 not quoted is added outside blockquotes, splitting one if needed.
+An empty cell shows all of its template's fields as **Not in this item**, unless
+the template cell holds bare text without a paragraph.
 
 When a cell has as many fields as the template, fields are matched by position,
 as before. If a cell's content cannot be matched in order, its fields are shown
