@@ -15,6 +15,7 @@ import {
   removePersonalSkillSource,
   markSkillDeleted,
   setSkillsBackend,
+  setSkillsSite,
   isSkillsBackendCma,
   resolveCmaHarness,
   fetchMcpServersFromBridge,
@@ -675,6 +676,7 @@ class NxSkillsEditor extends LitElement {
       const ewFlags = await fetchEwFlags(this._org, this._site, configResult);
       const cma = await resolveCmaHarness(ewFlags);
       setSkillsBackend({ cma });
+      setSkillsSite(this._org, this._site);
       this._marketplaceAvailable = cma;
 
       const permKey = `${this._org}/${this._site}`;

@@ -560,6 +560,18 @@ export function setSkillsBackend({ cma } = {}) {
   cmaEnabled = cma === true;
 }
 
+// Site the editor is open on; sent as x-site so the bridge can attribute
+// skill/MCP changes to it (claudebridge #528, verified server-side against DA).
+let skillsSite = null;
+
+export function setSkillsSite(org, site) {
+  skillsSite = org && site ? `${org}/${site}` : null;
+}
+
+function siteHeader(ctx) {
+  return ctx.bridge && ctx.site ? { 'x-site': ctx.site } : {};
+}
+
 // True on the CMA/claudebridge path; false on AO-direct/da-agent.
 export function isSkillsBackendCma() {
   return cmaEnabled;
@@ -650,6 +662,7 @@ async function aoAuthContext() {
     orgId: getImsOrgId(profile?.projectedProductContext),
     userId: profile?.userId,
     bridge: cmaEnabled,
+    site: skillsSite,
     base: cmaEnabled
       ? BRIDGE_HTTP_BASE
       : (AO_HTTP_BASE[aoEnv()] || AO_HTTP_BASE.stage),
@@ -665,6 +678,7 @@ export async function fetchSkillsFromAo() {
       'x-tenant-id': ctx.orgId,
     };
     if (ctx.bridge) headers['x-user-id'] = ctx.userId || '';
+    Object.assign(headers, siteHeader(ctx));
     const resp = await fetch(`${ctx.base}/api/v1/skills?manifest_id=${AO_MANIFEST_ID}`, { headers });
     if (!resp.ok) return null;
     return parseAoSkillsResponse(await resp.json());
@@ -689,6 +703,7 @@ export async function fetchMcpServersFromBridge() {
         authorization: `Bearer ${ctx.token}`,
         'x-tenant-id': ctx.orgId,
         'x-user-id': ctx.userId || '',
+        ...siteHeader(ctx),
       },
     });
     if (!resp.ok) return null;
@@ -774,6 +789,7 @@ export async function fetchSkillFileResultFromAo(skillName, path = 'SKILL.md', s
           authorization: `Bearer ${ctx.token}`,
           'x-tenant-id': ctx.orgId,
           'x-user-id': ctx.userId || '',
+          ...siteHeader(ctx),
         },
       });
       if (!resp.ok) return { content: null, error: true };
@@ -841,6 +857,7 @@ export async function uploadSkillFileToAo(file, scope = 'owner') {
           authorization: `Bearer ${ctx.token}`,
           'x-tenant-id': ctx.orgId,
           'x-user-id': ctx.userId || '',
+          ...siteHeader(ctx),
         },
         body: form,
       });
@@ -940,6 +957,7 @@ export async function removePersonalSkillSource(id, skillId = null) {
           authorization: `Bearer ${ctx.token}`,
           'x-tenant-id': ctx.orgId,
           'x-user-id': ctx.userId || '',
+          ...siteHeader(ctx),
         },
       });
       if (!resp.ok) return { ok: false, error: `Delete failed (${resp.status})` };
@@ -953,6 +971,7 @@ export async function removePersonalSkillSource(id, skillId = null) {
     authorization: `Bearer ${ctx.token}`,
     'x-tenant-id': ctx.orgId,
     'x-user-id': ctx.userId || '',
+    ...siteHeader(ctx),
   };
   try {
     const getResp = await fetch(`${ctx.base}/api/v1/overrides/user`, { headers });
@@ -998,6 +1017,7 @@ export async function updateSkillOnAo(skillId, body, displayTitle) {
         authorization: `Bearer ${ctx.token}`,
         'x-tenant-id': ctx.orgId,
         'x-user-id': ctx.userId || '',
+        ...siteHeader(ctx),
       },
       body: form,
     });
@@ -1333,6 +1353,7 @@ function bridgeHeaders(ctx) {
     authorization: `Bearer ${ctx.token}`,
     'x-tenant-id': ctx.orgId,
     'x-user-id': ctx.userId || '',
+    ...siteHeader(ctx),
   };
 }
 
