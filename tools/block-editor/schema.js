@@ -2,11 +2,11 @@ import { normalizeBlockName } from './fields.js';
 
 // required/min/max/severity are validation rules; they stay absent until a valid cell sets them.
 const SETTINGS = [
-  'type', 'help', 'placeholder', 'default', 'options', 'optional', 'required', 'min', 'max', 'severity', 'marks', 'styles',
+  'type', 'help', 'placeholder', 'default', 'options', 'token', 'optional', 'required', 'min', 'max', 'severity', 'marks', 'styles',
 ];
 // `select` and `radio` only choose how a field with an option list is shown.
 // `number` only switches validation to numeric syntax and range; it does not change the control.
-const TYPES = new Set(['text', 'textarea', 'select', 'radio', 'number', 'richtext']);
+const TYPES = new Set(['text', 'textarea', 'select', 'radio', 'boolean', 'number', 'richtext']);
 const SCALARS = new Set(['string', 'number', 'boolean']);
 const FLAGS = new Map([
   ...['true', 'yes', 'y', '1', 'x'].map((value) => [value, true]),
@@ -24,12 +24,17 @@ function parseDecimal(text) {
 export const splitTokens = (text) => (typeof text === 'string'
   ? text.split(',').map((token) => token.trim()).filter(Boolean) : []);
 
+// A comma or closing parenthesis cannot round-trip through `Name (a, b)`.
+const writable = (token) => !token.includes(',') && !token.includes(')');
+const usableToken = (token) => !!normalizeBlockName(token) && writable(token);
+
 const readNumber = (value) => parseDecimal(value)?.toString() ?? '';
 // Rich text `marks`/`styles` are unique lowercase tokens; unknown ones are reported by the editor.
 // A cell of only commas is an empty list: it clears an inherited restriction, allowing everything.
 const readList = (value) => (value.trim() ? [...new Set(splitTokens(value.toLowerCase()))] : '');
 const READERS = {
   type: (value) => (TYPES.has(value.toLowerCase()) ? value.toLowerCase() : ''),
+  token: (value) => (usableToken(value) ? value : ''),
   optional: (value) => FLAGS.get(value.toLowerCase()) ?? '',
   required: (value) => FLAGS.get(value.toLowerCase())?.toString() ?? '',
   min: readNumber,
@@ -98,25 +103,21 @@ function toRule(row, index, name, variants) {
   if (!label || (!named && !blocks.includes('all'))) return null;
   const variant = cells.get('variant');
   const required = tokens(variant);
-  if (required.length ? !required.every((token) => variants.includes(token)) : variant) return null;
-  return { cells, index, label, rank: required.length ? [2, required.length, named] : [named, 0, 0] };
+  if (required.length ? variants && !required.every((token) => variants.includes(token)) : variant) return null;
+  return {
+    cells, index, label, required, rank: required.length ? [2, required.length, named] : [named, 0, 0],
+  };
 }
 
 const compareRules = (a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.rank[2] - b.rank[2]
   || a.index - b.index;
 
-// Later matching rules override only their non-empty, valid columns;
-// an explicit false `optional` clears an inherited true.
-export function resolveFieldSchema(rows, name, variant) {
+function mergeRules(rules) {
   const schema = new Map();
-  const block = normalizeBlockName(name);
-  if (!Array.isArray(rows) || !block) return schema;
-  const variants = tokens(variant);
-  const rules = rows.flatMap((row, index) => toRule(row, index, block, variants) ?? []).sort(compareRules);
   for (const { cells, label } of rules) {
     const key = labelKey(label);
     const entry = schema.get(key) ?? schema.set(key, {
-      label, type: '', help: '', placeholder: '', default: '', options: '',
+      label, type: '', help: '', placeholder: '', default: '', options: '', token: '',
     }).get(key);
     for (const setting of SETTINGS) {
       const value = (READERS[setting] ?? String)(cells.get(setting) ?? '');
@@ -124,6 +125,57 @@ export function resolveFieldSchema(rows, name, variant) {
     }
   }
   return schema;
+}
+
+// Later matching rules override only their non-empty, valid columns;
+// an explicit false `optional` clears an inherited true.
+export function resolveFieldSchema(rows, name, variant) {
+  const block = normalizeBlockName(name);
+  if (!Array.isArray(rows) || !block) return new Map();
+  const variants = tokens(variant);
+  return mergeRules(rows.flatMap((row, index) => toRule(row, index, block, variants) ?? []).sort(compareRules));
+}
+
+function project(rules, key, variants, candidate) {
+  const present = new Set([...variants, candidate]);
+  const applicable = rules.filter(({ required }) => required.every((token) => present.has(token)));
+  const entry = mergeRules(applicable).get(key);
+  if (entry?.type !== 'boolean' || normalizeBlockName(entry.token) !== candidate) return null;
+  const writer = applicable.findLast(({ cells }) => usableToken(cells.get('token')));
+  return { entry, writer, first: applicable[0] };
+}
+
+function resolveSwitch(rules, key, candidates, variant) {
+  const variants = tokens(variant);
+  let best = null;
+  for (const candidate of candidates) {
+    const next = project(rules, key, variants, candidate);
+    if (next && (!best || compareRules(next.writer, best.writer) > 0)) best = next;
+  }
+  return best;
+}
+
+// Competing bindings must pick the same token after a toggle, or the switch would flip to another one.
+function isStable(rules, key, candidates, variant, token) {
+  const flipped = replaceTokens(variant, [token], hasToken(variant, token) ? [] : [token]);
+  return hasToken(resolveSwitch(rules, key, candidates, flipped)?.entry.token, token);
+}
+
+/** Each label resolves with only its own token added, so a switch stays available when off. */
+export function getTokenFields(rows, name, variant) {
+  const block = normalizeBlockName(name);
+  if (!Array.isArray(rows) || !block) return [];
+  const rules = rows.flatMap((row, index) => toRule(row, index, block) ?? []).sort(compareRules);
+  const switches = [];
+  for (const [key, labelRules] of Map.groupBy(rules, (rule) => labelKey(rule.label))) {
+    const candidates = new Set(labelRules.map(({ cells }) => cells.get('token'))
+      .filter(usableToken).map(normalizeBlockName));
+    const result = resolveSwitch(labelRules, key, candidates, variant);
+    if (result && (candidates.size < 2 || isStable(labelRules, key, candidates, variant, result.entry.token))) {
+      switches.push(result);
+    }
+  }
+  return switches.sort((a, b) => compareRules(a.first, b.first)).map(({ entry }) => entry);
 }
 
 // `variant: <group>` keys reserve the namespace; anything else is a regular option list.
@@ -151,14 +203,12 @@ function toGroup(cells, block) {
     if (key && !choices.has(key)) choices.set(key, choice);
   }
   if (!choices.size) return null;
-  // A comma or closing parenthesis cannot round-trip through `Name (a, b)`.
-  const writable = ({ value }) => !value.includes(',') && !value.includes(')');
   const all = [...choices.values()];
   return {
     name,
     type: cells.get('type')?.toLowerCase() === 'many' ? 'many' : 'one',
-    options: all.filter(writable),
-    unusable: all.filter((choice) => !writable(choice)),
+    options: all.filter(({ value }) => writable(value)),
+    unusable: all.filter(({ value }) => !writable(value)),
   };
 }
 

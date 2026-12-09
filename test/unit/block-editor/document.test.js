@@ -1,6 +1,7 @@
 import { expect } from '@esm-bundle/chai';
 import { createDocumentActions, describeBlock, MAX_IMAGE_BYTES } from '../../../tools/block-editor/document.js';
 import { EditorSession } from '../../../tools/block-editor/fields.js';
+import { getTokenFields, hasToken, replaceTokens } from '../../../tools/block-editor/schema.js';
 import { configureLibrary, loadBlockLibrary, resetBlockLibraryCache } from '../../../tools/block-editor/library.js';
 
 describe('block editor live HTML replacement adapter', () => {
@@ -670,6 +671,19 @@ describe('block editor live HTML replacement adapter', () => {
       await setVariant('');
       expect(block().className).to.equal('cards');
       expect(rows()).to.deep.equal(body);
+    });
+
+    it('reads a multi-word switch back on after the div write and turns it off again', async () => {
+      select();
+      const fields = [{ block: 'cards', field: 'Full bleed', type: 'boolean', token: 'Full Bleed' }];
+      const toggle = (on) => {
+        const [{ token }] = getTokenFields(fields, 'cards', latest().blocks[0].variant);
+        return setVariant(replaceTokens(latest().blocks[0].variant, [token], on ? [token] : []));
+      };
+      await toggle(true);
+      expect(hasToken(latest().blocks[0].variant, 'Full Bleed')).to.equal(true);
+      await toggle(false);
+      expect(parsed().querySelector('main > div > div[class]').className).to.equal('cards compact');
     });
   });
 });

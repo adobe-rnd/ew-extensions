@@ -19,7 +19,7 @@ import {
 } from './library.js';
 import {
   labelKey, resolveFieldSchema, splitTokens, hasToken, sameTokens, replaceTokens,
-  isVariantGroupRow, getVariantGroups, validateValue,
+  isVariantGroupRow, getVariantGroups, getTokenFields, validateValue,
 } from './schema.js';
 
 const codeBase = new URL('.', import.meta.url).href.replace(/\/$/, '');
@@ -67,6 +67,7 @@ export class EwBlockProperties extends LitElement {
     _variant: { state: true },
     _variantOptions: { state: true },
     _variantGroups: { state: true },
+    _tokenFieldRows: { state: true },
     _isMulti: { state: true },
     _multiTemplateRow: { state: true },
     _itemCount: { state: true },
@@ -603,6 +604,7 @@ export class EwBlockProperties extends LitElement {
     this._variantContext = null;
     this._variantGroups = [];
     this._variantOptions = [];
+    this._tokenFieldRows = [];
     this._variantFocusWatch?.abort();
     this._variantFocusWatch = null;
     this._fieldLoadId = (this._fieldLoadId ?? 0) + 1;
@@ -1655,19 +1657,33 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
       this._variantContext = next;
       this._variantOptions = [];
       this._variantGroups = [];
+      this._tokenFieldRows = [];
     }
     const context = this._variantContext;
     if (!context) return;
     const { org, site, name } = context;
-    const { blocks, options: rows } = await loadBlockLibrary(org, site);
+    const { blocks, options: rows, fields = [] } = await loadBlockLibrary(org, site);
+    if (loadId !== this._variantLoadId || !this._isVariantContextCurrent(context)) return;
+    this._tokenFieldRows = fields;
     const options = await getBlockVariantChoices(blocks, name);
     if (loadId !== this._variantLoadId || !this._isVariantContextCurrent(context)) return;
     this._variantGroups = getVariantGroups(rows, name);
     this._variantOptions = options;
   }
 
-  _legacyVariantValue() {
-    return this._variantOptions?.find((option) => sameTokens(option.value, this._variant))?.value ?? '';
+  // Switch tokens that no legacy option contains: the legacy picker ignores them and keeps them on change.
+  _independentTokens(fields) {
+    return fields.map((entry) => entry.token)
+      .filter((token) => !this._variantOptions.some((option) => hasToken(option.value, token)));
+  }
+
+  _legacyVariant(fields) {
+    const independent = this._independentTokens(fields);
+    return independent.length ? replaceTokens(this._variant, independent) : this._variant;
+  }
+
+  _legacyVariantValue(variant) {
+    return this._variantOptions?.find((option) => sameTokens(option.value, variant))?.value ?? '';
   }
 
   _oneGroupState(group) {
@@ -1713,10 +1729,45 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   _onVariantChange(e, context = this._variantContext) {
-    e.currentTarget.value = this._legacyVariantValue();
+    const fields = getTokenFields(this._tokenFieldRows, this._name, this._variant);
+    e.currentTarget.value = this._legacyVariantValue(this._legacyVariant(fields));
     const value = e.detail?.value;
     if (value !== '' && !this._variantOptions.some((option) => option.value === value)) return undefined;
-    return this._writeVariant(value, e.currentTarget, context);
+    const independent = new Set(this._independentTokens(fields).map(normalizeBlockName));
+    const kept = splitTokens(this._variant).filter((token) => independent.has(normalizeBlockName(token)));
+    return this._writeVariant(kept.length ? replaceTokens(value, [], kept) : value, e.currentTarget, context);
+  }
+
+  _onTokenToggle(event, entry, context, rows) {
+    const control = event.currentTarget;
+    const { checked } = control;
+    control.checked = hasToken(this._variant, entry.token);
+    if (!this._isVariantContextCurrent(context) || rows !== this._tokenFieldRows) return undefined;
+    const current = getTokenFields(rows, this._name, this._variant).some((field) => hasToken(field.token, entry.token)
+      && labelKey(field.label) === labelKey(entry.label));
+    if (!current) return undefined;
+    const value = replaceTokens(this._variant, [entry.token], checked ? [entry.token] : []);
+    return this._writeVariant(value, control, context);
+  }
+
+  _renderTokenFields(fields) {
+    const context = this._variantContext;
+    const rows = this._tokenFieldRows;
+    const disabled = this._disabled || this._documentBusy;
+    return fields.map((entry, index) => {
+      const { describedBy, notes } = this._renderFieldNotes({ key: `switch-${index}`, schema: entry });
+      return html`
+        <div class="nx-form-field ew-block-switch-field">
+          <label class="ew-block-switch">
+            <input type="checkbox" role="switch" .checked=${hasToken(this._variant, entry.token)}
+              ?disabled=${disabled} aria-describedby=${describedBy || nothing}
+              @change=${(event) => this._onTokenToggle(event, entry, context, rows)}>
+            <span class="ew-block-switch-track" aria-hidden="true"></span>
+            <span>${entry.label}</span>
+          </label>
+          ${notes}
+        </div>`;
+    });
   }
 
   _onGroupChange(event, group, context, option) {
@@ -1771,20 +1822,23 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
       </p>` : nothing}`;
   }
 
-  _renderVariantGroups() {
+  _renderVariantGroups(fields) {
     const context = this._variantContext;
-    const known = new Set(this._variantGroups
-      .flatMap((group) => group.options.map((option) => normalizeBlockName(option.value))));
+    const known = new Set([
+      ...this._variantGroups.flatMap((group) => group.options.map((option) => normalizeBlockName(option.value))),
+      ...fields.map((entry) => normalizeBlockName(entry.token)),
+    ]);
     const unknown = splitTokens(this._variant).filter((token) => !known.has(normalizeBlockName(token)));
     return html`
       ${this._variantGroups.map((group, index) => this._renderVariantGroup(group, index, context))}
       ${unknown.length ? html`<p class="ew-block-variant-note">Other tokens (kept): ${unknown.join(', ')}</p>` : nothing}`;
   }
 
-  _renderVariantPicker() {
-    if (this._variantGroups?.length) return this._renderVariantGroups();
+  _renderVariantPicker(fields) {
+    if (this._variantGroups?.length) return this._renderVariantGroups(fields);
     if (!this._variantOptions?.length) return nothing;
-    const value = this._legacyVariantValue();
+    const variant = this._legacyVariant(fields);
+    const value = this._legacyVariantValue(variant);
     const context = this._variantContext;
     return html`
       <div class="nx-form-field ew-pm-control ew-block-variant"
@@ -1797,7 +1851,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
             ...this._variantOptions,
           ]}
           .value=${value}
-          .labelOverride=${this._variant && !value ? this._variant : ''}
+          .labelOverride=${variant && !value ? variant : ''}
           @change=${(event) => this._onVariantChange(event, context)}></nx-picker>
       </div>`;
   }
@@ -1845,6 +1899,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const switchIcon = html`<svg aria-hidden="true" viewBox="0 0 20 20"><use href="${codeBase}/img/icons/s2-icon-switch-20-n.svg#icon"></use></svg>`;
     if (this._hostError) return html`<p class="ew-block-empty" role="status">${this._hostError}</p>`;
     if (!this._session?.snapshot) return html`<p class="ew-block-empty" role="status">Waiting for a live canvas document…</p>`;
+    const tokenFields = getTokenFields(this._tokenFieldRows, this._name, this._variant);
     return html`
       ${!this._hasBlock ? this._renderEditError() : nothing}
       <div class="ew-page-metadata" aria-busy=${!!this._documentBusy}>
@@ -1858,7 +1913,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
               title="Open block library to replace the selected canvas block"
               @click=${this._openBlockLibrary}
               >${html`<span>${this._name}</span>`}${switchIcon}</button>
-          </div>${this._renderValidationSummary()}${this._renderVariantPicker()}${this._renderFields()}${this._renderItems()}
+          </div>${this._renderValidationSummary()}${this._renderVariantPicker(tokenFields)}${this._renderTokenFields(tokenFields)}
+            ${this._renderFields()}${this._renderItems()}
             ${this._libraryError && !OUT_OF_SYNC_ERRORS.has(this._fieldErrorCode) ? html`
               <button type="button" class="nx-form-btn-secondary" ?inert=${this._documentBusy}
                 ?disabled=${this._refreshingLibrary} @click=${this._onRefreshLibrary}>
