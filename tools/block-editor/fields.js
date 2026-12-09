@@ -4,10 +4,11 @@ export const normalizeForSlashMenu = (value) => value?.toLowerCase().trim().repl
 export const targetKey = (target) => JSON.stringify(target);
 export const sameTarget = (a, b) => !!a && !!b && a.attribute === b.attribute && a.index === b.index;
 
-export function matchFieldCount(fields, count) {
+export function matchFieldCount(fields, count, { subset = false } = {}) {
   if (fields.length === count) return fields;
   const content = fields.filter((field) => field.type !== 'text' || field.value);
-  return content.length === count && content.every((field) => field.type === 'image') ? content : fields;
+  const fits = content.length === count || (subset && content.length > 0 && content.length < count);
+  return fits && content.every((field) => field.type === 'image') ? content : fields;
 }
 
 export const fieldSignature = (field) => (field?.type === 'text' ? [
@@ -111,7 +112,7 @@ export function resolveBlockFields(block, definitions, { itemIndex = 0 } = {}) {
     const content = cell?.fields || [];
     const emptyCell = content.length === 1 && isBareCell(content[0]) && !content[0].value.trim()
       && !isBareCell({ tagName: definition.templateTagName });
-    const fields = emptyCell ? [] : matchFieldCount(content, definition.fieldCount);
+    const fields = emptyCell ? [] : matchFieldCount(content, definition.fieldCount, { subset: true });
     const shape = (definition.multi || block.rows.length === definition.rowCount)
       && row?.cells.length === definition.cellCount;
     const aligned = shape && definition.cellSignatures && fields.length < definition.fieldCount

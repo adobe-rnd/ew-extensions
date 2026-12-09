@@ -532,4 +532,31 @@ describe('optional fields', () => {
     ]);
     expect(fields[3].insert).to.deep.equal({ rowIndex: 0, cellIndex: 1, fieldIndex: 0, position: 'after' });
   });
+  describe('image spacers in a cell with optional images', () => {
+    const twoImages = describeBlock({ html: '<table><tr><td>gallery</td></tr><tr><td><picture><img src="/a.png"></picture><picture><img src="/b.png"></picture></td></tr></table>' });
+    const imageFields = buildBlockFieldDefinitions({ template: twoImages, item: { fields: metadata('<tr><td>Fields</td></tr><tr><td><p>Image 1</p><p>Image 2</p></td></tr>') } });
+    const live = (cell) => resolveBlockFields(describeBlock({ html: `<table><tr><td>gallery</td></tr><tr><td>${cell}</td></tr></table>` }), imageFields);
+    const picture = (src) => `<picture><img src="${src}"></picture>`;
+    it('aligns a remaining image surrounded by spacers and adds after it', () => {
+      const plain = live(picture('/live.png'));
+      const spaced = live(`<p></p>${picture('/live.png')}<p></p>`);
+      expect(summary(spaced)).to.deep.equal(summary(plain));
+      expect(summary(spaced)).to.deep.equal([['Image 1', '/live.png'], ['Image 2', 'absent']]);
+      expect(spaced.every((field) => !field.error)).to.equal(true);
+      expect(spaced[0]).to.include({ readOnly: false });
+      expect(spaced[0].target).to.include({ rowIndex: 0, cellIndex: 0, fieldIndex: 1 });
+      expect(spaced[1].insert).to.deep.equal({ rowIndex: 0, cellIndex: 0, fieldIndex: 1, position: 'after' });
+    });
+    it('keeps spacers around the full image count unchanged', () => {
+      const fields = live(`<p></p>${picture('/one.png')}${picture('/two.png')}<p></p>`);
+      expect(summary(fields)).to.deep.equal([['Image 1', '/one.png'], ['Image 2', '/two.png']]);
+      expect(fields.map((field) => field.target.fieldIndex)).to.deep.equal([1, 2]);
+      expect(fields.every((field) => !field.error && !field.absent)).to.equal(true);
+    });
+    it('does not strip empty paragraphs from a cell with real text', () => {
+      const fields = live(`<p></p><p>Caption</p>${picture('/live.png')}`);
+      expect(fields.some((field) => field.absent)).to.equal(false);
+      expect(fields.every((field) => field.error)).to.equal(true);
+    });
+  });
 });
