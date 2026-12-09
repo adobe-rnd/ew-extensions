@@ -1,6 +1,46 @@
 const SESSION_CACHE_KEY = 'brand-visibility:spacecat-session:v1';
 const EXPIRY_LEEWAY_MS = 30_000;
 
+export const DEFAULT_API_BASE_URL = 'https://llmo.experiencecloud.live/api/v1';
+
+// The IMS access token is posted to `${apiBase}/auth/login`, so the API base must
+// never come from an untrusted source (e.g. a crafted `?llmo-api=` link).
+const APPROVED_API_ORIGINS = new Set([
+  'https://llmo.experiencecloud.live',
+  'https://spacecat.experiencecloud.live',
+]);
+const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+function currentPageHostname() {
+  try {
+    return window.location.hostname;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Returns the normalized API base if it targets an approved origin, otherwise null.
+ * Loopback APIs are only accepted when the extension itself is served from
+ * loopback (local development), never from a deployed origin.
+ */
+export function approvedApiBase(apiBase, { pageHostname = currentPageHostname() } = {}) {
+  let url;
+  try {
+    url = new URL(apiBase);
+  } catch {
+    return null;
+  }
+  if (url.username || url.password || url.search || url.hash) return null;
+
+  const isLocalDev = LOOPBACK_HOSTNAMES.has(url.hostname)
+    && LOOPBACK_HOSTNAMES.has(pageHostname)
+    && (url.protocol === 'http:' || url.protocol === 'https:');
+  if (!APPROVED_API_ORIGINS.has(url.origin) && !isLocalDev) return null;
+
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+}
+
 function sessionTokenExpiry(sessionToken) {
   try {
     const [, encodedPayload] = sessionToken.split('.');
@@ -71,10 +111,12 @@ export async function getSpacecatSessionToken(apiBase, accessToken, {
   fetchImpl = fetch,
   storage = defaultSessionStorage(),
   now = Date.now,
+  pageHostname = currentPageHostname(),
 } = {}) {
   if (!accessToken) throw new Error('No Experience Workspace access token is available');
 
-  const normalizedApiBase = apiBase.replace(/\/$/, '');
+  const normalizedApiBase = approvedApiBase(apiBase, { pageHostname });
+  if (!normalizedApiBase) throw new Error('The configured LLMO API endpoint is not approved');
   const accessTokenHash = await fingerprint(accessToken);
   const cached = readCachedSession(storage, normalizedApiBase, accessTokenHash, now);
   if (cached) return cached;
