@@ -102,14 +102,15 @@ page-path detection inside EW before deployment.
 | --- | --- |
 | `site-id` | LLMO site ID; cached in browser local storage. |
 | `page-path` | Override the page path, for example `/example`. |
-| `llmo-api` | Override the API base, including `/api/v1` if required by that server. Defaults to `https://llmo.experiencecloud.live/api/v1`. |
+| `llmo-api` | Override the API base, including `/api/v1` if required by that server. Defaults to `https://llmo.experiencecloud.live/api/v1`. Only `https://llmo.experiencecloud.live` and `https://spacecat.experiencecloud.live` are accepted, plus loopback (`localhost`, `127.0.0.1`) when the extension itself is served from loopback; any other value is rejected. |
 | `token` | Override the IMS access token for development; not a SpaceCat session token. |
 
 Use `token` only for local testing. URL tokens can leak through browser history,
 logs, screenshots, and shared links. Never put one in library configuration,
-source control, or support reports. Only use a trusted `llmo-api` endpoint: the
-extension sends the IMS token to that endpoint's `/auth/login` route. A different
-API origin must allow requests from the extension origin through CORS.
+source control, or support reports. The extension sends the IMS token to the
+`llmo-api` endpoint's `/auth/login` route, so it refuses endpoints outside the
+approved origins in [session-auth.js](session-auth.js). A local API must allow
+requests from the extension origin through CORS.
 
 ## Troubleshooting
 

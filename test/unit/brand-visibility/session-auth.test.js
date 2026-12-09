@@ -1,11 +1,12 @@
 import { expect } from '@esm-bundle/chai';
 import {
+  approvedApiBase,
   getSpacecatSessionToken,
   sessionTokenExpiry,
 } from '../../../tools/brand-visibility/session-auth.js';
 
 const NOW = 2_000_000_000_000;
-const API_BASE = 'https://llmo.example/api/v1';
+const API_BASE = 'https://llmo.experiencecloud.live/api/v1';
 
 function jwt(exp) {
   const encode = (value) => btoa(JSON.stringify(value))
@@ -136,5 +137,50 @@ describe('SpaceCat session authentication', () => {
       error = caught;
     }
     expect(error?.message).to.equal('Session token exchange returned no session token');
+  });
+
+  it('never sends the access token to an unapproved API origin', async () => {
+    const attackerBases = [
+      'https://attacker.example/api/v1',
+      'https://llmo.experiencecloud.live.attacker.example/api/v1',
+      'https://llmo.experiencecloud.live@attacker.example/api/v1',
+      'http://llmo.experiencecloud.live/api/v1',
+      'http://localhost:3002/api/v1',
+      'javascript:alert(1)',
+      null,
+    ];
+    let requests = 0;
+    const fetchImpl = async () => {
+      requests += 1;
+      return okResponse(jwt((NOW / 1000) + 3600));
+    };
+
+    for (const apiBase of attackerBases) {
+      let error;
+      try {
+        await getSpacecatSessionToken(apiBase, 'ims-token', {
+          storage: memoryStorage(),
+          now: () => NOW,
+          pageHostname: 'main--ew-extensions--adobe-rnd.aem.live',
+          fetchImpl,
+        });
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error?.message, String(apiBase)).to.equal('The configured LLMO API endpoint is not approved');
+    }
+    expect(requests).to.equal(0);
+  });
+
+  it('accepts the approved SpaceCat API origin', () => {
+    expect(approvedApiBase('https://spacecat.experiencecloud.live/api/v1/', { pageHostname: 'main--ew-extensions--adobe-rnd.aem.live' }))
+      .to.equal('https://spacecat.experiencecloud.live/api/v1');
+  });
+
+  it('only allows a loopback API when the extension itself runs on loopback', () => {
+    const local = 'http://localhost:3002/api/v1/';
+    expect(approvedApiBase(local, { pageHostname: 'localhost' })).to.equal('http://localhost:3002/api/v1');
+    expect(approvedApiBase(local, { pageHostname: 'main--ew-extensions--adobe-rnd.aem.live' })).to.be.null;
+    expect(approvedApiBase('https://attacker.example/api/v1', { pageHostname: 'localhost' })).to.be.null;
   });
 });

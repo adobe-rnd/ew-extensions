@@ -1,10 +1,6 @@
 import DA_SDK from 'https://da.live/nx/utils/sdk.js';
 import { LitElement, html, nothing } from 'da-lit';
-import { getSpacecatSessionToken } from './session-auth.js';
-
-// LLMO API origin. Defaults to prod; override for local dev with
-// ?llmo-api=http://localhost:3001
-const DEFAULT_API_BASE_URL = 'https://llmo.experiencecloud.live/api/v1';
+import { approvedApiBase, DEFAULT_API_BASE_URL, getSpacecatSessionToken } from './session-auth.js';
 
 const STATUS_FILTERS = ['all', 'new', 'in_progress', 'resolved', 'ignored'];
 const SORTS = ['recent', 'title', 'type'];
@@ -310,8 +306,10 @@ class BrandVisibilityApp extends LitElement {
 
   async _init() {
     const params = new URLSearchParams(window.location.search);
+    // Local-dev override (e.g. ?llmo-api=http://localhost:3002/api/v1). Unapproved
+    // origins resolve to null so the session exchange fails before sending the IMS token.
     const apiOverride = params.get('llmo-api');
-    if (apiOverride) this._apiBase = apiOverride.replace(/\/$/, '');
+    if (apiOverride) this._apiBase = approvedApiBase(apiOverride);
 
     // Dev-only escape hatch: outside the EW iframe (e.g. running this tool's html
     // directly against a local static server, per the repo README's "isolated
