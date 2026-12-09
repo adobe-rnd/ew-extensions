@@ -149,9 +149,15 @@ function rowEnabledState(row, defaultEnabled = true) {
 }
 
 function syncConfigMeta(cfg) {
-  const names = Object.keys(cfg).filter(
-    (k) => !k.startsWith(':') && !k.startsWith('private-') && typeof cfg[k] === 'object',
+  if (cfg[':type'] === 'sheet') return;
+  const listed = Array.isArray(cfg[':names'])
+    ? cfg[':names'].filter((n) => cfg[n] && typeof cfg[n] === 'object')
+    : [];
+  const added = Object.keys(cfg).filter(
+    (k) => !k.startsWith(':') && !k.startsWith('private-') && !listed.includes(k)
+      && cfg[k] && typeof cfg[k] === 'object' && !Array.isArray(cfg[k]),
   );
+  const names = [...listed, ...added];
   if (names.length) {
     cfg[':names'] = names;
     cfg[':type'] = 'multi-sheet';
@@ -159,6 +165,8 @@ function syncConfigMeta(cfg) {
 }
 
 export async function saveDaConfig(org, site, fullConfig) {
+  const sheets = Object.keys(fullConfig || {}).filter((k) => !k.startsWith(':'));
+  if (!sheets.length) return { ok: false, status: 0, error: 'Refusing to save an empty site config' };
   syncConfigMeta(fullConfig);
   const path = site ? `${org}/${site}` : org;
   const body = new FormData();
@@ -168,17 +176,51 @@ export async function saveDaConfig(org, site, fullConfig) {
   return { ok: resp.ok, status: resp.status };
 }
 
-const inflightBootstrap = new Map();
+// DA's POST /config replaces the whole site config and keeps no history, so a
+// write built on a 404/empty/stale read wipes every other sheet (a 404 can be a
+// config that exists but hasn't propagated). Every read-modify-write goes
+// through this: fresh read, refuse unless DA returned an existing multi-sheet
+// config. Nothing ever creates a config from scratch here.
+const CONFIG_SINGLE_SHEET_MSG = 'This site config could not be read as a sheet. Nothing was saved, to avoid overwriting it.';
+const CONFIG_MISSING_MSG = 'Could not read this site\'s config (it may still be propagating). Nothing was saved, to avoid overwriting it. Try again in a minute; if this site has no config yet, create it in DA first.';
 
-async function materializeConfigAfter404(org, site) {
-  const path = site ? `${org}/${site}` : org;
-  let boot = inflightBootstrap.get(path);
-  if (!boot) {
-    boot = saveDaConfig(org, site, {});
-    inflightBootstrap.set(path, boot);
-    boot.finally(() => inflightBootstrap.delete(path)).catch(() => { /* bootstrap cleanup */ });
+// Only a real multi-sheet config holding at least one sheet can be written over.
+// An empty or unrecognizable body can't be told apart from a bad read.
+function isWritableConfig(json) {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) return false;
+  if (json[':type'] !== 'multi-sheet') return false;
+  return Object.keys(json).some((k) => !k.startsWith(':')
+    && json[k] && typeof json[k] === 'object' && Array.isArray(json[k].data));
+}
+
+// DA's config editor saves a one-sheet config as a single sheet (':type':
+// 'sheet', ':sheetname', data at the top level). Adding a sheet means turning
+// it into the multi-sheet shape DA itself writes for 2+ sheets. Returns null
+// when it isn't a recognizable single sheet.
+function singleToMultiSheet(json) {
+  const name = json[':sheetname'];
+  if (typeof name !== 'string' || !name || name.startsWith(':') || !Array.isArray(json.data)) return null;
+  const sheet = Object.fromEntries(Object.entries(json).filter(([k]) => !k.startsWith(':')));
+  return {
+    [name]: sheet,
+    ':names': [name],
+    ':version': json[':version'] ?? 3,
+    ':type': 'multi-sheet',
+    ...(json[':private'] ? { ':private': json[':private'] } : {}),
+  };
+}
+
+export async function loadConfigForWrite(org, site) {
+  const loaded = await fetchDaConfigSheets(org, site, { force: true });
+  if (loaded.missing) return { ok: false, error: CONFIG_MISSING_MSG };
+  if (!loaded.ok) return { ok: false, error: loaded.error || `Could not load config (${loaded.status})` };
+  const { json } = loaded;
+  if (json && typeof json === 'object' && json[':type'] === 'sheet') {
+    const multi = singleToMultiSheet(json);
+    return multi ? { ok: true, cfg: multi } : { ok: false, error: CONFIG_SINGLE_SHEET_MSG };
   }
-  await boot;
+  if (!isWritableConfig(json)) return { ok: false, error: CONFIG_MISSING_MSG };
+  return { ok: true, cfg: { ...json } };
 }
 
 const EMPTY_CONFIG = Object.freeze({
@@ -220,30 +262,22 @@ export async function fetchDaConfigSheets(org, site, options = {}) {
   const url = `${DA_ORIGIN}/config/${path}/`;
   const promise = (async () => {
     try {
-      let resp = await daFetch(url);
+      const resp = await daFetch(url);
       if (resp.status === 401) return { ...AUTH_FAIL };
-      if (resp.status === 404) {
-        // Org-level flag reads must not create an org config doc as a side
-        // effect — callers pass skipMaterialize to just resolve to empty.
-        if (options.skipMaterialize) return { ...EMPTY_CONFIG };
-        await materializeConfigAfter404(org, site);
-        resp = await daFetch(url);
-        if (resp.status === 401) return { ...AUTH_FAIL };
-      }
+      // A 404 may be a config that exists but hasn't propagated yet: report
+      // it as missing (readers see empty, writers refuse), never create one.
+      if (resp.status === 404) return { ...EMPTY_CONFIG, missing: true };
 
       if (!resp.ok) {
-        return resp.status === 404
-          ? { ...EMPTY_CONFIG }
-          // eslint-disable-next-line max-len
-          : {
-            ok: false,
-            status: resp.status,
-            mcpRows: [],
-            agentRows: [],
-            configuredMcpServers: {},
-            configuredMcpServerHeaders: {},
-            toolOverrides: {},
-          };
+        return {
+          ok: false,
+          status: resp.status,
+          mcpRows: [],
+          agentRows: [],
+          configuredMcpServers: {},
+          configuredMcpServerHeaders: {},
+          toolOverrides: {},
+        };
       }
 
       const json = await resp.json();
@@ -313,7 +347,7 @@ export async function fetchDaConfigSheets(org, site, options = {}) {
  */
 export async function fetchEwFlags(org, site, siteConfig = null) {
   const [orgConfig, resolvedSite] = await Promise.all([
-    fetchDaConfigSheets(org, undefined, { skipMaterialize: true }),
+    fetchDaConfigSheets(org, undefined),
     siteConfig || fetchDaConfigSheets(org, site),
   ]);
   const flags = {};
@@ -343,11 +377,9 @@ export async function fetchEwFlags(org, site, siteConfig = null) {
  * @param {string} label — human-readable name for error messages (e.g. "skill", "prompt")
  */
 async function upsertSheetRow(org, site, sheetName, matchFn, buildRowFn, label = 'row') {
-  const loaded = await fetchDaConfigSheets(org, site);
-  if (!loaded.ok) {
-    return { ok: false, error: loaded.error || `Could not load config (${loaded.status})` };
-  }
-  const cfg = { ...(loaded.json || {}) };
+  const loaded = await loadConfigForWrite(org, site);
+  if (!loaded.ok) return { ok: false, error: loaded.error };
+  const { cfg } = loaded;
   if (!cfg[sheetName]) cfg[sheetName] = { total: 0, limit: 1000, offset: 0, data: [] };
   const sheet = cfg[sheetName];
   const data = [...(sheet.data || [])];
@@ -371,11 +403,9 @@ async function upsertSheetRow(org, site, sheetName, matchFn, buildRowFn, label =
  * @param {string} label
  */
 async function deleteSheetRow(org, site, sheetName, matchFn, label = 'row') {
-  const loaded = await fetchDaConfigSheets(org, site);
-  if (!loaded.ok) {
-    return { ok: false, error: loaded.error || `Could not load config (${loaded.status})` };
-  }
-  const cfg = { ...(loaded.json || {}) };
+  const loaded = await loadConfigForWrite(org, site);
+  if (!loaded.ok) return { ok: false, error: loaded.error };
+  const { cfg } = loaded;
   const sheet = cfg[sheetName];
   if (!sheet?.data?.length) return { ok: false, error: `No ${label}s in config` };
   const data = sheet.data.filter((r) => !matchFn(r));
@@ -1049,11 +1079,11 @@ function skillKeyMatch(id) {
 export async function syncOrphanSkillsToConfig(org, site) {
   const [fileMap, loaded] = await Promise.all([
     loadSkillsFromMdFiles(org, site),
-    fetchDaConfigSheets(org, site),
+    loadConfigForWrite(org, site),
   ]);
   if (!loaded.ok) return { configBackfilled: [], filesWritten: [] };
 
-  const cfg = { ...(loaded.json || {}) };
+  const { cfg } = loaded;
   if (!cfg[SKILLS_SHEET]) cfg[SKILLS_SHEET] = { total: 0, limit: 1000, offset: 0, data: [] };
   const sheet = cfg[SKILLS_SHEET];
   const data = [...(sheet.data || [])];
@@ -1403,10 +1433,10 @@ export async function setMcpServerEnabled(org, site, key, enabled) {
     });
   }
 
-  const loaded = await fetchDaConfigSheets(org, site);
-  if (!loaded.ok) return { ok: false, error: 'Could not load config' };
+  const loaded = await loadConfigForWrite(org, site);
+  if (!loaded.ok) return { ok: false, error: loaded.error };
 
-  const cfg = { ...(loaded.json || {}) };
+  const { cfg } = loaded;
   const sheet = cfg[MCP_SHEET];
   if (!sheet?.data?.length) return { ok: false, error: 'No MCP servers' };
 
@@ -1814,9 +1844,9 @@ export async function addMarketplaceSource(org, site, input) {
   if (BUILT_IN_MARKETPLACE_SOURCES.some((s) => sourceKey(s) === key)) {
     return { ok: false, error: `${label} is already built in` };
   }
-  const loaded = await fetchDaConfigSheets(org, site, { force: true });
-  if (!loaded.ok) return { ok: false, error: loaded.error || `Could not load config (${loaded.status})` };
-  const cfg = { ...(loaded.json || {}) };
+  const loaded = await loadConfigForWrite(org, site);
+  if (!loaded.ok) return { ok: false, error: loaded.error };
+  const { cfg } = loaded;
   const sheet = cfg[MARKETPLACE_SOURCES_SHEET] || { total: 0, limit: 1000, offset: 0, data: [] };
   const data = [...(sheet.data || [])];
   const alreadyRegistered = data.some((row) => {
