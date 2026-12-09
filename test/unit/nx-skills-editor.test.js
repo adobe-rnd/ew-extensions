@@ -16,11 +16,9 @@ import { setSkillsBackend } from '../../blocks/skills/skills-editor-api.js';
 import { initAuth } from '../../blocks/skills/utils/da-fetch.js';
 
 /**
- * Component-level guard for CMA harness detection: `ew.coworker === 'cma'` (org
- * or site level) + IMS entitlement must flip the editor to the bridge - skills,
- * the AEM MCP server and the drawer chat - matching da-nx's loadChat(). The
- * old `ew.altHarness` activation-key flag is gone (#192); it must NOT select
- * the bridge anymore.
+ * Component-level guard for harness detection: every site uses the CMA bridge
+ * (skills, the AEM MCP server) unless `ew.coworker === 'true'` (Coworker on
+ * AO), matching da-nx. da-agent is retired; there is no entitlement gate.
  *
  * Drives the real `_reload()` with fetch + IMS stubbed, asserting that the
  * editor flips to the bridge and populates BOTH skills and the AEM MCP server.
@@ -120,47 +118,48 @@ describe('NxSkillsEditor._reload — CMA harness detection', () => {
     expect(calls.some((c) => c.u.includes('/api/v1/mcp-servers'))).to.be.true;
   });
 
-  it('stays on the AO path when ew.coworker=cma is set but the org is not entitled', async () => {
+  const BRIDGE = 'claudebridge';
+  const AO = 'agent-orchestrator';
+
+  it('uses the bridge even when the org is not entitled (da-agent is retired)', async () => {
     stubIms({ entitled: false });
     const calls = stubFetch({ orgFlags: [], siteFlags: [{ key: 'ew.coworker', value: 'cma' }] });
     const el = makeEditor('ew-not-entitled', 'site-1b');
 
     await el._reload();
 
-    expect(el._builtinMcpServers).to.deep.equal([]);
-    expect(calls.some((c) => c.u.includes('/api/v1/mcp-servers'))).to.be.false;
+    expect(el._mcpCma).to.equal(true);
+    expect(calls.some((c) => c.u.includes(BRIDGE))).to.be.true;
+    expect(calls.some((c) => c.u.includes(AO))).to.be.false;
   });
 
-  it('ew.coworker=true (Coworker, not CMA) does NOT select the bridge', async () => {
+  it('ew.coworker=true selects Coworker (AO), never the bridge', async () => {
     const calls = stubFetch({ orgFlags: [], siteFlags: [{ key: 'ew.coworker', value: 'true' }] });
     const el = makeEditor('ew-coworker-true', 'site-1c');
 
     await el._reload();
 
-    expect(calls.some((c) => c.u.includes('/api/v1/mcp-servers'))).to.be.false;
-  });
-
-  it('a legacy ew.altHarness value does NOT select the bridge (#192 - the flag is gone)', async () => {
-    const calls = stubFetch({ orgFlags: [{ key: 'ew.altHarness', value: 'cma-key' }], siteFlags: [] });
-    const el = makeEditor('ew-legacy-flagged', 'site-1d');
-
-    await el._reload();
-
-    expect(el._builtinMcpServers).to.deep.equal([]);
-    expect(calls.some((c) => c.u.includes('/api/v1/mcp-servers'))).to.be.false;
-  });
-
-  it('stays on the AO/da-agent path (no bridge calls) when no CMA flag anywhere', async () => {
-    const calls = stubFetch({ orgFlags: [], siteFlags: [] });
-    const el = makeEditor('ew-unflagged', 'site-2');
-
-    await el._reload();
-
-    // No bridge traffic and no bridge-sourced MCP servers on the AO path.
-    expect(el._builtinMcpServers).to.deep.equal([]);
     expect(el._mcpCma).to.equal(false);
-    expect(calls.some((c) => c.u.includes('/api/v1/mcp-servers'))).to.be.false;
+    expect(calls.some((c) => c.u.includes(AO))).to.be.true;
+    expect(calls.some((c) => c.u.includes(BRIDGE))).to.be.false;
   });
+
+  for (const [label, flags] of [
+    ['no flag anywhere', []],
+    ['ew.coworker=false', [{ key: 'ew.coworker', value: 'false' }]],
+    ['a stale ew.altHarness flag', [{ key: 'ew.altHarness', value: 'cma-key' }]],
+  ]) {
+    it(`uses the bridge, never AO, with ${label}`, async () => {
+      const calls = stubFetch({ orgFlags: [], siteFlags: flags });
+      const el = makeEditor('ew-default', `site-${label.length}`);
+
+      await el._reload();
+
+      expect(el._mcpCma).to.equal(true);
+      expect(calls.some((c) => c.u.includes(BRIDGE))).to.be.true;
+      expect(calls.some((c) => c.u.includes(AO))).to.be.false;
+    });
+  }
 
 });
 
@@ -188,6 +187,17 @@ describe('NxSkillsEditor — chat via da-nx loadChat()', () => {
     el.chatAgentId = 'skills-engineer';
     return el;
   }
+
+  it('mounts nothing when loadChat() returns null (chat switched off for the site)', async () => {
+    const offUrl = `data:text/javascript,${encodeURIComponent('export async function loadChat() { return null; }')}`;
+    const el = document.createElement('nx-skills-editor');
+    el._hash = { value: { org: 'org-off', site: 'site-off' } };
+    el.chatUtilsUrl = offUrl;
+    el._setStatus = (msg, type) => { el._lastStatus = { msg, type }; };
+    await el._ensureChatLoaded();
+    expect(el._chatEl).to.equal(null);
+    expect(el._lastStatus).to.be.undefined;
+  });
 
   it('mounts the element loadChat() returns, with the org/site context and agent id', async () => {
     const el = makeEditor('org-a', 'site-a');

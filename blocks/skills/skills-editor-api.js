@@ -605,13 +605,11 @@ export async function isCmaEntitled() {
 }
 
 /**
- * Resolves whether this site uses the CMA bridge harness, from merged `ew.*`
- * flags (fetchEwFlags). Same rule as da-nx's loadChat(): `ew.coworker === 'cma'`
- * AND the IMS entitlement pre-check.
+ * Whether this site uses the CMA bridge, from merged `ew.*` flags
+ * (fetchEwFlags): every site does unless `ew.coworker === 'true'` (Coworker).
  */
 export async function resolveCmaHarness(flags = {}) {
-  if (flags[EW_COWORKER_FLAG] !== 'cma') return false;
-  return isCmaEntitled();
+  return flags[EW_COWORKER_FLAG] !== 'true';
 }
 
 function aoEnv() {

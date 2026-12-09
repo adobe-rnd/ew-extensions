@@ -210,8 +210,8 @@ class NxSkillsEditor extends LitElement {
   _isApplyingHistory = false;
 
   // Marketplace/plugins (bridge-only, Claude marketplace concept) require the
-  // site to resolve to the CMA bridge harness (resolveCmaHarness: ew.coworker
-  // === 'cma' + entitlement). Computed in _reload() alongside the other ew.*
+  // site to resolve to the CMA bridge harness (resolveCmaHarness: anything but
+  // ew.coworker === 'true'). Computed in _reload() alongside the other ew.*
   // flags.
   _marketplaceAvailable = false;
 
@@ -670,15 +670,11 @@ class NxSkillsEditor extends LitElement {
       // Flags live in the `flags` sheet, keyed `ew.*`, read merged across
       // ORG + SITE config (site overrides org), same as da-nx's getEWFlags -
       // a flag set only at the org level would otherwise be missed here
-      // while the chat still sees it. The harness rule matches da-nx's
-      // loadChat(): `ew.coworker === 'cma'` AND the IMS entitlement pre-check.
-      // It drives everything bridge-side: skills, MCPs, plugins/marketplace
-      // and the drawer chat component.
+      // while the chat still sees it. Same harness rule as da-nx: CMA unless
+      // ew.coworker === 'true'. It drives skills, MCPs and plugins/marketplace.
       const ewFlags = await fetchEwFlags(this._org, this._site, configResult);
       const cma = await resolveCmaHarness(ewFlags);
       setSkillsBackend({ cma });
-      // ew.coworker=cma already means Coworker-on-bridge, so CMA resolution is
-      // the marketplace gate on its own.
       this._marketplaceAvailable = cma;
 
       const permKey = `${this._org}/${this._site}`;
@@ -880,6 +876,11 @@ class NxSkillsEditor extends LitElement {
       this._chatUtils ??= await import(url);
       const chat = await this._chatUtils.loadChat({ context: { org: this._org, site: this._site } });
       if (this._chatKey !== key) return;
+      // null: chat is switched off for this site (ew.disableChat).
+      if (!chat) {
+        this._chatEl = null;
+        return;
+      }
       if (this.chatAgentId) chat.setAttribute('agent-id', this.chatAgentId);
       this._chatEl = chat;
     } catch {

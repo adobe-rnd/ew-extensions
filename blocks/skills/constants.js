@@ -8,13 +8,9 @@ const TAB_MEMORY = 'memory';
 const TAB_CONTEXT = 'context'; // UI label: "Experience Context"; embeds the Experience Governance MFE
 
 // Site-config `flags` key selecting the chat harness (org+site merged, site
-// wins) - the single flag da-nx reads (ewFlags.js#resolveHarness):
-//   'cma'  -> CMA bridge harness, if IMS-entitled (skills-editor-api.js#isCmaEntitled)
-//   'true' -> Coworker on Agent Orchestrator
-//   unset  -> legacy da-agent
-// `ew.coworker === 'cma'` + entitlement routes skills/MCPs/plugins and the
-// drawer chat to the bridge instead of AO/da-agent. A routing signal only,
-// not a security boundary: the bridge re-verifies entitlement server-side.
+// wins), same rule as da-nx ewFlags.js#resolveHarness: 'true' -> Coworker on
+// Agent Orchestrator; anything else, or unset -> CMA bridge. da-agent is retired.
+// A routing signal only: the bridge enforces access server-side.
 const EW_COWORKER_FLAG = 'ew.coworker';
 
 /** Per-tab metadata rendered by the catalog tab strip. */

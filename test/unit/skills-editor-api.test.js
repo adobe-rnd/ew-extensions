@@ -1152,18 +1152,14 @@ describe('CMA harness resolution (ew.coworker=cma + entitlement)', () => {
     expect(await isCmaEntitled()).to.equal(true);
   });
 
-  it('resolveCmaHarness: ew.coworker "cma" + entitled => cma', async () => {
-    withIms(async () => profile('acp'));
-    expect(await resolveCmaHarness({ 'ew.coworker': 'cma' })).to.equal(true);
-  });
-
-  it('resolveCmaHarness: ew.coworker=cma without entitlement, or any value other than "cma" => no cma', async () => {
+  it('resolveCmaHarness: CMA unless ew.coworker is exactly "true", no entitlement needed', async () => {
     withIms(async () => profile());
-    expect(await resolveCmaHarness({ 'ew.coworker': 'cma' })).to.equal(false);
-    withIms(async () => profile('acp'));
+    expect(await resolveCmaHarness({ 'ew.coworker': 'cma' })).to.equal(true);
+    expect(await resolveCmaHarness({ 'ew.coworker': 'false' })).to.equal(true);
+    expect(await resolveCmaHarness({ 'ew.coworker': 'CMA' })).to.equal(true);
+    expect(await resolveCmaHarness({})).to.equal(true);
+    expect(await resolveCmaHarness()).to.equal(true);
     expect(await resolveCmaHarness({ 'ew.coworker': 'true' })).to.equal(false);
-    expect(await resolveCmaHarness({ 'ew.coworker': 'CMA' })).to.equal(false);
-    expect(await resolveCmaHarness({})).to.equal(false);
   });
 });
 
