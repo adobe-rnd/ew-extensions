@@ -15,6 +15,7 @@ import {
   removePersonalSkillSource,
   markSkillDeleted,
   setSkillsBackend,
+  setSkillsSite,
   isSkillsBackendCma,
   resolveCmaHarness,
   fetchMcpServersFromBridge,
@@ -667,6 +668,7 @@ class NxSkillsEditor extends LitElement {
       const ewFlags = await fetchEwFlags(this._org, this._site, configResult);
       const cma = await resolveCmaHarness(ewFlags);
       setSkillsBackend({ cma });
+      setSkillsSite(this._org, this._site);
       // ew.coworker=cma already means Coworker-on-bridge, so CMA resolution is
       // the marketplace gate on its own.
       this._marketplaceAvailable = cma;

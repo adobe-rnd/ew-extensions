@@ -10,6 +10,7 @@ import {
   parseActionsHasWrite,
   fetchSkillsPermission,
   setSkillsBackend,
+  setSkillsSite,
   isCmaEntitled,
   resolveCmaHarness,
   CMA_REQUIRED_SERVICE_CODES,
@@ -362,7 +363,42 @@ describe('AO / bridge backend switch', () => {
     window.fetch = realFetch;
     window.adobeIMS = realAdobeIMS;
     setSkillsBackend({ cma: false });
+    setSkillsSite(null, null);
     initAuth(null);
+  });
+
+  describe('x-site (claudebridge #528)', () => {
+    const okSkills = () => ({ ok: true, json: async () => BRIDGE_SKILLS_RESPONSE });
+
+    it('sends x-site on bridge calls when the site is set', async () => {
+      setSkillsBackend({ cma: true });
+      setSkillsSite('exp-workspace', 'bb-ex1');
+      const calls = trackFetch(okSkills);
+      await fetchSkillsFromAo();
+      expect(calls[0].opts.headers['x-site']).to.equal('exp-workspace/bb-ex1');
+    });
+
+    it('sends x-site on MCP bridge calls too', async () => {
+      setSkillsBackend({ cma: true });
+      setSkillsSite('exp-workspace', 'bb-ex1');
+      const calls = trackFetch(() => ({ ok: true, json: async () => ({ agent: [], org: [], user: [] }) }));
+      await fetchMcpServersFromBridge();
+      expect(calls[0].opts.headers['x-site']).to.equal('exp-workspace/bb-ex1');
+    });
+
+    it('omits x-site when no site is set', async () => {
+      setSkillsBackend({ cma: true });
+      const calls = trackFetch(okSkills);
+      await fetchSkillsFromAo();
+      expect(calls[0].opts.headers).to.not.have.property('x-site');
+    });
+
+    it('never sends x-site off the bridge (AO unchanged)', async () => {
+      setSkillsSite('exp-workspace', 'bb-ex1');
+      const calls = trackFetch(() => ({ ok: true, json: async () => AO_SKILLS_RESPONSE }));
+      await fetchSkillsFromAo();
+      expect(calls[0].opts.headers).to.not.have.property('x-site');
+    });
   });
 
   describe('CMA off (AO, byte-for-byte unchanged)', () => {
