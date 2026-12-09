@@ -553,6 +553,14 @@ describe('optional fields', () => {
       expect(fields.map((field) => field.target.fieldIndex)).to.deep.equal([1, 2]);
       expect(fields.every((field) => !field.error && !field.absent)).to.equal(true);
     });
+    ['<p></p>{img}', '{img}<p></p>'].forEach((layout) => {
+      it(`aligns a remaining image with a one-sided spacer: ${layout}`, () => {
+        const fields = live(layout.replace('{img}', picture('/live.png')));
+        expect(summary(fields)).to.deep.equal([['Image 1', '/live.png'], ['Image 2', 'absent']]);
+        expect(fields[0].error).to.equal('');
+        expect(fields[1].insert).to.include({ position: 'after', fieldIndex: fields[0].target.fieldIndex });
+      });
+    });
     it('does not strip empty paragraphs from a cell with real text', () => {
       const fields = live(`<p></p><p>Caption</p>${picture('/live.png')}`);
       expect(fields.some((field) => field.absent)).to.equal(false);
