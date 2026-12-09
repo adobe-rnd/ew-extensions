@@ -42,11 +42,19 @@ export function getBlockTableHtml(block) {
   return table;
 }
 
+function isDaContent(url) {
+  try { return new URL(url, window.location.href).origin === 'https://content.da.live'; } catch { return false; }
+}
+
 export function parseVariants(source, path) {
   const doc = new DOMParser().parseFromString(source, 'text/html');
+  const documentRelative = isDaContent(path);
   doc.querySelectorAll('img').forEach((image) => {
-    if (image.getAttribute('src')?.startsWith('./')) {
-      try { image.src = new URL(image.getAttribute('src').slice(2), `${new URL(path).origin}/`).href; } catch { /* relative source */ }
+    const src = image.getAttribute('src');
+    if (src && (documentRelative || src.startsWith('./'))) {
+      try {
+        image.src = documentRelative ? new URL(src, path).href : new URL(src.slice(2), `${new URL(path).origin}/`).href;
+      } catch { /* relative source */ }
     }
   });
   const elements = [...doc.querySelectorAll('body > div, main > div')].flatMap((section) => [...section.children]);
@@ -89,7 +97,7 @@ export function parseVariants(source, path) {
 
 function fetchLibraryResource(url) {
   // DA content needs authentication; public AEM hosts do not allow Authorization in CORS.
-  return new URL(url, window.location.href).origin === 'https://content.da.live'
+  return isDaContent(url)
     ? dependencies.daFetch(url, { noRedirect: true })
     : fetch(url);
 }

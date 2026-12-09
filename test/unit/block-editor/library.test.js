@@ -95,7 +95,8 @@ describe('block editor library authentication', () => {
         expect(loaded.ext.sources).to.deep.equal([indexUrl]);
         expect(loaded.blocks[0].path).to.equal(templateUrl);
         const [item] = await loaded.blocks[0].loadVariants;
-        expect(item.dom.querySelector('img').src).to.equal(`${new URL(base).origin}/media_1.png`);
+        expect(item.dom.querySelector('img').src).to.equal(ref === 'local'
+          ? `${new URL(base).origin}/media_1.png` : `${base}/docs/library/blocks/media_1.png`);
       } finally {
         config.ref = originalRef;
       }
@@ -358,6 +359,30 @@ describe('block editor grouped library templates', () => {
     });
     expect((await getMultiBlockTemplateRow('org', 'site', 'slideshow')).textContent).to.equal('Dark slide');
     expect((await getMultiBlockTemplateRow('org', 'site', 'cards')).textContent).to.equal('Card');
+  });
+
+  it('resolves DA template images against the template document for added items', async () => {
+    const index = 'https://content.da.live/org/site/blocks.json';
+    const template = 'https://content.da.live/org/site/docs/library/cards';
+    configureLibrary({
+      getEditorConfig: async () => ({ configs: [{ library: { data: [{ title: 'Blocks', path: index }] } }] }),
+      daFetch: async (url) => (url === index
+        ? Response.json({ data: [{ name: 'Cards', path: template }] })
+        : new Response(`<main><div><div class="cards"><div>
+          <div><img src="./media_1.png"></div><div><img src="./images/nested/card.png"></div>
+          <div><img src="../shared/icon.png"></div></div></div></div></main>`)),
+    });
+    const row = await getMultiBlockTemplateRow('org', 'site', 'cards');
+    expect([...row.querySelectorAll('img')].map((image) => image.src)).to.deep.equal([
+      'https://content.da.live/org/site/docs/library/media_1.png',
+      'https://content.da.live/org/site/docs/library/images/nested/card.png',
+      'https://content.da.live/org/site/docs/shared/icon.png',
+    ]);
+  });
+
+  it('keeps AEM media bus images at the site root', () => {
+    const [item] = parseVariants('<main><div><div class="cards"><div><div><img src="./media_1.png"></div></div></div></div></main>', 'https://main--site--org.aem.page/docs/library/cards');
+    expect(item.dom.querySelector('img').src).to.equal('https://main--site--org.aem.page/media_1.png');
   });
 });
 
