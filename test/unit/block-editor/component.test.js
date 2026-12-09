@@ -687,6 +687,19 @@ describe('block editor sidebar workflow', () => {
     await flush();
     expect(calls[0][1].changes[0]).to.include({ type: 'changeList', from: null, to: null });
   });
+  it('opens the only item of a newly selected block but not one of several', () => {
+    const select = (index, rows) => {
+      const next = structuredClone(snapshot(2 + index));
+      const target = { ...blockTarget, index: 20 + index };
+      next.blocks = [{ ...next.blocks[0], target, rows: Array.from({ length: rows }, () => next.blocks[0].rows[0]) }];
+      next.selectedBlock = target;
+      sdk.callback(next);
+    };
+    select(1, 2);
+    expect([...element._expandedItems]).to.deep.equal([]);
+    select(2, 1);
+    expect([...element._expandedItems]).to.deep.equal([0]);
+  });
   it('expands rows without attempting canvas navigation', () => {
     element._isMulti = true;
     element._scrollToItem(0);
