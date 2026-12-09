@@ -542,12 +542,10 @@ export class EwBlockProperties extends LitElement {
 
   _renderItemPreview(index) {
     const content = [];
-    let named = false;
     const addText = (field) => {
       const value = (isSameUrl(field.value, field.href) ? urlName(field.href) || field.value : field.value)
         .replace(/\s+/g, ' ').trim();
-      if (value && !named) {
-        named = true;
+      if (value) {
         content.push(html`<span class="ew-block-item-text">${Array.from(value).slice(0, MAX_ITEM_TEXT_LENGTH).join('')}</span>`);
       }
     };

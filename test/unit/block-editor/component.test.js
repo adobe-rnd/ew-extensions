@@ -1296,16 +1296,18 @@ describe('block editor sidebar workflow', () => {
       expect(text.placeholder).to.equal('Uses the link URL');
       expect(url.value).to.equal(path);
     });
-    it('names repeating items by their first meaningful text and bare URLs by their last path segment', () => {
+    it('names repeating items by joining their texts with bare URLs shown by their last path segment', () => {
+      const list = { ...field, type: 'list', items: [{ ...field, value: `${site}/racing/gr86/`, href: '/racing/gr86/' }, { ...field, value: 'Two' }] };
       element._itemTable = { rows: [
         { cells: [{ fields: [{ ...field, value: '' }, { ...field, value: `${site}${path}`, href: path }] }] },
-        { cells: [{ fields: [{ ...field, value: 'Title' }, { ...field, value: 'Description' }] }] },
-        { cells: [{ fields: [{ ...field, value: 'Camry XSE', href: path }] }] },
+        { cells: [{ fields: [{ ...field, value: 'Title' }, { ...field, value: 'Description' }] }, { fields: [list] }] },
+        { cells: [{ fields: [{ ...field, value: 'Camry XSE', href: path }, { ...field, value: `${site}/`, href: '/' }] }] },
       ] };
-      const preview = (index) => renderTemplate(element._renderItemPreview(index)).textContent.replace(/\s+/g, ' ').trim();
-      expect(preview(0)).to.equal('camry-xse');
-      expect(preview(1)).to.equal('Title');
-      expect(preview(2)).to.equal('Camry XSE');
+      const texts = (index) => [...renderTemplate(element._renderItemPreview(index)).querySelectorAll('.ew-block-item-text')]
+        .map((node) => node.textContent);
+      expect(texts(0)).to.deep.equal(['camry-xse']);
+      expect(texts(1)).to.deep.equal(['Title', 'Description', 'gr86', 'Two']);
+      expect(texts(2)).to.deep.equal(['Camry XSE', site.slice(0, 30)]);
     });
   });
 });
