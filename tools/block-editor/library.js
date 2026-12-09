@@ -109,6 +109,12 @@ async function getBlockVariants(path) {
   return parseVariants(await response.text(), path);
 }
 
+function resolveSitePath(path, org, site) {
+  const value = path.trim();
+  if (!value.startsWith('/')) return value;
+  return libraryConfig.ref === 'local' ? `${libraryConfig.live}${value}` : `https://content.da.live/${org}/${site}${value}`;
+}
+
 async function load(org, site) {
   let sources;
   if (libraryConfig.library) sources = [libraryConfig.library];
@@ -120,14 +126,11 @@ async function load(org, site) {
     const row = rows.find((entry) => entry.title?.trim().toLowerCase() === 'blocks'
       && (!entry.ref || entry.ref === 'main' || libraryConfig.ref === 'local' || entry.ref === libraryConfig.ref));
     if (!row) return { ext: null, blocks: [], options: [], editor: [] };
-    sources = (row.path || '').split(',').map((path) => {
-      const value = path.trim();
-      if (!value.startsWith('/')) return value;
-      return libraryConfig.ref === 'local' ? `${libraryConfig.live}${value}` : `https://${libraryConfig.ref}--${site}--${org}.aem.live${value}`;
-    }).filter(Boolean);
+    sources = (row.path || '').split(',').map((path) => resolveSitePath(path, org, site)).filter(Boolean);
   }
   const indexes = await Promise.all(sources.map(fetchJson));
   const blocks = indexes.flatMap(firstSheet).filter((entry) => entry.name && entry.path)
+    .map((entry) => ({ ...entry, path: resolveSitePath(entry.path, org, site) }))
     .map((entry) => ({ ...entry, loadVariants: getBlockVariants(entry.path) }));
   // All variants are shared by fields, variant picker, and row templates.
   const results = await Promise.allSettled(blocks.map((block) => block.loadVariants));

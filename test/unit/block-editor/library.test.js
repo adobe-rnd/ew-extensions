@@ -4,7 +4,7 @@ import {
   getBlockVariantChoices, configureLibrary, loadBlockLibrary, resetBlockLibraryCache,
 } from '../../../tools/block-editor/library.js';
 import {
-  getConfig, validateBase, isLocalHost, setAdminEnvironment, ADMIN_URLS,
+  config, getConfig, validateBase, isLocalHost, setAdminEnvironment, ADMIN_URLS,
 } from '../../../tools/block-editor/config.js';
 import { describeBlock } from '../../../tools/block-editor/document.js';
 import { buildBlockFieldDefinitions, resolveBlockFields } from '../../../tools/block-editor/fields.js';
@@ -65,6 +65,41 @@ describe('block editor library authentication', () => {
       ]);
     });
   });
+
+  for (const ref of ['main', 'local']) {
+    it(`resolves root-relative ${ref} library and entry paths against the site's content`, async () => {
+      const base = ref === 'local' ? config.live : 'https://content.da.live/org/site';
+      const indexUrl = `${base}/docs/library/blocks.json`;
+      const templateUrl = `${base}/docs/library/blocks/slideshow`;
+      const requests = [];
+      const originalRef = config.ref;
+      config.ref = ref;
+      const respond = (url) => {
+        requests.push(url);
+        return new Response(url === indexUrl
+          ? JSON.stringify({ data: [{ name: 'Slideshow', path: '/docs/library/blocks/slideshow' }] })
+          : '<main><div><div class="slideshow"><div><div><img src="./media_1.png"></div></div></div></div></main>');
+      };
+      window.fetch = async (url) => {
+        if (new URL(url).origin === 'https://content.da.live') throw new Error('DA content requires daFetch.');
+        return respond(url);
+      };
+      configureLibrary({
+        getEditorConfig: async () => ({ configs: [{ library: { data: [{ title: 'Blocks', path: '/docs/library/blocks.json' }] } }] }),
+        daFetch: async (url) => respond(url),
+      });
+      try {
+        const loaded = await loadBlockLibrary('org', 'site');
+        expect(requests).to.deep.equal([indexUrl, templateUrl]);
+        expect(loaded.ext.sources).to.deep.equal([indexUrl]);
+        expect(loaded.blocks[0].path).to.equal(templateUrl);
+        const [item] = await loaded.blocks[0].loadVariants;
+        expect(item.dom.querySelector('img').src).to.equal(`${new URL(base).origin}/media_1.png`);
+      } finally {
+        config.ref = originalRef;
+      }
+    });
+  }
 
   it('does not authenticate other origins or DA lookalikes', async () => {
     const origins = [
