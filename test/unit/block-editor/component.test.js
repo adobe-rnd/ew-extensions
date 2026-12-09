@@ -747,6 +747,52 @@ describe('block editor sidebar workflow', () => {
     }]);
     expect(element._documentBusy).to.equal(false);
   });
+  const templateOf = (result, text) => {
+    if (!result || typeof result !== 'object') return null;
+    if (Array.isArray(result)) return result.map((entry) => templateOf(entry, text)).find(Boolean) || null;
+    if (result.strings?.join('').includes(text)) return result;
+    return templateOf(result.values, text);
+  };
+  const attributeValues = (template, name) => template.strings
+    .flatMap((part, index) => (part.trimEnd().endsWith(`${name}=`) ? [template.values[index]] : []));
+  it('shows absent optional fields as muted "Not in this item" with an Add action', async () => {
+    const paragraph = { ...field, tagName: 'P', value: 'Body' };
+    sdk.callback({ ...snapshot(), blocks: [{ ...block, rows: [{ cells: [{ fields: [paragraph] }] }] }] });
+    const templateTarget = { attribute: 'source-block', index: 0, rowIndex: 0, cellIndex: 0, fieldIndex: 0 };
+    element._fieldDefinitions = ['Heading', 'Body'].map((label, fieldIndex) => ({
+      key: `0-0-${fieldIndex}`, label, rowIndex: 0, cellIndex: 0, fieldIndex, type: 'text', rowCount: 1, cellCount: 1,
+      fieldCount: 2, signature: ['text:heading', 'text'][fieldIndex], cellSignatures: ['text:heading', 'text'],
+      templateTarget: { ...templateTarget, fieldIndex },
+    }));
+    const [heading, body] = element._fields;
+    expect(heading).to.include({ absent: true, error: '', readOnly: true });
+    expect(body).to.include({ value: 'Body', error: '' });
+    const rendered = JSON.stringify(element._renderFields());
+    expect(rendered).to.include('Not in this item').and.not.to.include('does not match');
+    expect(attributeValues(templateOf(element._renderField(heading), 'Add'), '?disabled')).to.deep.equal([true]);
+    element._templateTable = '<table><tr><td>cards</td></tr><tr><td><h2>Heading</h2><p>Body</p></td></tr></table>';
+    const absent = element._renderField(heading);
+    expect(JSON.stringify(absent)).not.to.include('role=\\"alert\\"');
+    expect(attributeValues(templateOf(absent, 'Add'), '?disabled')).to.deep.equal([false]);
+    element._addField(heading);
+    await flush();
+    expect(calls).to.have.length(1);
+    expect(calls[0][1]).to.include({ documentId: 'doc', revision: 1 });
+    expect(calls[0][1].changes).to.deep.equal([{
+      type: 'insertField',
+      target: { ...blockTarget, rowIndex: 0, cellIndex: 0, fieldIndex: 0, position: 'before' },
+      template: element._templateTable,
+      source: templateTarget,
+    }]);
+    element._templateTable = null;
+    element._addField(heading);
+    element._templateTable = '<table></table>';
+    element._disabled = true;
+    element._addField(heading);
+    expect(attributeValues(templateOf(element._renderField(heading), 'Add'), '?disabled')).to.deep.equal([true]);
+    await flush();
+    expect(calls).to.have.length(1);
+  });
   it('does nothing on picker cancellation or read-only image fields', async () => {
     chooseImage();
     await element._uploadImage(imageEvent(null));

@@ -10,6 +10,38 @@ export function matchFieldCount(fields, count) {
   return content.length === count && content.every((field) => field.type === 'image') ? content : fields;
 }
 
+export const fieldSignature = (field) => (field?.type === 'text' ? [
+  'text',
+  ...(/^H[1-6]$/.test(field.tagName || '') ? ['heading'] : []),
+  ...(field.href !== undefined ? ['link'] : []),
+].join(':') : field?.type);
+
+function alignFields(fields, signatures) {
+  const aligned = [];
+  let next = 0;
+  const complete = fields.every((field) => {
+    while (next < signatures.length && signatures[next] !== fieldSignature(field)) next += 1;
+    if (next === signatures.length) return false;
+    aligned[next] = field;
+    next += 1;
+    return true;
+  });
+  return complete ? aligned : null;
+}
+
+function insertionPoint(aligned, fieldIndex, rowIndex, cellIndex) {
+  const before = aligned.slice(0, fieldIndex).filter(Boolean).pop();
+  const after = aligned.slice(fieldIndex + 1).find(Boolean);
+  const neighbour = before || after;
+  if (neighbour && !neighbour.target) return undefined;
+  return {
+    rowIndex,
+    cellIndex,
+    fieldIndex: neighbour ? neighbour.target.fieldIndex : 0,
+    position: (before && 'after') || (after && 'before') || 'append',
+  };
+}
+
 export function blockFieldStructure(block, { multi = false } = {}) {
   const rows = block?.rows || [];
   return JSON.stringify((multi ? rows.slice(0, 1) : rows).map((row) => row.cells.map((cell) => {
@@ -51,6 +83,9 @@ export function buildBlockFieldDefinitions(match, { multi = false, includeIgnore
           cellIndex,
           fieldIndex,
           type: fields[fieldIndex].type,
+          signature: fieldSignature(fields[fieldIndex]),
+          cellSignatures: fields.map(fieldSignature),
+          templateTarget: fields[fieldIndex].target,
           multiline: fields[fieldIndex].multiline,
           itemMultiline: fields[fieldIndex].items?.map((entry) => entry.multiline),
           multi,
@@ -71,9 +106,27 @@ export function resolveBlockFields(block, definitions, { itemIndex = 0 } = {}) {
     const row = block.rows[rowIndex];
     const cell = row?.cells[definition.cellIndex];
     const fields = matchFieldCount(cell?.fields || [], definition.fieldCount);
-    const field = fields[definition.fieldIndex];
-    const matches = (definition.multi || block.rows.length === definition.rowCount)
-      && row?.cells.length === definition.cellCount && fields.length >= definition.fieldCount
+    const shape = (definition.multi || block.rows.length === definition.rowCount)
+      && row?.cells.length === definition.cellCount;
+    const emptyCell = fields.length === 1 && /^T[DH]$/.test(fields[0].tagName || '') && !fields[0].value;
+    const aligned = shape && definition.cellSignatures && fields.length < definition.fieldCount
+      ? alignFields(emptyCell ? [] : fields, definition.cellSignatures) : null;
+    const field = aligned ? aligned[definition.fieldIndex] : fields[definition.fieldIndex];
+    if (aligned && !field) {
+      return {
+        ...definition,
+        value: '',
+        readOnly: true,
+        absent: true,
+        key: `${rowIndex}-${definition.key}`,
+        target: null,
+        insert: insertionPoint(aligned, definition.fieldIndex, rowIndex, definition.cellIndex),
+        itemIndex: definition.multi ? itemIndex : undefined,
+        items: [],
+        error: '',
+      };
+    }
+    const matches = shape && (aligned || fields.length >= definition.fieldCount)
       && field?.type === definition.type;
     return {
       ...definition,

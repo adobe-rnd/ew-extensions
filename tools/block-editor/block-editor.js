@@ -47,6 +47,7 @@ export class EwBlockProperties extends LitElement {
     _variantOptions: { state: true },
     _isMulti: { state: true },
     _multiTemplateRow: { state: true },
+    _templateTable: { state: true },
     _itemCount: { state: true },
     _itemTable: { state: true },
     _expandedItems: { state: true },
@@ -74,6 +75,7 @@ export class EwBlockProperties extends LitElement {
     this._variantOptions = [];
     this._isMulti = false;
     this._multiTemplateRow = null;
+    this._templateTable = null;
     this._fieldDefinitions = [];
     this._blockOptions = null;
     this._fieldError = '';
@@ -205,6 +207,18 @@ export class EwBlockProperties extends LitElement {
         this._documentOperation = null;
       }
     }
+  }
+
+  _addField(field) {
+    if (this._disabled || this._documentBusy || !this._itemTable || !field.absent || !field.insert
+      || !field.templateTarget || !this._templateTable) return;
+    const request = this._session.capture(this._itemTable.target);
+    this._apply(request, {
+      type: 'insertField',
+      target: { ...this._itemTable.target, ...field.insert },
+      template: this._templateTable,
+      source: field.templateTarget,
+    });
   }
 
   _changeList(field, from, to) {
@@ -622,6 +636,7 @@ export class EwBlockProperties extends LitElement {
     const loadId = (this._fieldLoadId ?? 0) + 1;
     this._fieldLoadId = loadId;
     this._multiTemplateRow = null;
+    this._templateTable = null;
     this._libraryError = '';
     this._clearDragState();
     if (!keep) {
@@ -647,6 +662,7 @@ export class EwBlockProperties extends LitElement {
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
       this._isMulti = multi;
       this._multiTemplateRow = row;
+      this._templateTable = match?.item.dom.outerHTML ?? null;
       this._blockOptions = processBlockOptions(options);
       if (!match && warnings.some((warning) => (
         normalizeBlockName(warning.name) === normalizeBlockName(name)
@@ -901,7 +917,22 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     }
   }
 
+  _renderAbsentField(field) {
+    const disabled = this._disabled || this._documentBusy || !field.insert || !this._templateTable;
+    return html`
+          <div class="nx-form-field ew-block-field ew-block-field-absent" data-field=${field.label}>
+            <label>${field.label}</label>
+            <div class="ew-block-field-absent-row">
+              <span class="ew-block-field-hint">Not in this item</span>
+              <button type="button" class="nx-form-btn-secondary"
+                aria-label=${`Add ${field.label}`}
+                ?disabled=${disabled} @click=${() => this._addField(field)}>Add</button>
+            </div>
+          </div>`;
+  }
+
   _renderField(field) {
+    if (field.absent) return this._renderAbsentField(field);
     const disabled = this._disabled || this._documentBusy || !field.target || field.readOnly;
     let control = nothing;
     if (field.type === 'text') control = this._renderTextField(field, disabled);

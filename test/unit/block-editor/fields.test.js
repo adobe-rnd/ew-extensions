@@ -3,6 +3,7 @@ import {
   buildBlockFieldDefinitions, resolveBlockFields, matchFieldCount, isMultiBlockConfigured,
   processBlockOptions, EditorSession, sameTarget, blockFieldStructure,
 } from '../../../tools/block-editor/fields.js';
+import { describeBlock } from '../../../tools/block-editor/document.js';
 
 const blockTarget = { attribute: 'data-block-index', index: 10 };
 const target = { ...blockTarget, rowIndex: 0, cellIndex: 0, fieldIndex: 0 };
@@ -412,5 +413,96 @@ describe('revision-bound draft lifecycle', () => {
     session.receive({ documentId: 'other', revision: 1 });
     expect(session.drafts.size).to.equal(0);
     expect(session.capture(target).documentId).to.equal('other');
+  });
+});
+
+describe('optional fields', () => {
+  const IMAGE = 'https://example.com/slide.png';
+  const image = `<picture><img src="${IMAGE}"></picture>`;
+  const cta = (label) => `<p><strong><a href="/${label.toLowerCase().replace(/\s/g, '-')}">${label}</a></strong></p>`;
+  const heroTemplate = describeBlock({
+    html: `<table><tr><td colspan="2">slideshow hero</td></tr><tr><td><picture><img src="https://example.com/t.png"></picture></td><td><h1>Heading</h1><p>Subheading</p>${cta('CTA')}</td></tr></table>`,
+  });
+  const heroFields = '<tr><td colspan="2">Fields</td></tr><tr><td><p>Image</p></td><td><p>Heading</p><p>Subheading</p><p>CTA</p></td></tr>';
+  const heroMatch = { template: heroTemplate, item: { fields: metadata(heroFields) } };
+  const homepage = describeBlock({
+    html: `<table><tr><td colspan="2">slideshow hero</td></tr>
+      <tr><td>${image}</td><td>${cta('READ MORE')}</td></tr>
+      <tr><td>${image}</td><td><h1>TOYOTA RACING</h1><p>Honeycutt title</p>${cta('RACE RECAP')}</td></tr>
+      <tr><td>${image}</td><td><h1>CHRISTOPHER BELL</h1>${cta('FEATURED DRIVER')}</td></tr></table>`,
+  });
+  const definitions = buildBlockFieldDefinitions(heroMatch, { multi: true });
+  const resolve = (itemIndex) => resolveBlockFields(homepage, definitions, { itemIndex });
+  const summary = (fields) => fields.map((field) => [field.label, field.absent ? 'absent' : field.value]);
+
+  it('stores template field signatures on definitions', () => {
+    expect(definitions.map((definition) => definition.signature))
+      .to.deep.equal(['image', 'text:heading', 'text', 'text:link']);
+    expect(definitions[1].cellSignatures).to.deep.equal(['text:heading', 'text', 'text:link']);
+    expect(definitions[3].templateTarget).to.include({ rowIndex: 0, cellIndex: 1, fieldIndex: 2 });
+  });
+  it('aligns an image and a lone CTA, leaving heading and subheading absent', () => {
+    const fields = resolve(0);
+    expect(summary(fields)).to.deep.equal([
+      ['Image', IMAGE], ['Heading', 'absent'], ['Subheading', 'absent'], ['CTA', 'READ MORE'],
+    ]);
+    expect(fields.every((field) => !field.error)).to.equal(true);
+    expect(fields[0]).to.include({ type: 'image', readOnly: false });
+    expect(fields[3]).to.include({ href: '/read-more', readOnly: false });
+    expect(fields[3].target).to.include({ rowIndex: 0, cellIndex: 1, fieldIndex: 0 });
+    expect(fields[1]).to.include({ absent: true, readOnly: true, target: null, value: '', error: '' });
+    expect(fields[1].insert).to.deep.equal({ rowIndex: 0, cellIndex: 1, fieldIndex: 0, position: 'before' });
+    expect(fields[2].insert).to.deep.equal({ rowIndex: 0, cellIndex: 1, fieldIndex: 0, position: 'before' });
+    expect(fields[1].templateTarget).to.include({ rowIndex: 0, cellIndex: 1, fieldIndex: 0 });
+    expect(fields[1].key).not.to.equal(resolve(2)[2].key);
+  });
+  it('resolves an item with every template field exactly as before', () => {
+    const fields = resolve(1);
+    expect(summary(fields)).to.deep.equal([
+      ['Image', IMAGE], ['Heading', 'TOYOTA RACING'], ['Subheading', 'Honeycutt title'], ['CTA', 'RACE RECAP'],
+    ]);
+    expect(fields.every((field) => !field.error && !field.absent)).to.equal(true);
+  });
+  it('aligns a heading and CTA, leaving the subheading absent after the heading', () => {
+    const fields = resolve(2);
+    expect(summary(fields)).to.deep.equal([
+      ['Image', IMAGE], ['Heading', 'CHRISTOPHER BELL'], ['Subheading', 'absent'], ['CTA', 'FEATURED DRIVER'],
+    ]);
+    expect(fields[2].insert).to.deep.equal({ rowIndex: 2, cellIndex: 1, fieldIndex: 0, position: 'after' });
+    expect(fields.every((field) => !field.error)).to.equal(true);
+  });
+  it('treats every field of an empty cell as absent', () => {
+    const block = describeBlock({ html: `<table><tr><td colspan="2">slideshow hero</td></tr><tr><td>${image}</td><td></td></tr></table>` });
+    const fields = resolveBlockFields(block, definitions);
+    expect(fields.slice(1).map((field) => [field.absent, field.insert?.position])).to.deep.equal([
+      [true, 'append'], [true, 'append'], [true, 'append'],
+    ]);
+  });
+  it('keeps the mismatch error when actual fields cannot be aligned in order', () => {
+    const block = describeBlock({
+      html: `<table><tr><td colspan="2">slideshow hero</td></tr><tr><td>${image}</td><td>${cta('First')}<h1>Late heading</h1></td></tr></table>`,
+    });
+    const fields = resolveBlockFields(block, definitions);
+    expect(fields.slice(1).some((field) => field.absent)).to.equal(false);
+    expect(fields.slice(1).map((field) => !!field.error)).to.deep.equal([true, true, true]);
+  });
+  it('keeps exact-count positional matching even when signatures differ', () => {
+    const block = describeBlock({
+      html: `<table><tr><td colspan="2">slideshow hero</td></tr><tr><td>${image}</td><td><p>A</p><h2>B</h2><p>C</p></td></tr></table>`,
+    });
+    const fields = resolveBlockFields(block, definitions);
+    expect(summary(fields)).to.deep.equal([['Image', IMAGE], ['Heading', 'A'], ['Subheading', 'B'], ['CTA', 'C']]);
+    expect(fields.every((field) => !field.error && !field.absent)).to.equal(true);
+  });
+  it('aligns optional fields per cell in ordinary blocks', () => {
+    const ordinary = buildBlockFieldDefinitions(heroMatch);
+    const block = describeBlock({
+      html: `<table><tr><td colspan="2">slideshow hero</td></tr><tr><td><picture><img src="/a.png"></picture></td><td><h1>Only heading</h1></td></tr></table>`,
+    });
+    const fields = resolveBlockFields(block, ordinary);
+    expect(summary(fields)).to.deep.equal([
+      ['Image', '/a.png'], ['Heading', 'Only heading'], ['Subheading', 'absent'], ['CTA', 'absent'],
+    ]);
+    expect(fields[3].insert).to.deep.equal({ rowIndex: 0, cellIndex: 1, fieldIndex: 0, position: 'after' });
   });
 });

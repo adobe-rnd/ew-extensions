@@ -447,6 +447,35 @@ describe('block editor live HTML replacement adapter', () => {
     const ambiguous = describeBlock({ html: '<table><tr><td>Hero</td></tr><tr><td><p>Caption<img src="/one.png"></p><p><img src="/one.png"><img src="/two.png"></p></td></tr></table>' });
     expect(ambiguous.rows[0].cells[0].fields.every((field) => field.readOnly)).to.equal(true);
   });
+  it('inserts an absent field from the template markup before or after its aligned neighbour', async () => {
+    const template = `<table><tr><td colspan="2">hero</td></tr><tr><td><picture><img src="/t.png"></picture></td><td><h1>Heading</h1><p>Subheading</p><p><strong><a href="/cta">CTA</a></strong></p></td></tr></table>`;
+    live = `<main><div><div class="hero"><div><div><picture><img src="/a.png"></picture></div><div><p><strong><a href="/more">READ MORE</a></strong></p></div></div></div></div></main>`;
+    select();
+    const source = (fieldIndex) => ({ rowIndex: 0, cellIndex: 1, fieldIndex });
+    await apply({
+      type: 'insertField', target: target({ cellIndex: 1, position: 'before' }), template, source: source(0),
+    });
+    expect(live).to.include('<div><h1>Heading</h1><p><strong><a href="/more">READ MORE</a></strong></p></div>');
+    await apply({
+      type: 'insertField', target: target({ cellIndex: 1, position: 'after' }), template, source: source(1),
+    });
+    expect(live).to.include('<div><h1>Heading</h1><p>Subheading</p><p><strong><a href="/more">READ MORE</a></strong></p></div>');
+    await expectError(apply({
+      type: 'insertField', target: target({ cellIndex: 1, fieldIndex: 9, position: 'after' }), template, source: source(1),
+    }), 'INVALID_CHANGE');
+    await expectError(apply({
+      type: 'insertField', target: target({ cellIndex: 1, position: 'after' }), template, source: source(9),
+    }), 'INVALID_CHANGE');
+  });
+  it('inserts an absent field into an empty cell', async () => {
+    const template = '<table><tr><td>hero</td></tr><tr><td><h1>Heading</h1><p>Body</p></td></tr></table>';
+    live = '<main><div><div class="hero"><div><div></div></div></div></div></main>';
+    select();
+    await apply({
+      type: 'insertField', target: target({ position: 'append' }), template, source: { rowIndex: 0, cellIndex: 0, fieldIndex: 1 },
+    });
+    expect(live).to.include('<div class="hero"><div><div><p>Body</p></div></div></div>');
+  });
   it('uploads only the asset with authentication and applies its returned URL through guarded replacement', async () => {
     select();
     serveUpload();

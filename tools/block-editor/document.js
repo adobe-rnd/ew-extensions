@@ -145,6 +145,25 @@ function replaceText(element, value) {
   });
 }
 
+function insertField(table, { target, template, source }) {
+  const templateTable = typeof template === 'string' && parse(template).querySelector('table');
+  const model = templateTable && source && fieldElement(templateTable, { ...source, itemIndex: undefined });
+  if (!model || model.matches('td, th')) throw fail('INVALID_CHANGE', 'The template field is unavailable.');
+  const cell = table.rows[target.rowIndex + 1]?.cells[target.cellIndex];
+  if (!cell) throw fail('INVALID_CHANGE', 'The field is no longer available.');
+  const field = model.cloneNode(true);
+  if (target.position === 'append') {
+    if (cell.children.length) cell.append(field);
+    else cell.replaceChildren(field);
+    return;
+  }
+  const neighbour = fieldElement(table, { ...target, itemIndex: undefined });
+  if (!neighbour || neighbour === cell || !['before', 'after'].includes(target.position)) {
+    throw fail('INVALID_CHANGE', 'The field is no longer available.');
+  }
+  neighbour[target.position](field);
+}
+
 function applyChange(table, change) {
   const { target } = change;
   const row = table.rows[change.rowIndex + 1];
@@ -170,6 +189,10 @@ function applyChange(table, change) {
     if (!moved || change.to < 0 || change.to > rows.length) throw fail('INVALID_CHANGE', 'Invalid row destination.');
     rows.splice(change.to, 0, moved);
     rows.forEach((entry) => table.tBodies[0].append(entry));
+    return;
+  }
+  if (change.type === 'insertField') {
+    insertField(table, change);
     return;
   }
   const element = fieldElement(table, target);
