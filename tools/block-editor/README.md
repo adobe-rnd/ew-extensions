@@ -64,7 +64,8 @@ missing, which beats a fit only by field position, which beats no fit. Among
 equally good fits, the first template wins.
 
 The extension rechecks the match when the selected block's structure changes,
-even if its name, variant, and position stay the same. For repeating blocks,
+even if its name, variant, and position stay the same. This includes a field
+changing kind, such as text becoming a heading or a link. For repeating blocks,
 the first item's structure determines the match. Ordinary content edits preserve
 the match unless empty image spacers change field matching. Hidden `IGNORE`
 fields still participate in template compatibility checks.

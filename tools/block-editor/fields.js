@@ -47,9 +47,9 @@ function insertionPoint(aligned, fieldIndex, rowIndex, cellIndex) {
 export function blockFieldStructure(block, { multi = false } = {}) {
   const rows = block?.rows || [];
   return JSON.stringify((multi ? rows.slice(0, 1) : rows).map((row) => row.cells.map((cell) => {
-    const types = cell.fields.map((field) => field.type);
+    const signatures = cell.fields.map(fieldSignature);
     const images = cell.fields.filter((field) => field.type === 'image').length;
-    return [types, images ? matchFieldCount(cell.fields, images).map((field) => field.type) : null];
+    return [signatures, images ? matchFieldCount(cell.fields, images).map(fieldSignature) : null];
   })));
 }
 

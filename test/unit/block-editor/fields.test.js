@@ -111,6 +111,9 @@ describe('block template matching structure', () => {
     ['field count', (block) => block.rows[0].cells[0].fields.push(text('Extra'))],
     ['field order', (block) => block.rows[0].cells[0].fields.reverse()],
     ['field type', (block) => { block.rows[0].cells[0].fields[1] = list; }],
+    ['text to link', (block) => { block.rows[0].cells[0].fields[0].href = '/new'; }],
+    ['text to heading', (block) => { block.rows[0].cells[0].fields[0].tagName = 'H2'; }],
+    ['text in another row to link', (block) => { block.rows[1].cells[0].fields[0].href = '/x'; }],
   ]) {
     it(`detects changes to ${name}`, () => {
       const before = original();
@@ -120,11 +123,11 @@ describe('block template matching structure', () => {
     });
   }
 
-  it('ignores values, field targets, formatting, links, lists, and read-only state', () => {
-    const before = { rows: [row(text(), image, list)] };
+  it('ignores values, link URLs, heading levels, field targets, formatting, lists, and read-only state', () => {
+    const before = { rows: [row({ ...text(), tagName: 'H2', href: '/old' }, image, list)] };
     const after = structuredClone(before);
     Object.assign(after.rows[0].cells[0].fields[0], {
-      value: '', href: '/new', tagName: 'H2', multiline: true, readOnly: true, target: { index: 99 },
+      value: '', href: '/new', tagName: 'H3', multiline: true, readOnly: true, target: { index: 99 },
     });
     after.rows[0].cells[0].fields[1].value = '/other.png';
     after.rows[0].cells[0].fields[2].items.push(text('Another item'));

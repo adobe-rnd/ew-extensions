@@ -1053,6 +1053,31 @@ describe('block editor sidebar workflow', () => {
       expect(appended.html).to.include('<picture>').and.not.to.include('Hidden text');
     });
 
+    it('re-picks templates when a field changes kind in the same selection', async () => {
+      window.fetch = async (url) => (url.endsWith('.json')
+        ? Response.json({
+          data: [{ name: 'content', path: `${window.location.origin}/fixture/content.html` }],
+          editor: { data: [{ block: 'content', property: 'multi' }] },
+        })
+        : new Response(`<main><div>
+            <div class="content"><div><div><p>Title</p><p><a href="/template-link">Link</a></p></div></div></div>${metadata('Link')}
+            <div class="content"><div><div><p>Title</p><p>Plain template</p></div></div></div>${metadata('Text')}
+          </div></main>`));
+      select([rowHtml('<p>Plain</p>')]);
+      await element._reloadLibrary();
+      expect(labels()).to.deep.equal(['Title', 'Text']);
+      const loadId = element._fieldLoadId;
+      select([rowHtml('<p>Edited plain</p>', 'Edited title')]);
+      await flush();
+      expect(element._fieldLoadId).to.equal(loadId);
+      select([rowHtml('<p><a href="/live">Edited plain</a></p>', 'Edited title')]);
+      await expectLabels(['Title', 'Link']);
+      element._onAddItem();
+      const appended = calls.find(([action]) => action === 'applyChanges')[1].changes[0];
+      expect(appended.type).to.equal('appendBlockRow');
+      expect(appended.html).to.include('/template-link').and.not.to.include('Plain template');
+    });
+
     it('re-picks after same-index content replacement', async () => {
       multi = false;
       await loadImage();
