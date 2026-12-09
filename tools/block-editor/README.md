@@ -123,7 +123,9 @@ fields by kind: image, list, heading, link, or other text. For example, with
 template fields **Heading**, **Subheading**, and **CTA**, a cell containing only a
 heading and a link shows **Heading** and **CTA**, and shows **Subheading** as
 **Not in this item**. Click **Add** to insert the missing field from the library
-template at its position in the cell.
+template at its position in the cell. A field that is quoted in the template is
+added inside a blockquote, joining an adjacent one or creating it; a field that is
+not quoted is added outside blockquotes, splitting one if needed.
 
 When a cell has as many fields as the template, fields are matched by position,
 as before. If a cell's content cannot be matched in order, its fields are shown

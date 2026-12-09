@@ -1,6 +1,6 @@
 import { expect } from '@esm-bundle/chai';
 import { createDocumentActions, describeBlock, MAX_IMAGE_BYTES } from '../../../tools/block-editor/document.js';
-import { EditorSession } from '../../../tools/block-editor/fields.js';
+import { EditorSession, buildBlockFieldDefinitions, resolveBlockFields } from '../../../tools/block-editor/fields.js';
 import { configureLibrary, loadBlockLibrary, resetBlockLibraryCache } from '../../../tools/block-editor/library.js';
 
 describe('block editor live HTML replacement adapter', () => {
@@ -475,6 +475,56 @@ describe('block editor live HTML replacement adapter', () => {
       type: 'insertField', target: target({ position: 'append' }), template, source: { rowIndex: 0, cellIndex: 0, fieldIndex: 1 },
     });
     expect(live).to.include('<div class="hero"><div><div><p>Body</p></div></div></div>');
+  });
+  describe('inserting absent fields across blockquote boundaries', () => {
+    const addField = async (template, labels, cell, label) => {
+      const fields = document.createElement('table');
+      fields.innerHTML = `<tr><td>Fields</td></tr><tr><td>${labels.map((entry) => `<p>${entry}</p>`).join('')}</td></tr>`;
+      live = `<main><div><div class="quote"><div><div>${cell}</div></div></div></div></main>`;
+      select();
+      const match = { template: describeBlock({ html: template }), item: { fields } };
+      const field = resolveBlockFields(latest().blocks[0], buildBlockFieldDefinitions(match))
+        .find((entry) => entry.label === label);
+      expect(field.absent).to.equal(true);
+      await apply({
+        type: 'insertField', target: { ...latest().selectedBlock, ...field.insert }, template, source: field.templateTarget,
+      });
+      return live.match(/<div class="quote"><div><div>(.*)<\/div><\/div><\/div><\/div><\/main>/)[1];
+    };
+    const quoted = '<table><tr><td>quote</td></tr><tr><td><blockquote><p>Quote</p></blockquote><h2>Heading</h2><p><a href="/cta">CTA</a></p></td></tr></table>';
+    const labels = ['Quote', 'Heading', 'CTA'];
+
+    it('inserts a field after a preceding blockquote, outside it', async () => {
+      expect(await addField(quoted, labels, '<blockquote><p>Said</p></blockquote><p><a href="/go">Go</a></p>', 'Heading'))
+        .to.equal('<blockquote><p>Said</p></blockquote><h2>Heading</h2><p><a href="/go">Go</a></p>');
+    });
+    it('inserts a field before a following blockquote, outside it', async () => {
+      const template = '<table><tr><td>quote</td></tr><tr><td><h2>Heading</h2><blockquote><p>Quote</p></blockquote></td></tr></table>';
+      expect(await addField(template, ['Heading', 'Quote'], '<blockquote><p>Said</p></blockquote>', 'Heading'))
+        .to.equal('<h2>Heading</h2><blockquote><p>Said</p></blockquote>');
+    });
+    it('splits a blockquote when an unquoted field belongs between quoted fields', async () => {
+      const template = '<table><tr><td>quote</td></tr><tr><td><blockquote><p>One</p></blockquote><h2>Heading</h2><blockquote><p>Two</p></blockquote></td></tr></table>';
+      expect(await addField(template, ['One', 'Heading', 'Two'], '<blockquote><p>A</p><p>B</p></blockquote>', 'Heading'))
+        .to.equal('<blockquote><p>A</p></blockquote><h2>Heading</h2><blockquote><p>B</p></blockquote>');
+    });
+    it('creates the blockquote wrapper for a quoted field', async () => {
+      expect(await addField(quoted, labels, '<h2>Title</h2><p><a href="/go">Go</a></p>', 'Quote'))
+        .to.equal('<blockquote><p>Quote</p></blockquote><h2>Title</h2><p><a href="/go">Go</a></p>');
+      const template = '<table><tr><td>quote</td></tr><tr><td><h2>Heading</h2><blockquote><p>Quote</p></blockquote></td></tr></table>';
+      expect(await addField(template, ['Heading', 'Quote'], '<h2>Title</h2>', 'Quote'))
+        .to.equal('<h2>Title</h2><blockquote><p>Quote</p></blockquote>');
+      expect(await addField(template, ['Heading', 'Quote'], '', 'Quote'))
+        .to.equal('<blockquote><p>Quote</p></blockquote>');
+    });
+    it('inserts a quoted field into the adjacent or neighbouring blockquote', async () => {
+      const template = '<table><tr><td>quote</td></tr><tr><td><h2>Heading</h2><blockquote><h3>Sub</h3><p>Body</p></blockquote></td></tr></table>';
+      const fieldLabels = ['Heading', 'Sub', 'Body'];
+      expect(await addField(template, fieldLabels, '<h2>Title</h2><blockquote><p>B</p></blockquote>', 'Sub'))
+        .to.equal('<h2>Title</h2><blockquote><h3>Sub</h3><p>B</p></blockquote>');
+      expect(await addField(template, fieldLabels, '<h2>Title</h2><blockquote><h3>S</h3></blockquote>', 'Body'))
+        .to.equal('<h2>Title</h2><blockquote><h3>S</h3><p>Body</p></blockquote>');
+  });
   });
   it('uploads only the asset with authentication and applies its returned URL through guarded replacement', async () => {
     select();

@@ -152,16 +152,43 @@ function insertField(table, { target, template, source }) {
   const cell = table.rows[target.rowIndex + 1]?.cells[target.cellIndex];
   if (!cell) throw fail('INVALID_CHANGE', 'The field is no longer available.');
   const field = model.cloneNode(true);
+  const wrapper = model.parentElement.matches('blockquote') ? model.parentElement.cloneNode(false) : null;
+  wrapper?.append(field);
+  const wrapped = wrapper || field;
   if (target.position === 'append') {
-    if (cell.children.length) cell.append(field);
-    else cell.replaceChildren(field);
+    if (cell.children.length) cell.append(wrapped);
+    else cell.replaceChildren(wrapped);
     return;
   }
   const neighbour = fieldElement(table, { ...target, itemIndex: undefined });
   if (!neighbour || neighbour === cell || !['before', 'after'].includes(target.position)) {
     throw fail('INVALID_CHANGE', 'The field is no longer available.');
   }
-  neighbour[target.position](field);
+  const after = target.position === 'after';
+  const quote = neighbour.parentElement.matches('blockquote') ? neighbour.parentElement : null;
+  if (wrapper && !quote) {
+    const adjacent = after ? neighbour.nextElementSibling : neighbour.previousElementSibling;
+    if (adjacent?.matches('blockquote')) adjacent[after ? 'prepend' : 'append'](field);
+    else neighbour[target.position](wrapped);
+    return;
+  }
+  if (!quote || wrapper) {
+    neighbour[target.position](field);
+    return;
+  }
+  const nodes = [...quote.childNodes];
+  const index = nodes.indexOf(neighbour) + (after ? 1 : 0);
+  const rest = nodes.slice(index);
+  const meaningful = (list) => list.some((node) => node.nodeType === Node.ELEMENT_NODE || node.textContent.trim());
+  if (!meaningful(rest)) {
+    quote.after(field);
+  } else if (!meaningful(nodes.slice(0, index))) {
+    quote.before(field);
+  } else {
+    const tail = quote.cloneNode(false);
+    tail.append(...rest);
+    quote.after(field, tail);
+  }
 }
 
 function applyChange(table, change) {
