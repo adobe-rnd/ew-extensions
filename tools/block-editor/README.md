@@ -41,10 +41,14 @@ precedence. Missing configurations (404) are skipped. A forbidden organization
 configuration (403) is skipped too. A site 403 or any other configuration request
 error stops loading.
 
-The **Blocks** row path and the index's entry paths may be root-relative, such as
-`/docs/library/blocks.json`. They resolve against the current organization and
-site's DA content (`https://content.da.live/{org}/{site}/docs/library/blocks.json`),
-so a library copied between sites needs no path changes.
+The **Blocks** row path and the index's entry paths may be root-relative (such as
+`/docs/library/blocks.json`), `https://content.da.live/{org}/{site}/...`, or
+`https://{ref}--{site}--{org}.aem.page|live/...` URLs. Like the canvas Blocks
+library, they load from the DA source of that organization and site (root-relative
+paths use the current ones), so a library copied between sites needs no path
+changes. If the DA source does not exist, the extension fetches the URL directly
+instead (`https://{ref}--{site}--{org}.aem.live/...` for root-relative paths).
+Paths on other hosts are fetched directly, without credentials.
 
 To use a different block library index, add a `library` parameter to the
 extension URL:
