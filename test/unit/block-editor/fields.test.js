@@ -2,6 +2,7 @@ import { expect } from '@esm-bundle/chai';
 import {
   buildBlockFieldDefinitions, resolveBlockFields, matchFieldCount, isMultiBlockConfigured,
   processBlockOptions, EditorSession, sameTarget, blockFieldStructure,
+  isSameUrl, followLinkText, urlName,
 } from '../../../tools/block-editor/fields.js';
 
 const blockTarget = { attribute: 'data-block-index', index: 10 };
@@ -412,5 +413,47 @@ describe('revision-bound draft lifecycle', () => {
     session.receive({ documentId: 'other', revision: 1 });
     expect(session.drafts.size).to.equal(0);
     expect(session.capture(target).documentId).to.equal('other');
+  });
+});
+
+describe('bare URL links', () => {
+  const page = 'https://main--aemeds-toyota-racing--toyota-motor-north-america.aem.page';
+  const live = 'https://main--aemeds-toyota-racing--toyota-motor-north-america.aem.live';
+  const path = '/racing/fragments/vehicles/camry-xse';
+  it('treats equal text and href as the same URL', () => {
+    expect(isSameUrl(`${page}${path}`, `${page}${path}`)).to.equal(true);
+    expect(isSameUrl(path, path)).to.equal(true);
+    expect(isSameUrl(` ${path} `, path)).to.equal(true);
+  });
+  it('treats an absolute text and the root-relative href of the canvas as the same URL', () => {
+    expect(isSameUrl(`${page}${path}`, path)).to.equal(true);
+    expect(isSameUrl(`${page}${path}?a=1#top`, `${path}?a=1#top`)).to.equal(true);
+    expect(isSameUrl(`${page}${path}?a=1`, path)).to.equal(false);
+    expect(isSameUrl(`${page}${path}#top`, `${path}#other`)).to.equal(false);
+    expect(isSameUrl(`${page}${path}`, '/racing/fragments/vehicles/other')).to.equal(false);
+  });
+  it('treats aem.page and aem.live URLs of the same site as the same URL', () => {
+    expect(isSameUrl(`${page}${path}`, `${live}${path}`)).to.equal(true);
+    expect(isSameUrl(`${live}${path}?x=1#y`, `${page}${path}?x=1#y`)).to.equal(true);
+    expect(isSameUrl(`${live}${path}?x=1`, `${page}${path}?x=2`)).to.equal(false);
+  });
+  it('does not treat other sites, branches, hosts or plain text as the same URL', () => {
+    expect(isSameUrl(`https://main--other--toyota-motor-north-america.aem.page${path}`, `${page}${path}`)).to.equal(false);
+    expect(isSameUrl(`https://feature--aemeds-toyota-racing--toyota-motor-north-america.aem.page${path}`, `${page}${path}`)).to.equal(false);
+    expect(isSameUrl(`https://example.com${path}`, `https://example.org${path}`)).to.equal(false);
+    expect(isSameUrl('Camry XSE', path)).to.equal(false);
+    expect(isSameUrl('', '')).to.equal(false);
+    expect(isSameUrl('Camry', undefined)).to.equal(false);
+  });
+  it('follows a new href with the link text, keeping an absolute text absolute', () => {
+    expect(followLinkText(`${page}${path}`, '/racing/fragments/vehicles/gr86')).to.equal(`${page}/racing/fragments/vehicles/gr86`);
+    expect(followLinkText(path, '/racing/gr86')).to.equal('/racing/gr86');
+    expect(followLinkText(`${page}${path}`, 'https://example.com/a')).to.equal('https://example.com/a');
+  });
+  it('names a URL by its last non-empty path segment', () => {
+    expect(urlName(`${page}${path}`)).to.equal('camry-xse');
+    expect(urlName(`${path}/?a=1#b`)).to.equal('camry-xse');
+    expect(urlName('/racing/caf%C3%A9')).to.equal('café');
+    expect(urlName('https://example.com/')).to.equal('');
   });
 });

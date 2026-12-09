@@ -154,7 +154,7 @@ to another block updates the sidebar, and moving outside all blocks clears it.
 
 | Task | How |
 | --- | --- |
-| Edit text or links | Change the field and move focus away to apply it. Simple links expose their text and destination. |
+| Edit text or links | Change the field and move focus away to apply it. A link shows its **Link text** and **Link URL** under the field's label. When the text is just the URL, **Link text** is empty and shows **Uses the link URL**: leave it empty to keep showing the URL, which then follows URL changes, or type text to replace it. Clearing custom text makes the link show its URL again. |
 | Change a configured value | Select an option from its dropdown. |
 | Change the variant | Use **Variant** to apply a variant available in the library. This changes the block's variant classes, not its content template. |
 | Replace the block | Click the block name to open the canvas's existing **Blocks** library and choose a replacement template. |

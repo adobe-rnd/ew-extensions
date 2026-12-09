@@ -122,6 +122,22 @@
   width: 100%;
 }
 
+.ew-block-link {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: var(--s2-spacing-100, 8px);
+}
+
+.ew-block-link-label {
+  font-weight: var(--s2-bold-font-weight, 700);
+  color: var(--s2-gray-800);
+}
+
+.ew-block-link-sublabel {
+  font-size: var(--s2-component-s-regular-font-size, 12px);
+}
+
 .ew-block-list-item {
   flex: 1;
   min-width: 0;
