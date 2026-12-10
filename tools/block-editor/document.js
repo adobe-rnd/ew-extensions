@@ -52,6 +52,25 @@ const matchesAll = (element, selector) => (
   element.matches(selector) ? [element] : [...element.querySelectorAll(selector)]
 );
 
+function replaceLinkImage(link, src) {
+  const picture = document.createElement('picture');
+  ['', '(min-width: 600px)'].forEach((media) => {
+    const source = document.createElement('source');
+    source.setAttribute('srcset', src);
+    if (media) source.setAttribute('media', media);
+    picture.append(source);
+  });
+  const image = document.createElement('img');
+  image.setAttribute('src', src);
+  const alt = link.getAttribute('title');
+  if (alt) image.setAttribute('alt', alt);
+  picture.append(image);
+  const paragraph = link.parentElement;
+  if (paragraph.matches('p') && paragraph.childElementCount === 1 && paragraph.parentElement.childElementCount === 1) {
+    paragraph.replaceWith(picture);
+  } else link.replaceWith(picture);
+}
+
 function describeField(element, target) {
   const images = matchesAll(element, 'img');
   const linkImages = matchesAll(element, LINK_IMAGE);
@@ -248,9 +267,9 @@ function applyChange(table, change) {
   const descriptor = describeField(element, target);
   if (descriptor.readOnly) throw fail('READ_ONLY', 'This rich or unsupported field cannot be edited safely.');
   if (change.type === 'setImage' && descriptor.linkImage) {
-    throw fail('READ_ONLY', 'Linked AEM Assets images can only be replaced in the canvas.');
-  }
-  if (change.type === 'setImage' && descriptor.type === 'image') {
+    validateImageUrl(change.src);
+    replaceLinkImage(element.matches(LINK_IMAGE) ? element : element.querySelector(LINK_IMAGE), change.src);
+  } else if (change.type === 'setImage' && descriptor.type === 'image') {
     validateImageUrl(change.src);
     const image = element.matches('img') ? element : element.querySelector('img');
     image.setAttribute('src', change.src);
@@ -426,7 +445,7 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
       const element = sourceBlocks(parse(live.html))[live.index];
       const field = fieldElement(blockTable(element), request.target);
       const descriptor = field && describeField(field, request.target);
-      if (descriptor?.type !== 'image' || descriptor.readOnly || descriptor.linkImage) {
+      if (descriptor?.type !== 'image' || descriptor.readOnly) {
         throw fail('READ_ONLY', 'Select a single image field before uploading.');
       }
       if (!(file instanceof File) || !file.size) throw fail('INVALID_FILE', 'Choose a non-empty image file.');

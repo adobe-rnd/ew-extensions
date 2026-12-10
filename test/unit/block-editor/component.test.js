@@ -755,7 +755,7 @@ describe('block editor sidebar workflow', () => {
   };
   const attributeValues = (template, name) => template.strings
     .flatMap((part, index) => (part.trimEnd().endsWith(`${name}=`) ? [template.values[index]] : []));
-  it('keeps link-image replacement unavailable with an explanatory hint', async () => {
+  it('offers Replace image for link-images like other images, without a canvas-only hint', async () => {
     const asset = 'https://delivery-p1-e1.adobeaemcloud.com/adobe/assets/urn:aaid:aem:1/as/x.jpeg';
     const image = {
       ...field, type: 'image', value: asset, linkImage: true, readOnly: false, label: 'Image', key: 'image',
@@ -764,14 +764,21 @@ describe('block editor sidebar workflow', () => {
     element._fieldDefinitions = [{ ...element._fieldDefinitions[0], type: 'image', label: 'Image' }];
     const [resolved] = element._fields;
     const rendered = element._renderField(resolved);
-    expect(JSON.stringify(rendered)).to.include('Linked AEM Assets images can only be replaced in the canvas.');
-    expect(attributeValues(templateOf(rendered, 'Replace image'), '?disabled')).to.deep.equal([true, true]);
+    expect(JSON.stringify(rendered)).not.to.include('canvas').and.not.to.include('ew-block-field-hint');
+    expect(attributeValues(templateOf(rendered, 'Replace image'), '?disabled')).to.deep.equal([false, false]);
     expect(JSON.stringify(rendered)).to.include(asset);
-    element._chooseImage(resolved, { currentTarget: { closest: () => { throw new Error('opened'); } } });
-    expect(element._imageUploadTarget).to.equal(null);
-    const ordinary = element._renderField({ ...resolved, linkImage: false });
-    expect(JSON.stringify(ordinary)).not.to.include('Linked AEM Assets');
-    expect(attributeValues(templateOf(ordinary, 'Replace image'), '?disabled')).to.deep.equal([false, false]);
+    let clicked = false;
+    element._chooseImage(resolved, {
+      currentTarget: { closest: () => ({ querySelector: () => ({ click: () => { clicked = true; } }) }) },
+    });
+    expect(clicked).to.equal(true);
+    const request = element._imageUploadTarget;
+    const file = new File(['image'], 'image.png', { type: 'image/png' });
+    await element._uploadImage({ target: { files: [file], value: 'selected' } });
+    expect(calls[0]).to.deep.equal(['uploadImage', request, file]);
+    expect(calls[1][1].changes).to.deep.equal([{
+      type: 'setImage', target: request.target, src: 'https://content.da.live/org/site/.page/uploaded.png',
+    }]);
   });
   it('shows absent optional fields as muted "Not in this item" with an Add action', async () => {
     const paragraph = { ...field, tagName: 'P', value: 'Body' };

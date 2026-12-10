@@ -207,9 +207,10 @@ so replacing an image does not overwrite an asset used elsewhere. Existing alt
 text and enclosing links are preserved. AEM Assets browsing is not supported.
 
 AEM Assets and Dynamic Media images stored as link-images show a preview from
-their asset URL, but **Replace image** is unavailable for them: an upload would
-replace the asset with a document media file. Replace them in the canvas instead.
-Other fields in the same cell stay editable.
+their asset URL. **Replace image** on a linked AEM Assets image uploads the
+chosen file and replaces the link with a regular image, keeping its alt text, so
+the image is no longer delivered from AEM Assets. Choosing an AEM asset from the
+sidebar is not supported yet.
 
 There is no separate sidebar save step. Changes enter the live editor and follow
 its normal autosave; a successful sidebar update is not a separate confirmation
