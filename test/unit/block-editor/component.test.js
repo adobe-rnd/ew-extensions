@@ -755,43 +755,181 @@ describe('block editor sidebar workflow', () => {
   };
   const attributeValues = (template, name) => template.strings
     .flatMap((part, index) => (part.trimEnd().endsWith(`${name}=`) ? [template.values[index]] : []));
-  it('shows absent optional fields as muted "Not in this item" with an Add action', async () => {
-    const paragraph = { ...field, tagName: 'P', value: 'Body' };
-    sdk.callback({ ...snapshot(), blocks: [{ ...block, rows: [{ cells: [{ fields: [paragraph] }] }] }] });
-    const templateTarget = { attribute: 'source-block', index: 0, rowIndex: 0, cellIndex: 0, fieldIndex: 0 };
-    element._fieldDefinitions = ['Heading', 'Body'].map((label, fieldIndex) => ({
-      key: `0-0-${fieldIndex}`, label, rowIndex: 0, cellIndex: 0, fieldIndex, type: 'text', rowCount: 1, cellCount: 1,
-      fieldCount: 2, signature: ['text:heading', 'text'][fieldIndex], cellSignatures: ['text:heading', 'text'],
-      templateTarget: { ...templateTarget, fieldIndex },
+  const templateTable = '<table><tr><td>cards</td></tr><tr><td><h2>Heading</h2><p>Body</p></td></tr></table>';
+  const showOptional = (definitions, fields, { rows } = {}) => {
+    const cellFields = fields.map((entry, fieldIndex) => ({ ...field, ...entry, target: { ...fieldTarget, fieldIndex } }));
+    sdk.callback({
+      ...snapshot(),
+      blocks: [{ ...block, rows: rows || [{ cells: [{ fields: cellFields }] }] }],
+    });
+    element._templateTable = templateTable;
+    element._fieldDefinitions = definitions.map(([label, signature, type = 'text'], fieldIndex) => ({
+      key: `0-0-${fieldIndex}`, label, rowIndex: 0, cellIndex: 0, fieldIndex, type, rowCount: 1, cellCount: 1,
+      fieldCount: definitions.length, signature, cellSignatures: definitions.map(([, entry]) => entry),
+      templateTarget: { ...fieldTarget, fieldIndex },
     }));
-    const [heading, body] = element._fields;
-    expect(heading).to.include({ absent: true, error: '', readOnly: true });
+    return element._fields;
+  };
+  const insertion = (fieldIndex, position, extra) => ({
+    type: 'insertField',
+    target: { ...blockTarget, rowIndex: 0, cellIndex: 0, fieldIndex: 0, position },
+    template: templateTable,
+    source: { ...fieldTarget, fieldIndex },
+    ...extra,
+  });
+  it('renders absent optional text and link fields as ordinary empty fields', async () => {
+    const [heading, body, link] = showOptional(
+      [['Heading', 'text:heading'], ['Body', 'text'], ['Link', 'text:link']],
+      [{ tagName: 'P', value: 'Body' }],
+    );
+    expect(heading).to.include({ absent: true, error: '', readOnly: false, value: '' });
     expect(body).to.include({ value: 'Body', error: '' });
+    expect(link).to.include({ absent: true, href: '', value: '' });
     const rendered = JSON.stringify(element._renderFields());
-    expect(rendered).to.include('Not in this item').and.not.to.include('does not match');
-    expect(attributeValues(templateOf(element._renderField(heading), 'Add'), '?disabled')).to.deep.equal([true]);
-    element._templateTable = '<table><tr><td>cards</td></tr><tr><td><h2>Heading</h2><p>Body</p></td></tr></table>';
-    const absent = element._renderField(heading);
-    expect(JSON.stringify(absent)).not.to.include('role=\\"alert\\"');
-    expect(attributeValues(templateOf(absent, 'Add'), '?disabled')).to.deep.equal([false]);
-    element._addField(heading);
-    await flush();
+    expect(rendered).not.to.include('Not in this item').and.not.to.include('does not match')
+      .and.not.to.include('role=\\"alert\\"');
+    const headingInput = templateOf(element._renderField(heading), '<input');
+    expect(headingInput.values).to.include('');
+    expect(attributeValues(headingInput, '?readonly')).to.deep.equal([false]);
+    expect(JSON.stringify(element._renderField(heading))).to.include('Heading');
+    expect(JSON.stringify(element._renderField(link))).to.include('type=\\"url\\"');
+    expect(templateOf(element._renderField(heading), '>Add<')).to.equal(null);
+    element._templateTable = null;
+    expect(attributeValues(templateOf(element._renderField(heading), '<input'), '?readonly')).to.deep.equal([true]);
+    await element._commitText(heading, 'Typed');
+    expect(calls).to.have.length(0);
+  });
+  it('inserts an absent field with the committed value in one live update', async () => {
+    const [heading, , link] = showOptional(
+      [['Heading', 'text:heading'], ['Body', 'text'], ['Link', 'text:link']],
+      [{ tagName: 'P', value: 'Body' }],
+    );
+    await element._commitText(heading, 'Typed heading');
     expect(calls).to.have.length(1);
     expect(calls[0][1]).to.include({ documentId: 'doc', revision: 1 });
-    expect(calls[0][1].changes).to.deep.equal([{
-      type: 'insertField',
-      target: { ...blockTarget, rowIndex: 0, cellIndex: 0, fieldIndex: 0, position: 'before' },
-      template: element._templateTable,
-      source: templateTarget,
-    }]);
-    element._templateTable = null;
-    element._addField(heading);
-    element._templateTable = '<table></table>';
-    element._disabled = true;
-    element._addField(heading);
-    expect(attributeValues(templateOf(element._renderField(heading), 'Add'), '?disabled')).to.deep.equal([true]);
+    expect(calls[0][1].changes).to.deep.equal([insertion(0, 'before', { property: 'value', value: 'Typed heading' })]);
+    await element._commitLink(link, '/go');
+    expect(calls[1][1].changes).to.deep.equal([insertion(2, 'after', { property: 'href', value: '/go' })]);
+    expect(element._session.drafts.size).to.equal(0);
+    expect(element._fieldError).to.equal('');
+  });
+  it('treats an empty commit to an absent field as a no-op', async () => {
+    const [heading, , link] = showOptional(
+      [['Heading', 'text:heading'], ['Body', 'text'], ['Link', 'text:link']],
+      [{ tagName: 'P', value: 'Body' }],
+    );
+    await element._commitText(heading, '');
+    await element._commitText(heading, '  ');
+    await element._commitLink(link, '');
+    expect(calls).to.have.length(0);
+    expect(element._fieldError).to.equal('');
+  });
+  it('writes into the field when it became present before a queued absent commit ran', async () => {
+    const [heading] = showOptional([['Heading', 'text:heading'], ['Body', 'text']], [{ tagName: 'P', value: 'Body' }]);
+    showOptional([['Heading', 'text:heading'], ['Body', 'text']], [{ tagName: 'H2', value: 'Typed' }, { tagName: 'P', value: 'Body' }]);
+    await element._commitText(heading, 'Again');
     await flush();
     expect(calls).to.have.length(1);
+    expect(calls[0][1].changes).to.deep.equal([{ type: 'setText', target: fieldTarget, value: 'Again' }]);
+  });
+  it('rejects an absent commit whose field no longer resolves in the live cell', async () => {
+    const [, , link] = showOptional(
+      [['Heading', 'text:heading'], ['Body', 'text'], ['Link', 'text:link']],
+      [{ tagName: 'P', value: 'Body' }],
+    );
+    showOptional(
+      [['Heading', 'text:heading'], ['Body', 'text'], ['Link', 'text:link']],
+      [{ tagName: 'P', value: 'Go', href: '/go' }, { tagName: 'H2', value: 'Late' }],
+    );
+    await element._commitText(link, 'Go');
+    expect(calls).to.have.length(0);
+    expect(element._fieldErrorCode).to.equal('STALE_LIVE');
+  });
+  it('renders an absent image as an empty slot and inserts the uploaded image', async () => {
+    const [, image] = showOptional([['Body', 'text'], ['Image', 'image', 'image']], [{ tagName: 'P', value: 'Body' }]);
+    const rendered = element._renderField(image);
+    expect(JSON.stringify(rendered)).to.include('Replace image').and.not.to.include('ew-block-field-image');
+    expect(attributeValues(templateOf(rendered, 'Replace image'), '?disabled')).to.deep.equal([false, false]);
+    const input = { value: 'previous', click() {} };
+    element._chooseImage(image, { currentTarget: { closest: () => ({ querySelector: () => input }) } });
+    const request = element._imageUploadTarget;
+    expect(request.insert).to.deep.equal({
+      target: { ...blockTarget, rowIndex: 0, cellIndex: 0, fieldIndex: 0, position: 'after' },
+      template: templateTable,
+      source: { ...fieldTarget, fieldIndex: 1 },
+    });
+    await element._uploadImage(imageEvent());
+    expect(calls[0][1]).to.equal(request);
+    expect(calls[1][1].changes).to.deep.equal([insertion(1, 'after', {
+      property: 'src', value: 'https://content.da.live/org/site/.page/uploaded.png',
+    })]);
+  });
+  it('renders an absent list empty and inserts it with its first item', async () => {
+    const [, list] = showOptional([['Body', 'text'], ['List', 'list', 'list']], [{ tagName: 'P', value: 'Body' }]);
+    expect(list.items).to.deep.equal([]);
+    const rendered = element._renderField(list);
+    expect(attributeValues(templateOf(rendered, 'ew-block-items-header'), '?disabled')).to.deep.equal([false]);
+    element._changeList(list, null);
+    await flush();
+    expect(calls[0][1].changes).to.deep.equal([insertion(1, 'after', { property: 'value', value: 'New item' })]);
+  });
+  it('removes an optional field cleared to empty instead of leaving an empty element', async () => {
+    const [heading, body] = showOptional(
+      [['Heading', 'text:heading'], ['Body', 'text']],
+      [{ tagName: 'H2', value: 'Title' }, { tagName: 'P', value: 'Body' }],
+    );
+    expect([heading.removable, body.removable]).to.deep.equal([true, true]);
+    await element._commitText(body, '');
+    expect(calls[0][1].changes).to.deep.equal([{ type: 'removeField', target: { ...fieldTarget, fieldIndex: 1 } }]);
+    expect(element._session.drafts.size).to.equal(0);
+    expect(element._fieldError).to.equal('');
+    const [, link] = showOptional(
+      [['Heading', 'text:heading'], ['Link', 'text:link']],
+      [{ tagName: 'H2', value: 'Title' }, { tagName: 'P', value: '', href: '/go' }],
+    );
+    await element._commitLink(link, '');
+    expect(calls[1][1].changes).to.deep.equal([{ type: 'removeField', target: { ...fieldTarget, fieldIndex: 1 } }]);
+    const [, linked] = showOptional(
+      [['Heading', 'text:heading'], ['Link', 'text:link']],
+      [{ tagName: 'H2', value: 'Title' }, { tagName: 'P', value: 'Go', href: '/go' }],
+    );
+    await element._commitText(linked, '');
+    expect(calls[2][1].changes[0]).to.include({ type: 'setText', value: '' });
+  });
+  it('keeps clearing exact-count fields whose removal would shift positional matches', async () => {
+    const [first] = showOptional(
+      [['First', 'text'], ['Second', 'text']],
+      [{ tagName: 'P', value: 'One' }, { tagName: 'P', value: 'Two' }],
+    );
+    expect(first.removable).to.equal(false);
+    await element._commitText(first, '');
+    expect(calls[0][1].changes).to.deep.equal([{ type: 'setText', target: fieldTarget, value: '' }]);
+  });
+  it('inserts into the right repeating item and still adds items from template rows', async () => {
+    const rowFields = (values) => ({
+      cells: [{
+        fields: values.map(([tagName, value], fieldIndex) => ({
+          ...field, tagName, value, target: { ...fieldTarget, fieldIndex },
+        })),
+      }],
+    });
+    showOptional([['Heading', 'text:heading'], ['Body', 'text']], [], {
+      rows: [rowFields([['H2', 'Title'], ['P', 'Body']]), rowFields([['P', 'Only body']])],
+    });
+    element._isMulti = true;
+    element._fieldDefinitions = element._fieldDefinitions.map((definition) => ({ ...definition, multi: true }));
+    const heading = element._fields.find((entry) => entry.itemIndex === 1 && entry.label === 'Heading');
+    expect(heading).to.include({ absent: true, value: '' });
+    await element._commitText(heading, 'Second title');
+    expect(calls[0][1].changes[0].target).to.deep.equal({
+      ...blockTarget, rowIndex: 1, cellIndex: 0, fieldIndex: 0, position: 'before',
+    });
+    const table = document.createElement('table');
+    table.innerHTML = '<tr><td><h2>Heading</h2><p>Body</p></td></tr>';
+    element._multiTemplateRow = table.rows[0];
+    element._onAddItem();
+    await flush();
+    expect(calls[1][1].changes[0]).to.include({ type: 'appendBlockRow', html: '<tr><td><h2>Heading</h2><p>Body</p></td></tr>' });
   });
   it('does nothing on picker cancellation or read-only image fields', async () => {
     chooseImage();

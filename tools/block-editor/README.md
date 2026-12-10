@@ -122,13 +122,24 @@ A cell may contain only some of the fields its template defines, as long as they
 appear in the template's order. The extension matches them to the template's
 fields by kind: image, list, heading, link, or other text. For example, with
 template fields **Heading**, **Subheading**, and **CTA**, a cell containing only a
-heading and a link shows **Heading** and **CTA**, and shows **Subheading** as
-**Not in this item**. Click **Add** to insert the missing field from the library
-template at its position in the cell. A field that is quoted in the template is
-added inside a blockquote, joining an adjacent one or creating it; a field that is
-not quoted is added outside blockquotes, splitting one if needed.
-An empty cell shows all of its template's fields as **Not in this item**, unless
-the template cell holds bare text without a paragraph.
+heading and a link shows **Heading** and **CTA** with their content, and shows
+**Subheading** as an empty field like any other.
+
+Fill in a missing field to add it: type text or a link (text or URL), upload an
+image, or add the first list item. The field is inserted at its position in the
+cell, using the library template's markup with your value instead of the
+template's sample content. A field that is quoted in the template is added inside
+a blockquote, joining an adjacent one or creating it; a field that is not quoted
+is added outside blockquotes, splitting one if needed. Leaving a missing field
+empty changes nothing. An empty cell shows all of its template's fields empty,
+unless the template cell holds bare text without a paragraph.
+
+Clearing a text or link field removes its element from the cell, so no empty
+heading or paragraph remains, when the field is optional there: the cell's
+remaining fields must still match the same template fields after the removal. The
+field is then shown empty again. Otherwise, such as when removing the field would
+shift later fields to other labels, clearing leaves an empty element. A link is
+removed only when both its text and URL are empty.
 
 When a cell has as many fields as the template, fields are matched by position,
 as before. If a cell's content cannot be matched in order, its fields are shown
@@ -188,7 +199,7 @@ to another block updates the sidebar, and moving outside all blocks clears it.
 | Reorder repeating items | Drag an item by its header, or focus the item and press **Alt+ArrowUp** / **Alt+ArrowDown**. |
 | Edit lists | Change individual items, or use the list controls to add, delete, and reorder them. |
 | Replace an image | Click **Replace image** and choose a PNG, JPEG, GIF, or SVG file up to 20 MB. |
-| Add a missing optional field | Click **Add** next to a field shown as **Not in this item**. |
+| Add or remove an optional field | Fill in its empty field to add it, or clear it to remove it. See [Optional fields](#optional-fields). |
 
 Image uploads are stored with a unique filename in the document's media folder,
 so replacing an image does not overwrite an asset used elsewhere. Existing alt

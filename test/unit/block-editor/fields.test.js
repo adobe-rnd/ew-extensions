@@ -453,7 +453,8 @@ describe('optional fields', () => {
     expect(fields[0]).to.include({ type: 'image', readOnly: false });
     expect(fields[3]).to.include({ href: '/read-more', readOnly: false });
     expect(fields[3].target).to.include({ rowIndex: 0, cellIndex: 1, fieldIndex: 0 });
-    expect(fields[1]).to.include({ absent: true, readOnly: true, target: null, value: '', error: '' });
+    expect(fields[1]).to.include({ absent: true, readOnly: false, target: null, value: '', error: '' });
+    expect(fields[1].href).to.equal(undefined);
     expect(fields[1].insert).to.deep.equal({ rowIndex: 0, cellIndex: 1, fieldIndex: 0, position: 'before' });
     expect(fields[2].insert).to.deep.equal({ rowIndex: 0, cellIndex: 1, fieldIndex: 0, position: 'before' });
     expect(fields[1].templateTarget).to.include({ rowIndex: 0, cellIndex: 1, fieldIndex: 0 });
@@ -474,6 +475,26 @@ describe('optional fields', () => {
     expect(fields[2].insert).to.deep.equal({ rowIndex: 2, cellIndex: 1, fieldIndex: 0, position: 'after' });
     expect(fields.every((field) => !field.error)).to.equal(true);
   });
+  it('marks a field removable only when the remaining fields keep their template positions', () => {
+    const removable = (fields) => fields.map((field) => !!field.removable);
+    expect(removable(resolve(0))).to.deep.equal([false, false, false, true]);
+    expect(removable(resolve(1))).to.deep.equal([false, true, true, true]);
+    expect(removable(resolve(2))).to.deep.equal([false, true, false, true]);
+    const shifted = describeBlock({
+      html: `<table><tr><td colspan="2">slideshow hero</td></tr><tr><td>${image}</td><td><p>A</p><h2>B</h2><p>C</p></td></tr></table>`,
+    });
+    expect(removable(resolveBlockFields(shifted, definitions))).to.deep.equal([false, false, false, false]);
+    const two = describeBlock({ html: '<table><tr><td>text</td></tr><tr><td><p>One</p><p>Two</p></td></tr></table>' });
+    const twoFields = buildBlockFieldDefinitions({ template: two, item: { fields: metadata('<tr><td>Fields</td></tr><tr><td><p>First</p><p>Second</p></td></tr>') } });
+    expect(removable(resolveBlockFields(two, twoFields))).to.deep.equal([false, true]);
+    const extra = describeBlock({ html: '<table><tr><td>text</td></tr><tr><td><p>One</p><p>Two</p><p>Three</p></td></tr></table>' });
+    expect(removable(resolveBlockFields(extra, twoFields))).to.deep.equal([false, false]);
+    const bare = describeBlock({ html: '<table><tr><td>hero</td></tr><tr><td>Green</td></tr></table>' });
+    const bareFields = buildBlockFieldDefinitions({ template: bare, item: { fields: metadata('<tr><td>Fields</td></tr><tr><td>Color</td></tr>') } });
+    expect(removable(resolveBlockFields(bare, bareFields))).to.deep.equal([false]);
+    const paragraph = describeBlock({ html: '<table><tr><td>hero</td></tr><tr><td><p>Green</p></td></tr></table>' });
+    expect(removable(resolveBlockFields(paragraph, bareFields))).to.deep.equal([false]);
+  });
   it('treats every field of an empty cell as absent', () => {
     const block = describeBlock({ html: `<table><tr><td colspan="2">slideshow hero</td></tr><tr><td>${image}</td><td></td></tr></table>` });
     const fields = resolveBlockFields(block, definitions);
@@ -493,7 +514,9 @@ describe('optional fields', () => {
       const single = buildBlockFieldDefinitions({ template, item: { fields: metadata('<tr><td>Fields</td></tr><tr><td><p>Field</p></td></tr>') } });
       [' ', ''].forEach((cell) => {
         const [field] = resolveBlockFields(describeBlock({ html: `<table><tr><td>hero</td></tr><tr><td>${cell}</td></tr></table>` }), single);
-        expect(field).to.include({ absent: true, error: '', readOnly: true, target: null });
+        expect(field).to.include({ absent: true, error: '', readOnly: false, target: null, value: '' });
+        expect(field.href).to.equal(kind === 'link' ? '' : undefined);
+        expect(field.items).to.deep.equal([]);
         expect(field.insert).to.deep.equal({ rowIndex: 0, cellIndex: 0, fieldIndex: 0, position: 'append' });
       });
     }));
