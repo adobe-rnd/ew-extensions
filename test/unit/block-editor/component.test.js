@@ -798,7 +798,7 @@ describe('block editor sidebar workflow', () => {
     element._fieldDefinitions = [{ ...element._fieldDefinitions[0], type: 'image', label: 'Image' }];
     const [resolved] = element._fields;
     const rendered = element._renderField(resolved);
-    expect(JSON.stringify(rendered)).not.to.include('canvas').and.not.to.include('ew-block-field-hint');
+    expect(JSON.stringify(rendered)).not.to.include('canvas');
     expect(attributeValues(templateOf(rendered, 'Replace image'), '?disabled')).to.deep.equal([false, false]);
     expect(JSON.stringify(rendered)).to.include(asset);
     let clicked = false;
@@ -1033,6 +1033,25 @@ describe('block editor sidebar workflow', () => {
     element._onAddItem();
     await flush();
     expect(calls[1][1].changes[0]).to.include({ type: 'appendBlockRow', html: '<tr><td><h2>Heading</h2><p>Body</p></td></tr>' });
+  });
+  const noteText = "Uploads a copy. It won't be delivered from AEM Assets.";
+  it('notes under Replace image that a link-image is replaced by an uploaded copy', () => {
+    const rendered = element._renderField({
+      type: 'image', value: 'https://delivery-p1-e1.adobeaemcloud.com/x.jpeg', linkImage: true, label: 'Image', key: 'image',
+    });
+    const button = templateOf(rendered, 'Replace image');
+    const [describedBy] = attributeValues(button, 'aria-describedby');
+    expect(describedBy).to.equal('ew-block-field-image-note');
+    const note = templateOf(rendered, 'ew-block-field-note');
+    expect(note.strings.join('')).to.include(noteText);
+    expect(attributeValues(note, 'id')).to.deep.equal([describedBy]);
+  });
+  it('does not show the AEM Assets note for regular images', () => {
+    const rendered = element._renderField({
+      type: 'image', value: '/image.png', label: 'Image', key: 'image',
+    });
+    expect(JSON.stringify(rendered)).not.to.include('ew-block-field-note').and.not.to.include('AEM Assets');
+    expect(attributeValues(templateOf(rendered, 'Replace image'), 'aria-describedby')).to.deep.equal([nothing]);
   });
   it('does nothing on picker cancellation or read-only image fields', async () => {
     chooseImage();
