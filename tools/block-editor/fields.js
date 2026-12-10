@@ -234,6 +234,7 @@ const fieldLayout = (field) => [field.type, field.tagName, field.href !== undefi
 const cellLayout = (cell) => [cell.colspan, cell.rowspan, cell.fields.map(fieldLayout)];
 const rowLayout = (row) => row.cells.map(cellLayout);
 const blockLayout = (block) => [block.name, block.variant, block.rows.map(rowLayout)];
+const blockIdentity = (block) => [block.name, block.variant];
 
 function fieldContent(field, edit) {
   const value = edit && targetKey(field.target) === targetKey(edit.target)
@@ -277,7 +278,7 @@ function canIdentifyRow(before, after, target, rowIndex) {
   if (index < 0 || index !== after.blocks.findIndex((block) => sameTarget(block.target, target))) return false;
   const previous = before.blocks[index];
   const current = after.blocks[index];
-  return previous.name === current.name && previous.variant === current.variant
+  return samePosition(before.blocks, after.blocks, index, blockIdentity, blockContent)
     && samePosition(previous.rows, current.rows, rowIndex, rowLayout, rowContent);
 }
 
@@ -344,19 +345,24 @@ export class EditorSession {
     const key = slotKey(field, property);
     if (!this.drafts.has(key)) {
       if (!value) return key;
-      const target = this.snapshot?.selectedBlock;
-      const rowIndex = field.itemIndex ?? field.rowIndex;
       this.drafts.set(key, {
-        ...this.capture(target),
+        ...this.capture(this.snapshot?.selectedBlock),
         snapshot: this.snapshot,
         slot: field.slot,
-        rowIndex,
+        rowIndex: field.itemIndex ?? field.rowIndex,
         property,
         base: '',
       });
     }
     this.drafts.get(key).value = value;
     return key;
+  }
+
+  acknowledgeRemoval(key, field, property) {
+    const draft = this.drafts.get(key);
+    this.drafts.delete(key);
+    if (!String(draft?.value ?? '').trim() || !slotKey(field, property)) return;
+    this._draftSlot(field, property, draft.value);
   }
 
   draft(field, property, value) {

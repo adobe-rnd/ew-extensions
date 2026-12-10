@@ -130,4 +130,67 @@ describe('block editor rendered optional fields', () => {
     expect(live).to.include('<h2>Title</h2><h3>Sub</h3><p><a href="/go">Go</a></p>');
     expect(labels()).to.deep.equal([['Heading', 'Title', false], ['Subheading', 'Sub', false], ['CTA', 'Go', false]]);
   });
+
+  it('keeps an absent draft as a conflict when a collaborator swaps same-name blocks', async () => {
+    const pair = '<table><tr><td>hero</td></tr><tr><td><h2>Heading</h2><p>Body</p></td></tr></table>';
+    const fields = document.createElement('table');
+    fields.innerHTML = '<tr><td>Fields</td></tr><tr><td><p>Heading</p><p>Body</p></td></tr>';
+    element._fieldDefinitions = buildBlockFieldDefinitions({ template: describeBlock({ html: pair }), item: { fields } });
+    element._templateTable = pair;
+    const hero = (text) => `<div class="hero"><div><div><p>${text}</p></div></div></div>`;
+    live = `<main><div>${hero('A')}${hero('B')}</div></main>`;
+    await publish();
+    type(control('Heading'), 'Mine');
+    live = `<main><div>${hero('B')}${hero('A')}</div></main>`;
+    await publish();
+    blur(control('Heading'));
+    await settle();
+    expect(sent).to.deep.equal([]);
+    expect(live).to.equal(`<main><div>${hero('B')}${hero('A')}</div></main>`);
+    expect(control('Heading').value).to.equal('Mine');
+    expect(element.shadowRoot.querySelector('.nx-input-error-msg[role="alert"]').textContent).to.include('STALE_LIVE');
+  });
+
+  it('writes newer text typed before a queued removal starts instead of removing the field', async () => {
+    await publish('<h2>Title</h2><h3>Sub</h3><p><a href="/go">Go</a></p>');
+    type(control('Subheading'), '');
+    blur(control('Subheading'));
+    type(control('Subheading'), 'Newer');
+    await settle();
+    expect(live).to.include('<h2>Title</h2><h3>Newer</h3><p><a href="/go">Go</a></p>');
+    expect(control('Subheading').value).to.equal('Newer');
+    expect(element.shadowRoot.querySelector('.nx-input-error-msg[role="alert"]')).to.equal(null);
+    expect(element._session.drafts.size).to.equal(0);
+  });
+
+  it('keeps newer text typed during a removal as an absent draft and inserts it on blur', async () => {
+    await publish('<h2>Title</h2><h3>Sub</h3><p><a href="/go">Go</a></p>');
+    const { sendHTML } = sdk.actions;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    sdk.actions.sendHTML = async (...args) => {
+      await gate;
+      return sendHTML(...args);
+    };
+    try {
+      type(control('Subheading'), '');
+      blur(control('Subheading'));
+      await flush();
+      expect(sent).to.deep.equal([]);
+      type(control('Subheading'), 'Newer');
+      release();
+      await settle();
+    } finally {
+      sdk.actions.sendHTML = sendHTML;
+    }
+    expect(live).to.include('<h2>Title</h2><p><a href="/go">Go</a></p>');
+    expect(element._fields[1].absent).to.equal(true);
+    expect(element._session.value(element._fields[1], 'value')).to.equal('Newer');
+    expect(control('Subheading').value).to.equal('Newer');
+    expect(element.shadowRoot.querySelector('.nx-input-error-msg[role="alert"]')).to.equal(null);
+    blur(control('Subheading'));
+    await settle();
+    expect(live).to.include('<h2>Title</h2><h3>Newer</h3><p><a href="/go">Go</a></p>');
+    expect(element._session.drafts.size).to.equal(0);
+  });
 });

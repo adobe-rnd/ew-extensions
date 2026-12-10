@@ -145,14 +145,19 @@ Such a field is shown with its label but disabled; fill in **Heading** first and
 Text typed into a missing field is kept as a draft, like edits to other fields,
 while the canvas updates. If someone else adds that field, or the item changes,
 before your text is saved, your text is not written over theirs: the sidebar
-reports the conflict and keeps your draft until you discard it.
+reports the conflict and keeps your draft until you discard it. This includes
+blocks of the same name being swapped or replaced while the selection stays in
+place.
 
 Clearing a text or link field removes its element from the cell, so no empty
 heading or paragraph remains, when the field is optional there: the cell's
 remaining fields must still match the same template fields after the removal. The
 field is then shown empty again. Otherwise, such as when removing the field would
 shift later fields to other labels, clearing leaves an empty element. A link is
-removed only when both its text and URL are empty.
+removed only when both its text and URL are empty. If you type into the field
+again before the removal is saved, your new text is saved instead; if you type
+while the removal is being saved, your text is kept as a draft of the now
+missing field.
 
 When a cell has as many fields as the template, fields are matched by position,
 as before. If a cell's content cannot be matched in order, its fields are shown
