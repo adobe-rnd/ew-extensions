@@ -193,4 +193,89 @@ describe('block editor rendered optional fields', () => {
     expect(live).to.include('<h2>Title</h2><h3>Newer</h3><p><a href="/go">Go</a></p>');
     expect(element._session.drafts.size).to.equal(0);
   });
+
+  const holdWrites = () => {
+    const { sendHTML } = sdk.actions;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    sdk.actions.sendHTML = async (...args) => {
+      await gate;
+      return sendHTML(...args);
+    };
+    return () => {
+      release();
+      sdk.actions.sendHTML = sendHTML;
+    };
+  };
+
+  it('commits text typed in the next field during a removal to that field', async () => {
+    await publish('<h2>Title</h2><h3>Sub</h3><p><a href="/go">Go</a></p>');
+    const release = holdWrites();
+    type(control('Subheading'), '');
+    blur(control('Subheading'));
+    await flush();
+    type(control('CTA'), 'Went');
+    blur(control('CTA'));
+    release();
+    await settle();
+    expect(live).to.include('<h2>Title</h2><p><a href="/go">Went</a></p>');
+    expect(control('CTA').value).to.equal('Went');
+    expect(element.shadowRoot.querySelector('.nx-input-error-msg[role="alert"]')).to.equal(null);
+    expect(element._session.drafts.size).to.equal(0);
+  });
+
+  it('keeps link text typed while its URL removal is saved and inserts it on blur', async () => {
+    await publish('<h2>Title</h2><h3>Sub</h3><p><a href="/go">Go</a></p>');
+    type(control('CTA'), '');
+    blur(control('CTA'));
+    await settle();
+    const release = holdWrites();
+    type(control('CTA', 'input[type="url"]'), '');
+    blur(control('CTA', 'input[type="url"]'));
+    await flush();
+    type(control('CTA'), 'New');
+    release();
+    await settle();
+    expect(live).to.include('<h2>Title</h2><h3>Sub</h3></div>');
+    expect(element._fields[2].absent).to.equal(true);
+    expect(element._session.value(element._fields[2], 'value')).to.equal('New');
+    expect(control('CTA').value).to.equal('New');
+    blur(control('CTA'));
+    await settle();
+    expect(live).to.include('<h2>Title</h2><h3>Sub</h3><p><a href="');
+    expect(live).to.include('">New</a></p>');
+    expect(element.shadowRoot.querySelector('.nx-input-error-msg[role="alert"]')).to.equal(null);
+    expect(element._session.drafts.size).to.equal(0);
+  });
+
+  it('keeps next-field text bound to its block when a collaborator swaps same-name blocks during a removal', async () => {
+    const hero = (cell) => `<div class="hero"><div><div>${cell}</div></div></div>`;
+    const other = hero('<h2>Other</h2><p><a href="/go">Go</a></p>');
+    live = `<main><div>${hero('<h2>Title</h2><h3>Sub</h3><p><a href="/go">Go</a></p>')}${other}</div></main>`;
+    await publish();
+    const { sendHTML } = sdk.actions;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    sdk.actions.sendHTML = async (...args) => {
+      await gate;
+      sdk.actions.sendHTML = sendHTML;
+      const result = await sendHTML(...args);
+      live = `<main><div>${other}${hero('<h2>Title</h2><p><a href="/go">Go</a></p>')}</div></main>`;
+      return { ...result, html: live };
+    };
+    try {
+      type(control('Subheading'), '');
+      blur(control('Subheading'));
+      await flush();
+      type(control('CTA'), 'Went');
+      blur(control('CTA'));
+      release();
+      await settle();
+    } finally {
+      sdk.actions.sendHTML = sendHTML;
+    }
+    expect(live).to.not.include('Went');
+    expect(element.shadowRoot.querySelector('.nx-input-error-msg[role="alert"]').textContent).to.include('STALE_LIVE');
+    expect(element._session.drafts.size).to.equal(1);
+  });
 });

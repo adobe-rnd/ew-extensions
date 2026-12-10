@@ -914,9 +914,15 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const pending = this._fieldWriteQueue.then(async () => {
       await this._settleDocument(connection);
       if (!this.isConnected || this._connection !== connection
-        || this._session !== session || session.drafts.get(key) !== draft
+        || this._session !== session
         || this._fieldErrorGeneration !== errorGeneration
         || OUT_OF_SYNC_ERRORS.has(this._fieldErrorCode)) return null;
+      if (session.drafts.get(key) !== draft) {
+        const current = field.slot !== undefined && this._fields.find((entry) => entry.slot === field.slot);
+        if (draft.moved && session.drafts.get(draft.moved) === draft
+          && current && !current.readOnly) this._commitValue(current, property, value, type);
+        return null;
+      }
       const empty = (entry) => !String(entry ?? '').trim();
       const text = empty(value) && !empty(draft.value) ? draft.value : value;
       const edit = session.edit(field, property, text);
@@ -933,7 +939,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         ? { type: 'removeField', target: edit.request.target }
         : { type, target: edit.request.target, [property === 'href' ? 'href' : 'value']: text });
       if (result && remove && session.drafts.get(key) === draft) {
-        session.acknowledgeRemoval(key, current, property);
+        session.acknowledgeRemoval(key, current);
       } else if (result && this.isConnected && this._connection === connection
         && session.drafts.get(key) === draft && !session.acknowledge(edit, property, text)) {
         this._setFieldError({ code: 'STALE_LIVE' });
