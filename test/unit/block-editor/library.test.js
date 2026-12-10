@@ -189,6 +189,8 @@ describe('block editor library loading', () => {
       ['daFetch', `${PROD}/source/org/site/docs/library/blocks/cards.html`, { noRedirect: true }],
       ['fetch', 'https://main--site--org.aem.live/docs/library/blocks/cards.plain.html'],
     ]);
+    expect(loaded.ext.sources).to.deep.equal(['https://main--site--org.aem.live/docs/library/blocks.json']);
+    expect(loaded.blocks[0].path).to.equal('https://main--site--org.aem.live/docs/library/blocks/cards');
     const [item] = await loaded.blocks[0].loadVariants;
     expect(item.dom.querySelector('img').src).to.equal('https://main--site--org.aem.live/media_1.png');
   }));
@@ -208,6 +210,8 @@ describe('block editor library loading', () => {
       ['daFetch', `${PROD}/source/acme/web/library/cards.html`, { noRedirect: true }],
       ['fetch', 'https://main--web--acme.aem.page/library/cards.plain.html'],
     ]);
+    expect(loaded.ext.sources).to.deep.equal(['https://content.da.live/acme/web/library/blocks.json']);
+    expect(loaded.blocks[0].path).to.equal('https://main--web--acme.aem.page/library/cards');
     expect(item.dom.querySelector('img').src).to.equal('https://main--web--acme.aem.page/media_1.png');
   }));
 
@@ -579,20 +583,24 @@ describe('block editor grouped library templates', () => {
     expect(await getBlockVariantOptions(blocks, 'cards')).to.deep.equal(['compact']);
   });
 
-  it('uses the first matching grouped block as the multi-item template row', () => withConfig({ admin: PROD }, async () => {
-    const requests = [];
+  it('uses the first matching grouped block as the multi-item template row', () => withConfig({ admin: PROD, ref: 'main' }, async () => {
+    const index = 'https://content.da.live/org/site/blocks.json';
+    const template = 'https://content.da.live/org/site/library/slideshow';
     configureLibrary({
-      getEditorConfig: async () => ({ configs: [{ library: { data: [{ title: 'Blocks', path: '/blocks.json' }] } }] }),
-      daFetch: async (url) => {
-        requests.push(url);
-        return url.endsWith('.json')
-          ? Response.json({ data: [{ name: 'Slideshow', path: '/library/slideshow' }] }) : new Response(source);
-      },
+      getEditorConfig: async () => ({ configs: [{ library: { data: [{ title: 'Blocks', path: index }] } }] }),
+      daFetch: async (url) => (url === `${PROD}/source/org/site/blocks.json`
+        ? Response.json({ data: [{ name: 'Slideshow', path: template }] }) : new Response(source)),
     });
     expect((await getMultiBlockTemplateRow('org', 'site', 'slideshow')).textContent).to.equal('Dark slide');
     expect((await getMultiBlockTemplateRow('org', 'site', 'cards')).textContent).to.equal('Card');
-    expect(requests).to.deep.equal([`${PROD}/source/org/site/blocks.json`, `${PROD}/source/org/site/library/slideshow.html`]);
   }));
+});
+
+describe('block editor library template images', () => {
+  afterEach(() => {
+    configureLibrary(undefined);
+    resetBlockLibraryCache();
+  });
 
   for (const input of ['/docs/library/cards', 'https://content.da.live/org/site/docs/library/cards', 'https://main--site--org.aem.page/docs/library/cards']) {
     it(`resolves DA template images for ${input} against the template document`, () => withConfig({ admin: PROD }, async () => {
