@@ -134,18 +134,139 @@ same as a repeating block item.
 
 ### Dropdown options
 
-For simple key/value rows, you can provide predefined choices through the block
-library index's `options` sheet:
+You can provide predefined choices through the block library index's `options`
+sheet:
 
-| blocks | key | values |
-| --- | --- | --- |
-| hero | Color | Green=green\|Blue=blue\|Purple=purple |
+| blocks | key | values | type |
+| --- | --- | --- | --- |
+| hero | Color | Green=green\|Blue=blue\|Purple=purple | |
+| all | Size | Small=s\|Medium=m\|Large=l | radio |
 
 `blocks` is a comma-separated list of block names, or `all` for shared options.
-`key` matches the key in the block's key/value row. Separate choices with `|`;
-`Label=value` provides a display label and a stored value. If `=value` is omitted,
-the label itself is stored. These options are separate from the field labels in
-Library Metadata.
+For simple key/value rows, `key` matches the key in the block's key/value row, so
+the value gets that list automatically. Any other text field can use a list by
+naming its `key` in the `options` column of the `fields` sheet (see
+[Field settings](#field-settings)). Keys ignore case and extra spaces. Keys starting with
+`variant:` (case-insensitive) are reserved for [variant groups](#variant-groups)
+and are never used as field option lists.
+
+Separate choices with `|`; `Label=value` provides a display label and a stored
+value. If `=value` is omitted, the label itself is stored; `=value` alone shows the
+value as its label. Empty choices are ignored. These options are separate from the
+field labels in Library Metadata.
+
+`type` is optional: `radio` shows radio buttons; `select`, blank or any other
+value shows a dropdown. A row for the block wins over an `all` row with the same
+key, and among rows for the same block and key the last one with choices wins.
+
+Option lists are closed: only option values are written to the document. A value
+already in the document that is not in the list is kept and shown with a warning
+until you choose a listed option. Matching is exact, including case.
+
+### Field settings
+
+To guide authors, add a `fields` sheet to the block library index. Each row adds
+settings to one field, identified by its label in the block's **Fields** metadata.
+Keep the blocks sheet first in the index; `fields` is an additional sheet, like
+`options`.
+
+| block | variant | field | type | help | placeholder | default | options |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| all | | Title | | Keep titles under 60 characters. | | | |
+| hero | | Title | | | Enter a headline | | |
+| hero | dark | Call to action | textarea | Shown on the dark background. | | Learn more | |
+| hero, cards | dark, large | Title | | Use a short title on large dark blocks. | | | |
+| cards | | Tag | | Shown on the card corner. | Choose a size | m | Size |
+| hero | | Badge size | select | | | | Size |
+
+- `block` is a comma-separated list of block names, or `all` for every block.
+  Names are matched like block names elsewhere: case, spaces, hyphens and
+  underscores are ignored.
+- `variant` is optional. A comma-separated list of variant tokens applies the row
+  only when the block has **all** of those tokens, in any order or case.
+- `field` matches a Fields label, ignoring case and extra spaces. Fields that share
+  a label share its settings. Labels with no matching field are ignored.
+- `type` is optional. `text` keeps the field's current control. `textarea` shows a
+  multi-line text box for a single-line text field. A field that is already
+  multi-line is never narrowed to one line, and dropdowns, lists and images keep
+  their controls. For a field with an option list, `select` shows a dropdown and
+  `radio` shows radio buttons; this overrides the list's own `type` on the
+  `options` sheet. Any other value is ignored for now.
+- `options` is optional. It names a `key` on the `options` sheet, and any text
+  field then offers only that list's choices, ahead of a key/value row's own key.
+  If the key has no choices, the field keeps the control it would have without
+  it, and a `type` in the same row does not change it. On a list field, each item
+  gets the list. A linked field keeps a free URL box.
+- `help` is shown under the field and announced as the control's description.
+- `placeholder` is shown in an empty text box, or in a dropdown with no selection
+  instead of "Please Select". Radio buttons have no placeholder.
+- `default` is shown under the field as `Default: …` for reference. It is not
+  written into the document.
+
+Column names are case-insensitive. Sheet values are always shown as plain text.
+
+**Precedence.** Rows that apply to the selected block are applied in this order,
+and later rows override earlier ones:
+
+1. `all` rows without a variant.
+2. Rows naming the block without a variant.
+3. Rows with a variant whose tokens are all present, the most specific last:
+   rows with fewer tokens first; at the same count, `all` rows before rows that
+   name the block.
+
+Rows of the same rank apply in sheet order (and in library source order when
+several indexes have a `fields` sheet), so the later row wins. A row that lists
+both `all` and the block counts as naming the block. Each row overrides only the
+columns it fills in: blank cells inherit the earlier value, and an unsupported
+`type` never replaces a supported one. A blank cell cannot clear an inherited
+value.
+
+For a list field, the help and default notes appear once below the list, and the
+placeholder and description apply to each item's text box, dropdown or radio
+group. For an image, the
+notes appear below **Replace image**; `placeholder` and `type` do not apply.
+
+**Known limitation.** For dropdowns, the description (help, default and any
+off-list warning) is set on the outer picker element only. The picker does not
+pass it to its inner button, so screen readers may not announce it when the
+dropdown has focus; it is still shown on screen. A supported way to forward it
+depends on a future picker update.
+
+### Variant groups
+
+To let authors combine variant tokens without a library example for every
+combination, add `variant:` rows to the library index's `options` sheet:
+
+| blocks | key | values | type |
+| --- | --- | --- | --- |
+| hero | variant: Theme | Light=light\|Dark=dark | one |
+| hero, cards | variant: Layout | Wide=wide\|Tall=tall | many |
+
+- `blocks` names the blocks, matched like block names. `all` is not a wildcard
+  here.
+- `key` is `variant:` followed by the group name. These rows never appear as
+  field dropdown options. A later valid row for the same group replaces the
+  earlier one.
+- `values` lists `Label=token` entries separated by `|`; a bare `token` is its
+  own label. Tokens containing `,` or `)` cannot be written in the header, so
+  they are shown as read-only notes.
+- `type` is `one` (default: a dropdown with **None**) or `many` (checkboxes).
+
+Changing a group rewrites the header as `Name (token, token)`, or `Name` when no
+tokens remain. Only that group's tokens change; new ones take the place of the
+first removed one. Tokens outside every group are kept and listed as read-only
+text. If a `one` group already has several tokens, the dropdown shows them all
+until the author picks one or **None**. On a `div` block a multi-word token is
+written as one hyphenated class, as EDS renders it. Without groups, the sidebar
+keeps the single **Variant** dropdown.
+
+**Closest example.** When no library example has the block's exact tokens (in
+any order), fields come from the example of the same block whose tokens are all
+on the block, preferring fields that fit the block, then any fields, then no
+`fields` metadata, then broken metadata, and then the most tokens. Field
+settings still use the full variant. **Generate fields** targets the selected
+variant, and a fallback example's broken metadata is never offered for
+**Repair fields**.
 
 ## Using the sidebar
 
@@ -155,8 +276,8 @@ to another block updates the sidebar, and moving outside all blocks clears it.
 | Task | How |
 | --- | --- |
 | Edit text or links | Change the field and move focus away to apply it. Simple links expose their text and destination. |
-| Change a configured value | Select an option from its dropdown. |
-| Change the variant | Use **Variant** to apply a variant available in the library. This changes the block's variant classes, not its content template. |
+| Change a configured value | Select an option from its dropdown or radio buttons. |
+| Change the variant | Use the variant group controls (or **Variant** when no groups are configured) to update the block's variant tokens (`Name (token, token)`). Tokens not in any group are kept. |
 | Replace the block | Click the block name to open the canvas's existing **Blocks** library and choose a replacement template. |
 | Edit repeating items | Expand an item to show its fields. Use **Add item** or its delete button to change the item count. |
 | Reorder repeating items | Drag an item by its header, or focus the item and press **Alt+ArrowUp** / **Alt+ArrowDown**. |
@@ -175,8 +296,8 @@ that durable saving has finished.
 
 | Symptom | What to check |
 | --- | --- |
-| No fields appear | Place the caret inside a block, check that its exact variant is in the Blocks library, and add its fields metadata. |
-| **Generate fields** or **Repair fields** appears | The selected template has missing or invalid field metadata. Generate or repair it, save the library document, then click **Refresh**. |
+| No fields appear | Place the caret inside a block, check that the Blocks library has a template for the block's exact variant (or a subset/base template whose tokens are all on the block), and add its fields metadata. |
+| **Generate fields** or **Repair fields** appears | The matched template has missing or invalid field metadata (**Repair fields** is shown only for an exact variant match). Generate or repair it, save the library document, then click **Refresh**. |
 | A field does not match the selected block structure | Compare the page block with its library template and check the metadata's row, cell, and field counts. Incompatible fields are not editable. |
 | A field is read-only | Check document permissions and content structure. Complex rich/nested markup, mixed text/image fields, and fields with multiple images are not editable through the sidebar. |
 | A library template cannot load | Check its library entry and document availability, then click **Retry loading library**. Other successfully loaded templates remain usable. |
