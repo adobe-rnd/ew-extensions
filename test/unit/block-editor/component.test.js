@@ -1204,12 +1204,13 @@ describe('block editor sidebar workflow', () => {
       return renderTemplate(element._renderField(element._fields[0]));
     };
     const inputs = (container) => {
-      const [text, url] = ['Link text', 'Link URL'].map((label) => {
+      const [url, text] = ['URL', 'Display text'].map((label) => {
         const node = [...container.querySelectorAll('label')].find((entry) => entry.textContent.trim() === label);
         return container.querySelector(`#${CSS.escape(node.htmlFor)}`);
       });
-      return { text, url };
+      return { url, text };
     };
+    const rerender = () => inputs(renderTemplate(element._renderField(element._fields[0])));
     const type = async (input, value) => {
       input.dispatchEvent(new Event('focus'));
       input.value = value;
@@ -1218,72 +1219,55 @@ describe('block editor sidebar workflow', () => {
       await element._fieldWriteQueue;
     };
 
-    it('groups link text and URL under the field label with sub-labels', () => {
+    it('groups URL then Display text under the field label like the Edit link dialog', () => {
       const container = showLink('Camry XSE');
       const group = container.querySelector('[role="group"]');
       expect(group.querySelector(`#${CSS.escape(group.getAttribute('aria-labelledby'))}`).textContent.trim())
         .to.equal('Vehicle fragment');
       expect([...group.querySelectorAll('label')].map((label) => label.textContent.trim()))
-        .to.deep.equal(['Link text', 'Link URL']);
-      const { text, url } = inputs(container);
+        .to.deep.equal(['URL', 'Display text']);
+      const { url, text } = inputs(container);
+      expect(url.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).to.not.equal(0);
+      expect(url.placeholder).to.equal('https://…');
+      expect(text.placeholder).to.equal('Link text');
       expect(text.value).to.equal('Camry XSE');
       expect(url.value).to.equal(path);
-      expect(text.placeholder).to.equal('Uses the link URL');
     });
-    it('shows a bare URL link text empty with a placeholder', () => {
-      const { text, url } = inputs(showLink(`${site}${path}`));
-      expect(text.value).to.equal('');
-      expect(text.placeholder).to.equal('Uses the link URL');
+    it('shows the link text and href exactly as delivered when the text is the URL', () => {
+      const absolute = inputs(showLink(`${site}${path}`));
+      expect(absolute.text.value).to.equal(`${site}${path}`);
+      expect(absolute.url.value).to.equal(path);
+      const relative = inputs(showLink(path));
+      expect(relative.text.value).to.equal(path);
+      expect(relative.url.value).to.equal(path);
+    });
+    it('changes only the text when the display text is edited', async () => {
+      await type(inputs(showLink(`${site}${path}`)).text, 'Camry XSE');
+      expect(calls).to.have.length(1);
+      expect(calls[0][1].changes).to.deep.equal([{ type: 'setText', target: fieldTarget, value: 'Camry XSE' }]);
+      const { url, text } = rerender();
+      expect(text.value).to.equal('Camry XSE');
       expect(url.value).to.equal(path);
-      expect(inputs(showLink(path)).text.value).to.equal('');
     });
-    it('changes nothing when the empty link text of a bare URL is left empty', async () => {
-      await type(inputs(showLink(`${site}${path}`)).text, '');
-      await type(inputs(showLink(`${site}${path}`)).text, '   ');
-      expect(calls).to.have.length(0);
+    it('changes only the href when the URL is edited, even when the text is the URL', async () => {
+      await type(inputs(showLink(`${site}${path}`)).url, '/racing/gr86');
+      expect(calls).to.have.length(1);
+      expect(calls[0][1].changes).to.deep.equal([{ type: 'setLink', target: fieldTarget, href: '/racing/gr86' }]);
+      expect(element._fieldError).to.equal('');
+      expect(element._session.drafts.size).to.equal(0);
+      const { url, text } = rerender();
+      expect(text.value).to.equal(`${site}${path}`);
+      expect(url.value).to.equal('/racing/gr86');
+    });
+    it('sets cleared display text to the URL like the Edit link dialog', async () => {
+      await type(inputs(showLink('Camry XSE')).text, '');
+      expect(calls[0][1].changes).to.deep.equal([{ type: 'setText', target: fieldTarget, value: path }]);
+      expect(rerender().text.value).to.equal(path);
+      await type(rerender().text, '   ');
+      expect(calls).to.have.length(1);
       expect(element._session.drafts.size).to.equal(0);
     });
-    it('uses typed link text for a bare URL', async () => {
-      await type(inputs(showLink(`${site}${path}`)).text, 'Camry XSE');
-      expect(calls[0][1].changes[0]).to.deep.equal({ type: 'setText', target: fieldTarget, value: 'Camry XSE' });
-    });
-    it('replaces cleared custom link text with the href', async () => {
-      await type(inputs(showLink('Camry XSE')).text, '');
-      expect(calls[0][1].changes[0]).to.deep.equal({ type: 'setText', target: fieldTarget, value: path });
-      expect(inputs(renderTemplate(element._renderField(element._fields[0]))).text.value).to.equal('');
-    });
-    it('keeps a bare URL link text following an edited URL', async () => {
-      const apply = sdk.actions.applyChanges;
-      sdk.actions.applyChanges = async (request) => {
-        calls.push(['applyChanges', request]);
-        const next = structuredClone(element._session.snapshot);
-        next.revision = request.revision + 1;
-        const [change] = request.changes;
-        const current = next.blocks[0].rows[0].cells[0].fields[0];
-        current.href = change.href;
-        current.value = `${site}${change.href}`;
-        sdk.callback(next);
-        return next;
-      };
-      try {
-        await type(inputs(showLink(`${site}${path}`)).url, '/racing/gr86');
-        expect(calls[0][1].changes[0]).to.deep.equal({ type: 'setLink', target: fieldTarget, href: '/racing/gr86' });
-        expect(element._fieldError).to.equal('');
-        expect(element._session.drafts.size).to.equal(0);
-        const { text, url } = inputs(renderTemplate(element._renderField(element._fields[0])));
-        expect(text.value).to.equal('');
-        expect(url.value).to.equal('/racing/gr86');
-      } finally {
-        sdk.actions.applyChanges = apply;
-      }
-    });
-    it('keeps custom link text when the URL changes', async () => {
-      await type(inputs(showLink('Camry XSE')).url, '/racing/gr86');
-      expect(calls).to.have.length(1);
-      expect(calls[0][1].changes[0]).to.deep.equal({ type: 'setLink', target: fieldTarget, href: '/racing/gr86' });
-      expect(inputs(renderTemplate(element._renderField(element._fields[0]))).text.value).to.equal('Camry XSE');
-    });
-    it('renders list items with links as link text and URL inputs', async () => {
+    it('renders list items with links as URL and Display text inputs', async () => {
       const item = {
         ...field, key: 'item', label: 'Item 1', value: `${site}${path}`, href: path,
         target: { ...fieldTarget, itemIndex: 0 },
@@ -1291,9 +1275,9 @@ describe('block editor sidebar workflow', () => {
       const list = { ...element._fields[0], type: 'list', label: 'Vehicles', items: [item] };
       element._fields[0].type = 'list';
       const container = renderTemplate(element._renderListField(list, false));
-      const { text, url } = inputs(container);
-      expect(text.value).to.equal('');
-      expect(text.placeholder).to.equal('Uses the link URL');
+      const { url, text } = inputs(container);
+      expect(text.value).to.equal(`${site}${path}`);
+      expect(text.placeholder).to.equal('Link text');
       expect(url.value).to.equal(path);
     });
     it('names repeating items by joining their texts with bare URLs shown by their last path segment', () => {

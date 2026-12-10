@@ -218,19 +218,14 @@ export class EwBlockProperties extends LitElement {
   }
 
   _linkText(field, value) {
-    if (value.trim()) return value;
-    return isSameUrl(field.value, field.href) ? field.value : field.href;
+    return value.trim() ? value : field.href;
   }
 
   _renderTextField(field, disabled) {
     const id = `ew-block-field-${field.key}`;
     const link = field.href !== undefined;
     const toValue = (value) => (link ? this._linkText(field, value) : value);
-    const shown = () => {
-      const value = this._session.value(field, 'value');
-      return link && isSameUrl(value, field.href) ? '' : value;
-    };
-    const placeholder = link ? 'Uses the link URL' : nothing;
+    const placeholder = link ? 'Link text' : nothing;
     let control;
     if (field.values?.length) {
       control = html`
@@ -245,14 +240,14 @@ export class EwBlockProperties extends LitElement {
           @change=${(e) => this._commitText(field, e.detail.value)}></nx-picker>`;
     } else if (field.multiline) {
       control = html`
-        <textarea id=${id} class="nx-input ew-block-textarea" rows="4" .value=${shown()}
+        <textarea id=${id} class="nx-input ew-block-textarea" rows="4" .value=${this._session.value(field, 'value')}
           placeholder=${placeholder}
           ?readonly=${disabled || field.readOnly}
           @focus=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
           @input=${(e) => this._session.draft(field, 'value', toValue(e.target.value))}
           @blur=${(e) => this._commitText(field, toValue(e.target.value))}></textarea>`;
     } else {
-      control = html`<input id=${id} class="nx-input" type="text" .value=${shown()}
+      control = html`<input id=${id} class="nx-input" type="text" .value=${this._session.value(field, 'value')}
         placeholder=${placeholder}
         ?readonly=${disabled || field.readOnly}
         @focus=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
@@ -267,14 +262,15 @@ export class EwBlockProperties extends LitElement {
     return html`
       <div class="ew-block-link" role="group" aria-labelledby="${id}-label">
         <span id="${id}-label" class="ew-block-link-label">${field.label}</span>
-        <label for=${id} class="ew-block-link-sublabel">Link text</label>
-        ${control}
-        <label for="${id}-url" class="ew-block-link-sublabel">Link URL</label>
-        <input id="${id}-url" class="nx-input" type="url" .value=${this._session.value(field, 'href')}
+        <label for="${id}-url" class="ew-block-link-sublabel">URL</label>
+        <input id="${id}-url" class="nx-input" type="url" placeholder="https://…"
+          .value=${this._session.value(field, 'href')}
           ?readonly=${disabled || field.readOnly}
           @focus=${() => this._session.draft(field, 'href', this._session.value(field, 'href'))}
           @input=${(e) => this._session.draft(field, 'href', e.target.value)}
           @blur=${(e) => this._commitLink(field, e.target.value)}>
+        <label for=${id} class="ew-block-link-sublabel">Display text</label>
+        ${control}
       </div>`;
   }
 

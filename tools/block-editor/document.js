@@ -1,4 +1,4 @@
-import { normalizeBlockName, isSameUrl, followLinkText } from './fields.js';
+import { normalizeBlockName } from './fields.js';
 import { getBlockTableHtml } from './library.js';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -194,11 +194,7 @@ function applyChange(table, change) {
     if (['javascript:', 'data:', 'vbscript:'].includes(protocol)) {
       throw fail('INVALID_CHANGE', 'Unsupported link protocol.');
     }
-    const link = element.matches('a') ? element : element.querySelector('a');
-    link.setAttribute('href', change.href);
-    if (isSameUrl(descriptor.value, descriptor.href)) {
-      replaceText(textContainer(link), followLinkText(descriptor.value, change.href));
-    }
+    (element.matches('a') ? element : element.querySelector('a')).setAttribute('href', change.href);
   } else if (change.type === 'changeList' && descriptor.type === 'list') {
     const items = [...element.children];
     if (change.from === null) {

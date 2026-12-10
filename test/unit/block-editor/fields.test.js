@@ -2,7 +2,7 @@ import { expect } from '@esm-bundle/chai';
 import {
   buildBlockFieldDefinitions, resolveBlockFields, matchFieldCount, isMultiBlockConfigured,
   processBlockOptions, EditorSession, sameTarget, blockFieldStructure,
-  isSameUrl, followLinkText, urlName,
+  isSameUrl, urlName,
 } from '../../../tools/block-editor/fields.js';
 
 const blockTarget = { attribute: 'data-block-index', index: 10 };
@@ -444,11 +444,6 @@ describe('bare URL links', () => {
     expect(isSameUrl('Camry XSE', path)).to.equal(false);
     expect(isSameUrl('', '')).to.equal(false);
     expect(isSameUrl('Camry', undefined)).to.equal(false);
-  });
-  it('follows a new href with the link text, keeping an absolute text absolute', () => {
-    expect(followLinkText(`${page}${path}`, '/racing/fragments/vehicles/gr86')).to.equal(`${page}/racing/fragments/vehicles/gr86`);
-    expect(followLinkText(path, '/racing/gr86')).to.equal('/racing/gr86');
-    expect(followLinkText(`${page}${path}`, 'https://example.com/a')).to.equal('https://example.com/a');
   });
   it('names a URL by its last non-empty path segment', () => {
     expect(urlName(`${page}${path}`)).to.equal('camry-xse');

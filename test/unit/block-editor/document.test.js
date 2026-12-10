@@ -263,15 +263,12 @@ describe('block editor live HTML replacement adapter', () => {
     await expectError(apply({ type: 'setLink', target: target({ fieldIndex: 1 }), href: 'javascript:alert(1)' }), 'INVALID_CHANGE');
     expect(calls).to.have.length(2);
   });
-  it('keeps bare URL link text in sync with a new href and leaves custom text unchanged', async () => {
+  it('changes only the href of a link whose text is its URL', async () => {
     const site = 'https://main--site--org.aem.page';
-    live = original.replace('<a href="/old">Link label</a>', `<a href="/racing/camry">${site}/racing/camry</a>`)
-      .replace('<h3>Second title</h3>', '<p><a href="/racing/custom">Custom label</a></p>');
+    live = original.replace('<a href="/old">Link label</a>', `<a href="/racing/camry">${site}/racing/camry</a>`);
     select();
     await apply({ type: 'setLink', target: target({ fieldIndex: 1 }), href: '/racing/gr86' });
-    expect(live).to.include(`<a href="/racing/gr86">${site}/racing/gr86</a>`);
-    await apply({ type: 'setLink', target: target({ rowIndex: 1 }), href: '/racing/other' });
-    expect(live).to.include('<a href="/racing/other">Custom label</a>');
+    expect(live).to.include(`<a href="/racing/gr86">${site}/racing/camry</a>`);
   });
   it('edits uniformly formatted fields without removing headings or inline wrappers', async () => {
     live = original.replace('<h3>Unique title</h3>',
