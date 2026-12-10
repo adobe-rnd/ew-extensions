@@ -449,6 +449,24 @@ describe('block editor library parsing', () => {
       expect(buildBlockFieldDefinitions(ignored)).to.have.length(partial ? 1 : 0);
     });
   }
+  it('fits an empty fields table only to a block without content rows', async () => {
+    const items = parseVariants(`<main><div>
+      <h2>All News</h2>
+      <div class="page-grid"></div>
+      ${fieldsMetadata([])}
+      <div class="page-grid"><div><div><p>Grid title</p></div></div></div>
+      ${fieldsMetadata(['Title'])}
+      </div></main>`, 'https://example.com/library/page-grid');
+    const blocks = [{ path: '/library/page-grid', loadVariants: Promise.resolve(items) }];
+    const block = describeBlock({ html: '<table><tr><td>page-grid</td></tr><tr><td><p>Page title</p></td></tr></table>' });
+    const filled = await getBlockFieldTemplate(blocks, 'page-grid', '', describer, { block });
+    expect(filled.template.rows).to.have.length(1);
+    expect(buildBlockFieldDefinitions(filled).map((field) => field.label)).to.deep.equal(['Title']);
+    const empty = describeBlock({ html: '<table><tr><td>page-grid</td></tr></table>' });
+    const matched = await getBlockFieldTemplate(blocks, 'page-grid', '', describer, { block: empty });
+    expect(matched.template.rows).to.have.length(0);
+    expect(buildBlockFieldDefinitions(matched)).to.deep.equal([]);
+  });
   it('keeps the first matching template when no candidate has fields', async () => {
     const items = parseVariants(`<main><div>
       <div class="cards"><div><div>First</div></div></div>
@@ -475,6 +493,49 @@ describe('block editor library parsing', () => {
     const choices = await getBlockVariantChoices([{ loadVariants: Promise.resolve(items) }], 'hero');
     expect(choices).to.deep.equal([{ value: 'left', label: 'Text Start' }]);
   });
+});
+
+describe('block editor grouped library templates', () => {
+  const source = `<main><div>
+    <h2>Slideshow (Dark)</h2>
+    <div class="library-container-start"></div>
+    <div class="slideshow dark"><div><div>Dark slide</div></div></div>
+    <div class="section-metadata"><div><div>style</div><div>dark</div></div></div>
+    <div class="library-container-end"></div>
+    <h2>Slideshow (Light)</h2>
+    <div class="library-container-start"></div>
+    <div class="slideshow light"><div><div>Light slide</div></div></div>
+    <div class="cards compact"><div><div>Card</div></div></div>
+    <div class="library-container-end"></div>
+    </div></main>`;
+  const items = () => parseVariants(source, 'https://example.com/library/slideshow');
+
+  afterEach(() => {
+    configureLibrary(undefined);
+    resetBlockLibraryCache();
+  });
+
+  it('offers variants of blocks inside container groups', async () => {
+    const blocks = [{ loadVariants: Promise.resolve(items()) }];
+    expect(await getBlockVariantChoices(blocks, 'slideshow')).to.deep.equal([
+      { value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' },
+    ]);
+    expect(await getBlockVariantOptions(blocks, 'slideshow')).to.deep.equal(['dark', 'light']);
+    expect(await getBlockVariantChoices(blocks, 'cards')).to.deep.equal([{ value: 'compact', label: 'compact' }]);
+    expect(await getBlockVariantOptions(blocks, 'cards')).to.deep.equal(['compact']);
+  });
+
+  it('uses the first matching grouped block as the multi-item template row', () => withConfig({ admin: PROD, ref: 'main' }, async () => {
+    const index = 'https://content.da.live/org/site/blocks.json';
+    const template = 'https://content.da.live/org/site/library/slideshow';
+    configureLibrary({
+      getEditorConfig: async () => ({ configs: [{ library: { data: [{ title: 'Blocks', path: index }] } }] }),
+      daFetch: async (url) => (url === `${PROD}/source/org/site/blocks.json`
+        ? Response.json({ data: [{ name: 'Slideshow', path: template }] }) : new Response(source)),
+    });
+    expect((await getMultiBlockTemplateRow('org', 'site', 'slideshow')).textContent).to.equal('Dark slide');
+    expect((await getMultiBlockTemplateRow('org', 'site', 'cards')).textContent).to.equal('Card');
+  }));
 });
 
 describe('block editor library template images', () => {
