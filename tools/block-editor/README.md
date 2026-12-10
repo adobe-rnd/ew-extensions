@@ -232,6 +232,26 @@ Keep the blocks sheet first in the index; `fields` is an additional sheet, like
   value is not a plain decimal. If `min` ends up above `max`, both are ignored.
 - `severity` is optional: `error` (the default) or `warning`. It has no effect on
   its own.
+- `show-when` is optional. It shows the field only while another field of the
+  same block (or the same repeating item) has a given value:
+  - `Type is set`: the controlling field is not empty (`0` and `false` count as set).
+  - `Type = custom`: it equals the value. Everything after the first `=` is one
+    value, so `Type = a|b` matches the text `a|b`, and `Type = a or b` is one value.
+  - `Size in s|m|l`: it equals one of the values.
+
+  Names and values ignore case and extra spaces, like `field` labels. The
+  controlling field must be a text field (text box, dropdown, radio buttons or a
+  link's text); a rule can hide any field, including an image or list. For an
+  option list, compare the stored option **value**, not its label. Visibility
+  updates as you type or choose; text is still saved when focus leaves. If the
+  controlling field is hidden, so is the field. Hiding never edits, clears or
+  saves a value, and a hidden field is not validated. If the focused field is
+  hidden, focus moves to the block name button.
+
+  A rule fails open (the field stays visible) when it is malformed or unsupported
+  (`!=`, `==`, `>`, `is not set`, `Type =`, `Type in a||b`), names an unknown,
+  ignored or duplicated label, could mean more than one field (`Sign in link in
+  a|b` with both `Sign` and `Sign in link` fields), or is part of a cycle.
 
 Column names are case-insensitive. Sheet values are always shown as plain text.
 

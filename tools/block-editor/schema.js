@@ -2,7 +2,8 @@ import { normalizeBlockName } from './fields.js';
 
 // required/min/max/severity are validation rules; they stay absent until a valid cell sets them.
 const SETTINGS = [
-  'type', 'help', 'placeholder', 'default', 'options', 'token', 'optional', 'required', 'min', 'max', 'severity', 'marks', 'styles',
+  'type', 'help', 'placeholder', 'default', 'options', 'show-when', 'token', 'optional', 'required', 'min', 'max', 'severity',
+  'marks', 'styles',
 ];
 // `select` and `radio` only choose how a field with an option list is shown.
 // `number` only switches validation to numeric syntax and range; it does not change the control.
@@ -134,6 +135,83 @@ export function resolveFieldSchema(rows, name, variant) {
   if (!Array.isArray(rows) || !block) return new Map();
   const variants = tokens(variant);
   return mergeRules(rows.flatMap((row, index) => toRule(row, index, block, variants) ?? []).sort(compareRules));
+}
+
+// Comparisons this grammar does not support: a rule containing one is ignored rather than misread.
+const UNSUPPORTED = ['==', '!=', '<=', '>=', '~='];
+const IS_SET = ' is set';
+const IN = ' in ';
+
+/** A name may contain ` in ` and a value `=`, so the caller keeps the reading whose field exists. */
+export function parseShowWhen(value) {
+  const text = typeof value === 'string' ? labelKey(value) : '';
+  if (UNSUPPORTED.some((op) => text.includes(op))) return [];
+  const readings = text.endsWith(IS_SET) ? [[text.slice(0, -IS_SET.length)]] : [];
+  // Everything after the first `=` is one literal value, including any `|`, `=` or ` in `.
+  const equals = text.indexOf('=');
+  if (equals >= 0) readings.push([text.slice(0, equals), [text.slice(equals + 1)]]);
+  // Every ` in ` is a possible split, including overlapping ones (`sign in in a|b`).
+  for (let at = text.indexOf(IN); at >= 0; at = text.indexOf(IN, at + 1)) {
+    readings.push([text.slice(0, at), text.slice(at + IN.length).split('|')]);
+  }
+  return readings.flatMap(([name, list]) => {
+    const field = labelKey(name);
+    const values = list?.map(labelKey);
+    if (!field || field.includes('=') || field.includes('|') || values?.some((entry) => !entry)) return [];
+    return values ? { field, op: 'in', values } : { field, op: 'set' };
+  });
+}
+
+function findController(field, labels) {
+  const known = parseShowWhen(field.schema?.['show-when']).filter((rule) => labels.has(rule.field));
+  const [rule] = known;
+  const [controller, duplicate] = labels.get(rule?.field) ?? [];
+  if (known.length !== 1 || duplicate || controller === field || controller.type !== 'text'
+    || !controller.target || controller.error) return null;
+  return { controller, rule };
+}
+
+// Each field has at most one controller, so following them either ends or comes back around.
+function inCycle(field, edges) {
+  const seen = new Set();
+  for (let current = edges.get(field).controller; edges.has(current) && !seen.has(current);
+    current = edges.get(current).controller) {
+    if (current === field) return true;
+    seen.add(current);
+  }
+  return false;
+}
+
+/** Rules without one valid controller, or in a cycle, fail open. */
+export function projectShowWhen(fields, valueOf) {
+  if (!fields.some((field) => field.schema?.['show-when'])) {
+    return { fields, controllers: new Set(), configured: false };
+  }
+  const edges = new Map();
+  for (const scope of Map.groupBy(fields, (field) => field.itemIndex ?? -1).values()) {
+    const labels = Map.groupBy(scope, (field) => labelKey(field.label));
+    for (const field of scope) {
+      const edge = findController(field, labels);
+      if (edge) edges.set(field, edge);
+    }
+  }
+  [...edges.keys()].filter((field) => inCycle(field, edges)).forEach((field) => edges.delete(field));
+  const visible = new Map();
+  const isVisible = (field) => {
+    const edge = edges.get(field);
+    if (!edge) return true;
+    if (!visible.has(field)) {
+      const value = labelKey(valueOf(edge.controller));
+      const matches = edge.rule.op === 'set' ? !!value : edge.rule.values.includes(value);
+      visible.set(field, matches && isVisible(edge.controller));
+    }
+    return visible.get(field);
+  };
+  return {
+    fields: fields.map((field) => (isVisible(field) ? field : { ...field, hidden: true })),
+    controllers: new Set([...edges.values()].map(({ controller }) => controller.key)),
+    configured: true,
+  };
 }
 
 function project(rules, key, variants, candidate) {

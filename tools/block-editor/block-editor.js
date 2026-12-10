@@ -19,7 +19,7 @@ import {
 } from './library.js';
 import {
   labelKey, resolveFieldSchema, splitTokens, hasToken, sameTokens, replaceTokens,
-  isVariantGroupRow, getVariantGroups, getTokenFields, validateValue,
+  isVariantGroupRow, getVariantGroups, getTokenFields, validateValue, projectShowWhen,
 } from './schema.js';
 
 const codeBase = new URL('.', import.meta.url).href.replace(/\/$/, '');
@@ -54,6 +54,8 @@ const hasRules = (settings) => settings.type === 'number' || settings.required =
 // An option list supplies the values, so they are checked as text whatever the sheet type says.
 const textSettings = (control, schema) => (control.values?.length ? { ...schema, type: 'text' } : schema);
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+const sameView = (a, b) => !!a && !!b && a.connection === b.connection
+  && a.documentId === b.documentId && sameTarget(a.block, b.block);
 
 function tryFieldDefinitions(match, options) {
   try { return buildBlockFieldDefinitions(match, options); } catch { return null; }
@@ -129,8 +131,7 @@ export class EwBlockProperties extends LitElement {
     this._connect();
   }
 
-  updated(changed) {
-    super.updated?.(changed);
+  _announceValidation() {
     // Quiet before the first selection and after the one clear state that follows a deselection.
     if (!this._hasBlock && (this._validationSignature === undefined || this._validationCleared)) return;
     const detail = this.validation;
@@ -147,8 +148,9 @@ export class EwBlockProperties extends LitElement {
   get _validationFields() {
     if (this._renderValidation) return this._renderValidation.fields;
     if (!this._hasBlock) return [];
-    return this._fields.flatMap((field) => {
-      if (!field.target || field.readOnly || field.error) return [];
+    // A field hidden by its rule is not checked: the author cannot see or fix it.
+    return this._projectFields().fields.flatMap((field) => {
+      if (field.hidden || !field.target || field.readOnly || field.error) return [];
       const schema = field.schema ?? {};
       const entry = (control, settings, listItemIndex) => ({
         key: control.key,
@@ -423,13 +425,14 @@ export class EwBlockProperties extends LitElement {
       <p id="${id}-warning" class="ew-block-field-warning">Warning: “${current}” is not one of the listed options. It is kept until you choose one.</p>`
       : nothing;
     const radios = field.optionDisplay === 'radio';
+    const owner = shared?.owner ?? field;
     const url = field.href !== undefined ? html`
         <label for="${id}-url">URL</label>
         <input id="${id}-url" class="nx-input" type="url" .value=${this._session.value(field, 'href')}
           ?readonly=${disabled || field.readOnly} ?inert=${radios && disabled}
           @focus=${() => this._session.draft(field, 'href', this._session.value(field, 'href'))}
           @input=${(e) => this._session.draft(field, 'href', e.target.value)}
-          @blur=${(e) => this._commitLink(field, e.target.value)}>
+          @blur=${(e) => this._commitUnlessHidden(owner, () => this._commitLink(field, e.target.value))}>
       ` : nothing;
     if (radios) {
       return html`
@@ -463,7 +466,7 @@ export class EwBlockProperties extends LitElement {
           .value=${current}
           .labelOverride=${offList ? current : ''}
           @focusin=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
-          @change=${(e) => this._commitValidatedText(field, e.detail.value, configured)}></nx-picker>`;
+          @change=${(e) => this._pickOption(field, e.detail.value, configured)}></nx-picker>`;
     } else if (field.multiline || field.schema?.type === 'textarea') {
       control = html`
         <textarea id=${id} class="nx-input ew-block-textarea" rows="4" .value=${current}
@@ -471,16 +474,16 @@ export class EwBlockProperties extends LitElement {
           aria-invalid=${validation.invalid}
           ?readonly=${disabled || field.readOnly}
           @focus=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
-          @input=${(e) => this._draftValue(field, e.target.value, configured)}
-          @blur=${(e) => this._commitValidatedText(field, e.target.value, configured)}></textarea>`;
+          @input=${(e) => this._draftText(field, e.target.value, configured)}
+          @blur=${(e) => this._commitUnlessHidden(owner, () => this._commitValidatedText(field, e.target.value, configured))}></textarea>`;
     } else {
       control = html`<input id=${id} class="nx-input" type="text" .value=${current}
         placeholder=${placeholder || nothing} aria-describedby=${describedBy || nothing}
         aria-invalid=${validation.invalid}
         ?readonly=${disabled || field.readOnly}
         @focus=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
-        @input=${(e) => this._draftValue(field, e.target.value, configured)}
-        @blur=${(e) => this._commitValidatedText(field, e.target.value, configured)}>`;
+        @input=${(e) => this._draftText(field, e.target.value, configured)}
+        @blur=${(e) => this._commitUnlessHidden(owner, () => this._commitValidatedText(field, e.target.value, configured))}>`;
     }
     return html`
       <label for=${id}>${field.label}</label>
@@ -494,7 +497,9 @@ export class EwBlockProperties extends LitElement {
   _renderListField(field, disabled, locked = disabled) {
     const { describedBy, notes } = this._renderFieldNotes(field);
     const validation = this._fieldValidation(field.key, describedBy);
-    const shared = { describedBy, notes: nothing, placeholder: field.schema?.placeholder };
+    const shared = {
+      describedBy, notes: nothing, placeholder: field.schema?.placeholder, owner: field,
+    };
     return html`
       <section class="ew-block-items" aria-label=${field.label}>
         <div class="ew-block-items-header">
@@ -825,7 +830,7 @@ export class EwBlockProperties extends LitElement {
 
   _renderItems() {
     if (!this._isMulti) return nothing;
-    const fields = this._fields;
+    const { fields, configured } = this._projectFields();
     const busy = this._documentBusy;
     return html`
       <section class="ew-block-items" aria-labelledby="block-items-heading">
@@ -890,7 +895,7 @@ export class EwBlockProperties extends LitElement {
                   @dragstart=${(e) => e.stopPropagation()}
                   @dragend=${(e) => e.stopPropagation()}>
                   ${fields.filter((field) => field.itemIndex === index)
-                    .map((field) => this._renderField(field))}
+                    .map((field) => this._renderField(field, configured))}
                 </div>
               ` : nothing}
             </li>` : nothing}`)}
@@ -1116,6 +1121,65 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         ...(settings ? { schema: settings } : {}),
       };
     });
+  }
+
+  /** `_fields` with `show-when` applied; `_fields` itself stays complete for the write path. */
+  _projectFields() {
+    return projectShowWhen(this._fields, (field) => this._session.value(field, 'value'));
+  }
+
+  _isHiddenKey(key) {
+    return this._projectFields().fields.some((field) => field.key === key && field.hidden);
+  }
+
+  // A control removed by its rule blurs; that blur must not save. The draft is kept for when it shows again.
+  _commitUnlessHidden(owner, commit) {
+    return this._isHiddenKey(owner.key) ? Promise.resolve(null) : commit();
+  }
+
+  // An accepted choice on a controller renders its dependents before the write finishes.
+  _pickOption(field, value, validate) {
+    const pending = this._commitValidatedText(field, value, validate);
+    if (inList(field.values ?? [], value) && this._projectFields().controllers.has(field.key)) this.requestUpdate();
+    return pending;
+  }
+
+  // A text draft is not reactive; render now when it can show or hide another field.
+  _draftText(field, value, validate) {
+    this._draftValue(field, value, validate);
+    if (this._projectFields().controllers.has(field.key)) this.requestUpdate();
+  }
+
+  _viewContext() {
+    return {
+      connection: this._connection,
+      documentId: this._session?.snapshot?.documentId,
+      block: this._itemTable?.target,
+    };
+  }
+
+  willUpdate(changed) {
+    super.willUpdate?.(changed);
+    this._focusIntent = null;
+    const view = this._viewContext();
+    const control = this.shadowRoot?.activeElement;
+    const key = control?.closest?.('[data-field-key]')?.dataset.fieldKey;
+    if (key && sameView(this._renderedView, view) && this._isHiddenKey(key)) this._focusIntent = { ...view, control };
+  }
+
+  // When the hidden control took focus with it (focus is nowhere else), focus the Block button.
+  updated(changed) {
+    super.updated?.(changed);
+    this._announceValidation();
+    const intent = this._focusIntent;
+    this._focusIntent = null;
+    this._renderedView = this._viewContext();
+    if (!intent || !this.isConnected || !sameView(intent, this._renderedView)
+      || this.shadowRoot.contains(intent.control) || this.shadowRoot.activeElement) return;
+    const outer = this.getRootNode().activeElement;
+    if (outer && outer !== document.body && outer !== document.documentElement) return;
+    const button = this.shadowRoot.querySelector('.ew-block-name');
+    if (button?.isConnected && !button.disabled && !button.closest('[inert]')) button.focus();
   }
 
   _captureField(field) {
@@ -1516,8 +1580,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     control?.focus();
   }
 
-  _renderOptionalFields(map) {
-    const fields = this._fields;
+  _renderOptionalFields(map, fields, keyed) {
     const context = this._rowContext();
     return html`
       ${map.rows.map((row) => {
@@ -1545,7 +1608,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
                 ${finalRow ? html`<p id=${reasonId} class="ew-block-field-help">At least one content row must remain.</p>` : nothing}
               ` : html`<p class="ew-block-field-help">${row.label}: ${present ? 'Remove' : 'Add'} this row in the document.</p>`}
             ` : nothing}
-            ${fields.filter((field) => field.rowIndex === row.index).map((field) => this._renderField(field))}
+            ${fields.filter((field) => field.rowIndex === row.index).map((field) => this._renderField(field, keyed))}
           </section>`;
       })}
       ${describeExtraRows(this._itemTable, map, this._session.snapshot.liveBlockSignature).map((row) => html`
@@ -1560,7 +1623,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     `;
   }
 
-  _renderField(field) {
+  _renderField(field, keyed = false) {
+    if (field.hidden) return nothing;
     const locked = this._disabled || !field.target || field.readOnly;
     const disabled = locked || this._documentBusy;
     const image = field.type === 'image' ? this._renderFieldNotes(field) : null;
@@ -1571,7 +1635,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     if (field.type === 'richtext') control = this._renderRichField(field);
     return html`
           <div class="nx-form-field ew-block-field ${field.type === 'list' || field.href !== undefined ? 'ew-block-field-group' : ''}"
-            data-field=${field.label} ?inert=${this._documentBusy && !usesRadios(field)}
+            data-field=${field.label} data-field-key=${keyed ? field.key : nothing} ?inert=${this._documentBusy && !usesRadios(field)}
             data-template-row=${field.rowStatus ? field.rowIndex : nothing}
             aria-disabled=${(usesRadios(field) ? locked : disabled) || field.readOnly}>
             ${field.type === 'image' ? html`
@@ -1606,6 +1670,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   _renderFields() {
+    const { fields, configured } = this._isMulti ? {} : this._projectFields();
     const map = !this._isMulti && mapBlockRows(this._itemTable, this._fieldDefinitions);
     return html`
       ${this._generateFieldsContext ? html`
@@ -1621,8 +1686,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
           ${this._refreshingLibrary ? 'Refreshing...' : 'Refresh'}
         </button>
       ` : nothing}
-      ${map ? this._renderOptionalFields(map) : nothing}
-      ${this._isMulti || map ? nothing : this._fields.map((field) => this._renderField(field))}
+      ${map ? this._renderOptionalFields(map, fields, configured) : nothing}
+      ${this._isMulti || map ? nothing : fields.map((field) => this._renderField(field, configured))}
       ${this._libraryError ? html`<p class="nx-input-error-msg" role="alert">${this._libraryError}</p>` : nothing}
       ${this._renderEditError(this._documentBusy)}`;
   }

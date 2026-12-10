@@ -1304,6 +1304,74 @@ describe('block editor sidebar workflow', () => {
       expect(image.doc.querySelector('[placeholder]')).to.equal(null);
     });
 
+    describe('show-when', () => {
+      const rule = (label, value, overrides) => entry(label, { ...overrides, 'show-when': value });
+      const shown = () => [...renderDom(element._renderFields()).querySelectorAll('[data-field]')]
+        .map((node) => node.dataset.field);
+      const countUpdates = () => {
+        const counter = { count: 0 };
+        element.requestUpdate = () => { counter.count += 1; };
+        return counter;
+      };
+
+      it('shows a field only while its rule matches, rendering a chosen or typed value before any write', async () => {
+        const [type, , note] = show([{ label: 'Type', value: 'std' }, { label: 'Details' }, { label: 'Note' }], [
+          entry('Type', { options: 'Kinds' }), rule('Details', 'Type = custom')],
+        [{ blocks: 'cards', key: 'Kinds', values: 'Custom=custom|Standard=std' }]);
+        expect(shown()).to.deep.equal(['Type', 'Note']);
+        const updates = countUpdates();
+        const picking = element._pickOption(type.field, 'custom', false);
+        expect([updates.count, shown(), calls.length]).to.deep.equal([1, ['Type', 'Details', 'Note'], 0]);
+        await picking;
+        updates.count = 0;
+        element._draftText(element._fields[0], 'std', false);
+        element._draftText(note.field, 'x', false);
+        expect([updates.count, shown()], 'only the controller requests a render').to.deep.equal([1, ['Type', 'Note']]);
+      });
+
+      it('does not save a blur caused by hiding the field and keeps its draft', async () => {
+        const [type, details] = show([{ label: 'Type', value: 'custom' }, { label: 'Details', value: 'Stored' }], [
+          rule('Details', 'Type = custom')]);
+        element._draftValue(details.field, 'Typed', false);
+        element._draftText(type.field, 'other', false);
+        const blur = () => element._commitText(details.field, 'Typed');
+        expect(await element._commitUnlessHidden(details.field, blur)).to.equal(null);
+        expect([calls.length, element._session.value(details.field, 'value')]).to.deep.equal([0, 'Typed']);
+        element._draftText(type.field, 'custom', false);
+        await element._commitUnlessHidden(details.field, blur);
+        expect(calls.map(([, request]) => request.changes[0].value)).to.deep.equal(['Typed']);
+      });
+
+      it('does not validate a required field while its rule hides it', () => {
+        show([{ label: 'Type', value: 'std' }, { label: 'Details' }], [rule('Details', 'Type = custom', { required: 'true' })]);
+        expect(element.validation).to.deep.include({ valid: true, issues: [] });
+        show([{ label: 'Type', value: 'custom' }, { label: 'Details' }], [rule('Details', 'Type = custom', { required: 'true' })]);
+        expect(element.validation.issues).to.deep.equal([{ field: 'Details', severity: 'error', message: 'Required' }]);
+      });
+
+      it('moves focus to the block name button when the focused field is hidden', () => {
+        const [type] = show([{ label: 'Type', value: 'custom' }, { label: 'Details' }], [rule('Details', 'Type = custom')]);
+        element.shadowRoot.replaceChildren(...document.importNode(renderDom(element.render()).body, true).childNodes);
+        element.updated(new Map());
+        const input = (label) => element.shadowRoot.querySelector(`[data-field="${label}"] input`);
+        const hideDetails = () => {
+          element._session.draft(type.field, 'value', 'other');
+          element.willUpdate(new Map());
+          element.shadowRoot.querySelector('[data-field="Details"]').remove();
+          element.updated(new Map());
+        };
+        const surviving = input('Type');
+        surviving.focus();
+        hideDetails();
+        expect(element.shadowRoot.activeElement, 'a surviving control keeps focus').to.equal(surviving);
+        element.shadowRoot.prepend(...document.importNode(renderDom(element._renderField(element._fields[1], true)).body, true).childNodes);
+        element._session.draft(type.field, 'value', 'custom');
+        input('Details').focus();
+        hideDetails();
+        expect(element.shadowRoot.activeElement).to.equal(element.shadowRoot.querySelector('.ew-block-name'));
+      });
+    });
+
     describe('option lists', () => {
       const OPTIONS = [
         { blocks: 'cards', key: 'Color', values: 'Red=red' },
