@@ -130,9 +130,10 @@ image, or add the first list item. The field is inserted at its position in the
 cell, using the library template's markup with your value instead of the
 template's sample content. A field that is quoted in the template is added inside
 a blockquote, joining an adjacent one or creating it; a field that is not quoted
-is added outside blockquotes, splitting one if needed. Leaving a missing field
-empty changes nothing. An empty cell shows all of its template's fields empty,
-unless the template cell holds bare text without a paragraph.
+is added outside blockquotes, splitting one if needed. A link added with only a
+URL uses the URL as its text. Leaving a missing field empty changes nothing. An
+empty cell shows all of its template's fields empty, unless the template cell
+holds bare text without a paragraph.
 
 Clearing a text or link field removes its element from the cell, so no empty
 heading or paragraph remains, when the field is optional there: the cell's

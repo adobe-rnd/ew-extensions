@@ -180,7 +180,7 @@ function fillField(field, property, value) {
     replaceText(item, value);
     field.replaceChildren(item);
   } else if (descriptor.type === 'text' && (property === 'value' || (property === 'href' && link))) {
-    replaceText(textContainer(link || field), property === 'value' ? value : '');
+    replaceText(textContainer(link || field), value);
     if (link) setHref(link, property === 'href' ? value : '');
   } else throw fail('INVALID_CHANGE', 'The template field cannot hold this value.');
 }

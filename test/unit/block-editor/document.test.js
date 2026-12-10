@@ -465,7 +465,7 @@ describe('block editor live HTML replacement adapter', () => {
     await expectError(insert('after', 1, ''), 'INVALID_CHANGE');
     await expectError(insert('after', 1, '  '), 'INVALID_CHANGE');
   });
-  it('inserts an absent link with the author text or URL only', async () => {
+  it('inserts an absent link with the author text only or with the URL as its text', async () => {
     const template = '<table><tr><td>hero</td></tr><tr><td><h1>Heading</h1><p><strong><a href="/cta" title="Sample">CTA</a></strong></p></td></tr></table>';
     const source = { rowIndex: 0, cellIndex: 0, fieldIndex: 1 };
     const insert = (property, value) => {
@@ -478,7 +478,7 @@ describe('block editor live HTML replacement adapter', () => {
     await insert('value', 'Shop now');
     expect(live).to.include('<h1>Title</h1><p><strong><a href="" title="Sample">Shop now</a></strong></p>');
     await insert('href', '/shop');
-    expect(live).to.include('<h1>Title</h1><p><strong><a href="/shop" title="Sample"></a></strong></p>');
+    expect(live).to.include('<h1>Title</h1><p><strong><a href="/shop" title="Sample">/shop</a></strong></p>');
     await expectError(insert('href', 'javascript:alert(1)'), 'INVALID_CHANGE');
     const plain = '<table><tr><td>hero</td></tr><tr><td><h1>Heading</h1><p>Body</p></td></tr></table>';
     live = '<main><div><div class="hero"><div><div><h1>Title</h1></div></div></div></div></main>';
