@@ -17,6 +17,7 @@ import {
   setSkillsBackend,
   setSkillsSite,
   AO_SCOPE_SITE,
+  loadSiteSkillBody,
   isSkillsBackendCma,
   resolveCmaHarness,
   fetchMcpServersFromBridge,
@@ -119,6 +120,7 @@ class NxSkillsEditor extends LitElement {
     _skills: { state: true },
     _skillStatuses: { state: true },
     _skillScopes: { state: true },
+    _siteSkillDaIds: { state: true },
     _skillDescriptions: { state: true },
     _skillDisplayNames: { state: true },
     _skillLineCounts: { state: true },
@@ -250,6 +252,7 @@ class NxSkillsEditor extends LitElement {
     this._skills = {};
     this._skillStatuses = {};
     this._skillScopes = {};
+    this._siteSkillDaIds = {};
     this._skillDescriptions = {};
     this._skillDisplayNames = {};
     this._skillLineCounts = {};
@@ -554,6 +557,7 @@ class NxSkillsEditor extends LitElement {
       skillDisplayNames: this._skillDisplayNames,
       skillLineCounts: this._skillLineCounts,
       skillIds: this._skillIds,
+      siteSkillDaIds: this._siteSkillDaIds,
       prompts: this._prompts,
       agentRows: this._agentRows,
       mcpRows: this._mcpRows,
@@ -586,6 +590,7 @@ class NxSkillsEditor extends LitElement {
       this._skillDisplayNames = snap.skillDisplayNames || {};
       this._skillLineCounts = snap.skillLineCounts || {};
       this._skillIds = snap.skillIds || {};
+      this._siteSkillDaIds = snap.siteSkillDaIds || {};
       this._prompts = Array.isArray(snap.prompts) ? snap.prompts : [];
       this._agentRows = Array.isArray(snap.agentRows) ? snap.agentRows : [];
       this._mcpRows = Array.isArray(snap.mcpRows) ? snap.mcpRows : [];
@@ -715,6 +720,7 @@ class NxSkillsEditor extends LitElement {
         this._skillDisplayNames = skillsResult.displayNames || {};
         this._skillLineCounts = skillsResult.lineCounts || {};
         this._skillIds = skillsResult.skillIds || {};
+        this._siteSkillDaIds = skillsResult.siteSkillDaIds || {};
         this._prompts = configResult.json?.prompts?.data || [];
         this._agentRows = configResult.agentRows || [];
         this._mcpRows = configResult.mcpRows || [];
@@ -1474,9 +1480,15 @@ class NxSkillsEditor extends LitElement {
     this._ensureSkillBody(skillId);
   }
 
+  // Site skills come from DA (folder, then sheet); everything else from the bridge/AO.
+  _fetchSkillBody(id) {
+    if (this._isSiteSkill(id)) return loadSiteSkillBody(this._org, this._site, this._siteSkillDaIds[id]);
+    return fetchSkillFileResultFromAo(id, 'SKILL.md', this._skillIds[id]);
+  }
+
   async _ensureSkillBody(id) {
     if (!id || this._skills[id]) return;
-    const result = await fetchSkillFileResultFromAo(id, 'SKILL.md', this._skillIds[id]);
+    const result = await this._fetchSkillBody(id);
     const body = result?.content || '';
     if (body && this._viewingSkillId === id) {
       this._skills = { ...this._skills, [id]: body };
@@ -1498,7 +1510,7 @@ class NxSkillsEditor extends LitElement {
     let body = this._skills[id] || '';
     let loadError = false;
     if (!body) {
-      const result = await fetchSkillFileResultFromAo(id, 'SKILL.md', this._skillIds[id]);
+      const result = await this._fetchSkillBody(id);
       body = result.content || '';
       loadError = result.error;
       if (body) this._skills = { ...this._skills, [id]: body };

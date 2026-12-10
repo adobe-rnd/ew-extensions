@@ -12,6 +12,7 @@ import {
   setSkillsBackend,
   setSkillsSite,
   loadSkillsFromAo,
+  loadSiteSkillBody,
   isCmaEntitled,
   resolveCmaHarness,
   CMA_REQUIRED_SERVICE_CODES,
@@ -420,10 +421,48 @@ describe('AO / bridge backend switch', () => {
       }));
       const loaded = { ok: true, json: { skills: { data: [{ key: 'seo', content: '# SEO' }] } } };
       const r = await loadSkillsFromAo('exp-workspace', 'bb-ex1', loaded);
-      expect(r.scopes).to.deep.equal({ brand: 'owner', 'brand-site': 'site', seo: 'site' });
+      expect(r.scopes).to.deep.equal({ brand: 'owner', 'site:brand': 'site', 'site:seo': 'site' });
       expect(r.skillIds).to.deep.equal({ brand: 'sk-uuid-1' });
-      expect(r.displayNames['brand-site']).to.equal('brand');
-      expect(r.map.seo).to.equal('# SEO');
+      expect(r.siteSkillDaIds).to.deep.equal({ 'site:brand': 'brand', 'site:seo': 'seo' });
+      expect(r.displayNames['site:brand']).to.equal('brand');
+      expect(r.map['site:seo']).to.equal('# SEO');
+    });
+
+    it('a real skill named "<x>-site" never collides with the site entry for <x>', async () => {
+      setSkillsBackend({ cma: true });
+      trackFetch(() => ({
+        ok: true,
+        json: async () => ({
+          skills: [
+            { id: 'sk-1', name: 'brand-site', scope: 'owner' },
+            { id: 'brand', name: 'brand', scope: 'site' },
+          ],
+        }),
+      }));
+      const r = await loadSkillsFromAo('o', 's', { ok: true, json: {} });
+      expect(r.scopes).to.deep.equal({ 'brand-site': 'owner', 'site:brand': 'site' });
+    });
+
+    it('loadSiteSkillBody reads the DA folder first, then the sheet row, never the bridge', async () => {
+      setSkillsBackend({ cma: true });
+      const calls = trackFetch((url) => {
+        if (String(url).includes('/source/o/s/.da/skills/folder-one/skill.md')) return { ok: true, status: 200, text: async () => '# From folder' };
+        if (String(url).includes('/source/')) return { ok: false, status: 404, text: async () => '' };
+        if (String(url).includes('/config/')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            text: async () => JSON.stringify({ ':type': 'multi-sheet', skills: { data: [{ key: 'sheet-one', content: '# From sheet' }] } }),
+            json: async () => ({ ':type': 'multi-sheet', skills: { data: [{ key: 'sheet-one', content: '# From sheet' }] } }),
+          };
+        }
+        return { ok: true, json: async () => ({}) };
+      });
+      expect(await loadSiteSkillBody('o', 's', 'folder-one')).to.deep.equal({ content: '# From folder', error: false });
+      expect(await loadSiteSkillBody('o', 's', 'sheet-one')).to.deep.equal({ content: '# From sheet', error: false });
+      expect(await loadSiteSkillBody('o', 's', '')).to.deep.equal({ content: null, error: true });
+      expect(calls.some((c) => String(c.url).includes('claudebridge'))).to.be.false;
     });
 
     it('never sends x-site off the bridge (AO unchanged)', async () => {

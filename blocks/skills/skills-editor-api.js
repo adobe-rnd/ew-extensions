@@ -10,6 +10,7 @@ import { DA_ORIGIN, daFetch, getToken, waitForImsToken } from './utils/da-fetch.
 import { parseSheetBoolean, normaliseRowKey, isSafeId, isSafeSubPath } from './utils/sheet-utils.js';
 import { parseFrontmatter } from './utils/skill-frontmatter.js';
 import { EW_COWORKER_FLAG } from './constants.js';
+import { readSkillFolderMd } from './utils/skill-folder-api.js';
 
 // ─── agent origin ───────────────────────────────────────────────────────────
 
@@ -1048,6 +1049,23 @@ export async function updateSkillOnAo(skillId, body, displayTitle) {
  */
 // Read-only DA skills of the site the bridge lists when the request sends x-site.
 export const AO_SCOPE_SITE = 'site';
+export const SITE_SKILL_KEY_PREFIX = 'site:';
+
+/**
+ * A site skill's SKILL.md, read from DA the way the bridge reads it: the
+ * `.da/skills/<id>/skill.md` folder first, then the config `skills` sheet row.
+ * Never asks the bridge (the DA id is not a Managed Agents id).
+ */
+export async function loadSiteSkillBody(org, site, daId) {
+  if (!daId) return { content: null, error: true };
+  const folder = await readSkillFolderMd(org, site, daId);
+  if (folder.text) return { content: folder.text, error: false };
+  const loaded = await fetchDaConfigSheets(org, site);
+  if (!loaded.ok) return { content: null, error: true };
+  const row = (loaded.json?.[SKILLS_SHEET]?.data || []).find((r) => normaliseRowKey(r) === daId);
+  const content = row ? String(row.content ?? row.value ?? row.body ?? '') : '';
+  return content ? { content, error: false } : { content: null, error: false };
+}
 
 export async function loadSkillsFromAo(org, site, loadedConfig = null) {
   const [aoSkills, daResult] = await Promise.all([
@@ -1067,7 +1085,8 @@ export async function loadSkillsFromAo(org, site, loadedConfig = null) {
   const displayNames = {};
   const lineCounts = {};
   const skillIds = {};
-  // Site skills (x-site) last, so a same-named personal/org skill keeps its key.
+  const siteSkillDaIds = {};
+  // Site skills (x-site) last; they get their own key namespace, so they never collide.
   const ordered = [
     ...aoSkills.filter((s) => s.scope !== AO_SCOPE_SITE),
     ...aoSkills.filter((s) => s.scope === AO_SCOPE_SITE),
@@ -1078,21 +1097,24 @@ export async function loadSkillsFromAo(org, site, loadedConfig = null) {
     // Skip skills the user just deleted: the bridge catalog is eventually
     // consistent and may still return a freshly-removed skill for a short
     // window, which would make a successful delete look like it did nothing.
-    if (isSkillRecentlyDeleted(name)) return;
     const isSite = scope === AO_SCOPE_SITE;
-    const id = isSite && name in map ? `${name}-site` : name;
+    if (!isSite && isSkillRecentlyDeleted(name)) return;
+    // Skill names can't contain ':', so a site key never matches a bridge skill.
+    const id = isSite ? `${SITE_SKILL_KEY_PREFIX}${name}` : name;
     if (id in map) return;
-    map[id] = daResult.map[name] || '';
-    statuses[id] = daResult.statuses[name] || 'approved';
+    const daKey = isSite ? skillId : name;
+    map[id] = daResult.map[daKey] || '';
+    statuses[id] = daResult.statuses[daKey] || 'approved';
     scopes[id] = scope;
     descriptions[id] = description;
     displayNames[id] = displayName || name;
     lineCounts[id] = lineCount;
-    // A site entry's id is the DA skill id, not a Managed Agents id: never PUT/DELETE it.
-    if (skillId && !isSite) skillIds[id] = skillId;
+    // A site entry's id is the DA skill id, not a Managed Agents id: never send it to the bridge.
+    if (skillId && isSite) siteSkillDaIds[id] = skillId;
+    else if (skillId) skillIds[id] = skillId;
   });
   return {
-    map, statuses, scopes, descriptions, displayNames, lineCounts, skillIds,
+    map, statuses, scopes, descriptions, displayNames, lineCounts, skillIds, siteSkillDaIds,
   };
 }
 

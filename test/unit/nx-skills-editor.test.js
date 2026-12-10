@@ -184,15 +184,32 @@ describe('NxSkillsEditor._reload — CMA harness detection', () => {
     el._setStatus = (msg, type) => { el._lastStatus = { msg, type }; };
     el._confirm = async () => true;
     el._captureTriggerSelector = () => null;
-    el._skillScopes = { brand: 'site' };
-    el._skills = { brand: '# Brand' };
-    el._formSkillId = 'brand';
+    el._skillScopes = { 'site:brand': 'site' };
+    el._skills = { 'site:brand': '# Brand' };
+    el._formSkillId = 'site:brand';
     const before = calls.length;
     await el._onDeleteSkill();
-    await el._onEditSkill('brand');
+    await el._onEditSkill('site:brand');
     expect(calls.slice(before).some((c) => c.method === 'DELETE' || c.method === 'PUT')).to.be.false;
     expect(el._lastStatus.msg).to.match(/Site skills/);
-    expect(el._viewingSkillId).to.equal('brand');
+    expect(el._viewingSkillId).to.equal('site:brand');
+  });
+
+  it('a folder-based site skill with no body in the list loads its SKILL.md from DA, not the bridge', async () => {
+    const calls = stubFetch();
+    const el = makeEditor('ew-site-body', 'site-body');
+    el._skillScopes = { 'site:seo': 'site' };
+    el._siteSkillDaIds = { 'site:seo': 'seo' };
+    el._skills = {};
+    el._viewingSkillId = 'site:seo';
+    window.fetch = async (url, opts = {}) => {
+      calls.push({ u: String(url), method: opts.method || 'GET' });
+      if (String(url).includes('/.da/skills/seo/skill.md')) return { ok: true, status: 200, text: async () => '# SEO from folder' };
+      return { ok: false, status: 404, headers: new Headers(), json: async () => ({}), text: async () => '' };
+    };
+    await el._ensureSkillBody('site:seo');
+    expect(el._skills['site:seo']).to.equal('# SEO from folder');
+    expect(calls.some((c) => c.u.includes('claudebridge'))).to.be.false;
   });
 
 });
