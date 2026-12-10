@@ -12,13 +12,15 @@ import { loadBlockModel, resetBlockModelCache } from './models.js';
 import {
   normalizeBlockName, buildBlockFieldDefinitions, resolveBlockFields,
   processBlockOptions, normalizeForSlashMenu, sameTarget, targetKey, blockFieldStructure, EditorSession,
-  richProjection,
+  richProjection, richValue,
 } from './fields.js';
-import { richCapabilities } from './rich-html.js';
+import {
+  previewWarning, richCapabilities, richConfig, richtextSettings, withPreview,
+} from './rich-config.js';
 import {
   configureLibrary, loadBlockLibrary, loadBlockOptions, resetBlockLibraryCache,
   resetBlockOptionsCache, isMultiBlock, getMultiBlockTemplateRow,
-  getBlockFieldTemplate, getBlockVariantChoices,
+  getBlockFieldTemplate, getBlockVariantChoices, loadStylesheet,
 } from './library.js';
 import {
   splitTokens, hasToken, sameTokens, replaceTokens, validateValue, projectModelConditions,
@@ -115,6 +117,8 @@ export class EwBlockProperties extends LitElement {
     this._model = null;
     this._modelError = '';
     this._modelNotice = '';
+    this._richConfig = richConfig();
+    this._richWarning = '';
     this._blockOptions = null;
     this._siteSettings = null;
     this._fieldError = '';
@@ -949,17 +953,20 @@ export class EwBlockProperties extends LitElement {
       this._modelNotice = loaded?.notice ?? '';
       this._isMulti = multi;
       this._siteSettings = settings;
+      const richSettings = model ? withPreview(richtextSettings(settings), loadStylesheet) : richConfig();
+      this._richConfig = richSettings;
+      this._watchPreview(richSettings);
       if (model) {
         this._fieldDefinitions = [];
         this._generateFieldsContext = null;
         this._blockOptions = null;
         // Rich cells compare as one field, so saving rich text is not a structure change.
-        const cells = resolveModelFields(this._session.snapshot, model, { multi })
+        this._modelRichCells = resolveModelFields(this._session.snapshot, model, { multi })
           .filter((field) => field.type === 'richtext' && field.target)
           .map(({ target }) => ({
             type: 'richtext', rowIndex: target.rowIndex, cellIndex: target.cellIndex, multi,
           }));
-        this._session.rich = richProjection(cells);
+        this._session.rich = this._richContext();
         if (this._session.rich) await this._loadRich();
         if (loadId !== this._fieldLoadId || !this.isConnected) return;
       }
@@ -1116,7 +1123,11 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   get _fields() {
     if (this._model) {
+      const rich = this._richContext();
+      this._session.rich = rich;
       return resolveModelFields(this._session.snapshot, this._model, { multi: this._isMulti })
+        .map((field) => (field.type === 'richtext' && field.target
+          ? { ...field, ...richValue(field, rich) } : field))
         .map((field) => {
           if (!field.optionsKey || field.readOnly) return field;
           const { values, error } = namedOptions(this._siteSettings, field.optionsKey);
@@ -1269,7 +1280,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         type, target: edit.request.target, [property === 'href' ? 'href' : 'value']: value,
       });
       if (result && this.isConnected && this._connection === connection
-        && session.drafts.get(key) === draft && !session.acknowledge(edit, property, value)) {
+        && session.drafts.get(key) === draft && !session.acknowledge(edit, property, value, result.reply)) {
         this._setFieldError({ code: 'STALE_LIVE' });
       }
       this.requestUpdate();
@@ -1279,15 +1290,38 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     return pending;
   }
 
-  /** Loads the editor module on first use, so blocks without rich text never load ProseMirror. */
+  // The preview stylesheet only styles the editing surface, so fields are published before it arrives, and
+  // its failure is a warning beside an editor that keeps working, with its draft.
+  _watchPreview(settings) {
+    this._richWarning = '';
+    settings.sheet?.catch(() => {
+      if (this._richConfig !== settings) return;
+      this._richWarning = previewWarning(settings);
+      this.requestUpdate();
+    });
+  }
+
+  // The codec for the site's custom styles, once DA's modules have loaded.
+  get _richCodec() { return this._richCodecs?.(this._richConfig.styles); }
+
+  // The selected block's rich cells and, once loaded, the codec that reads them.
+  _richContext() {
+    const definitions = (this._model && this._modelRichCells) || [];
+    const inspectCell = this._richCodec?.inspectCell;
+    const projection = richProjection(definitions);
+    return projection && (inspectCell ? { ...projection, inspectCell } : projection);
+  }
+
+  // Loaded on first use, so blocks without rich text never load DA's parser.
   _loadRich() {
     if (this._richReady || this._richLoading) return this._richLoading;
     this._richError = '';
-    this._richLoading = Promise.all([import('./rich-text-schema.js'), import('./rich-text.js')]).then(([{ checkRichHtml }]) => {
-      this._checkRich = checkRichHtml;
+    const codecs = import('./rich/codec.js').then((module) => module.loadRichCodecs());
+    this._richLoading = Promise.all([codecs, import('./rich-text.js')]).then(([loaded]) => {
+      this._richCodecs = loaded;
       this._richReady = true;
     }, (error) => {
-      this._richError = `Unable to load the rich text editor: ${error.message}`;
+      this._richError = `The rich text editor is unavailable: ${error.message}`;
     }).finally(() => {
       this._richLoading = null;
       this.requestUpdate();
@@ -1301,11 +1335,17 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     return `${field?.target ? targetKey(field.target) : key}:value`;
   }
 
-  _richChange(key, value) {
+  _richChange(key, value, pendingBase) {
     const field = this._fields.find((entry) => entry.key === key);
     if (!field?.target || field.readOnly) return;
-    if (!this._session.drafts.has(this._richDraftKey(key)) && value === field.value) return;
-    this._session.drafts.get(this._session.draft(field, 'value', value)).rich = true;
+    const draft = this._session.drafts.get(this._richDraftKey(key));
+    // Text composed while a newer live value waited was built on the older one, so it is drafted against that.
+    const base = pendingBase ?? field.value;
+    if (value === (draft?.base ?? base)) {
+      if (draft) this._discardRich(key);
+      return;
+    }
+    this._session.drafts.get(this._session.draft({ ...field, value: base }, 'value', value)).rich = true;
     this.requestUpdate();
   }
 
@@ -1332,7 +1372,9 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
       if (!this.isConnected || this._connection !== connection
         || session.drafts.get(draftKey) !== draft
         || draft.saveGeneration !== generation || this._fieldErrorGeneration !== errorGeneration
-        || (OUT_OF_SYNC_ERRORS.has(this._fieldErrorCode) && this._fieldErrorCode !== 'STALE_LIVE')) return null;
+        || (OUT_OF_SYNC_ERRORS.has(this._fieldErrorCode) && this._fieldErrorCode !== 'STALE_LIVE')
+        // An unconfirmed write may have landed: only a newer live document can show what is there.
+        || (draft.unconfirmed !== undefined && draft.unconfirmed === session.snapshot?.revision)) return null;
       const field = this._fields.find((entry) => entry.key === key && !entry.readOnly);
       if (!field || this._disabled) {
         this._setFieldError({ code: 'STALE_LIVE' });
@@ -1345,10 +1387,20 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         this._setFieldError({ code: 'STALE_LIVE' });
         return null;
       }
-      const result = await this._apply(edit.request, { type: 'setCellHtml', target: edit.request.target, value });
-      if (result && this.isConnected && this._connection === connection
-        && session.drafts.get(draftKey) === draft && !session.acknowledge(edit, 'value', value)) {
-        this._setFieldError({ code: 'STALE_LIVE' });
+      const result = await this._apply(edit.request, {
+        type: 'setCellHtml', target: edit.request.target, value, styles: this._richConfig.styles,
+      });
+      const current = this.isConnected && this._connection === connection && session.drafts.get(draftKey) === draft;
+      // A write that certainly did not happen can be retried at once.
+      const unwritten = !result && (this._fieldErrorCode === 'BUSY' || this._fieldErrorUnsent);
+      if (current && !unwritten && !(result && session.acknowledgeRich(edit, result))) {
+        draft.unconfirmed = session.snapshot?.revision;
+        if (result) {
+          this._setFieldError({
+            code: 'UNCONFIRMED',
+            message: 'The page did not confirm this change. Wait for the page to update before saving again.',
+          });
+        }
       }
       this.requestUpdate();
       return result;
@@ -1380,29 +1432,38 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   _renderRichControl(field) {
-    const capabilities = richCapabilities(field.schema);
     const draft = this._session.drafts.get(this._richDraftKey(field.key));
     const dirty = !!draft && draft.value !== draft.base;
     const discard = html`<button type="button" class="nx-form-btn-secondary"
       @click=${() => this._discardRich(field.key)}>Discard changes</button>`;
-    if (capabilities.error) return html`<p class="nx-input-error-msg" role="alert">${capabilities.error}</p>`;
-    if (field.readOnly || !field.uses.every((use) => capabilities.allowed.has(use))
-      || (this._richReady && !this._checkRich(field.value).ok)) {
-      return html`<p>This content is read-only: it has formatting or elements the rich text editor can't edit here.</p>
+    // Loading and dependency state come first: until the codec runs, no cell is known to be lossy.
+    if (this._richError) return html`<p class="nx-input-error-msg" role="alert">${this._richError}</p>`;
+    if (!this._richReady) return html`<p>Loading editor…</p>`;
+    const policy = richCapabilities(field.schema, this._richConfig);
+    if (policy.error) return html`<p class="nx-input-error-msg" role="alert">${policy.error}</p>`;
+    if (field.readOnly) {
+      return html`<p>${field.reason || "This content is read-only: the rich text editor can't edit it here."}</p>
         ${dirty ? html`
           <p class="nx-input-error-msg" role="alert">This block changed on the canvas, so your unsaved changes can't be saved.</p>
           ${discard}` : nothing}`;
     }
-    if (this._richError) return html`<p class="nx-input-error-msg" role="alert">${this._richError}</p>`;
-    if (!this._richReady) return html`<p>Loading editor…</p>`;
-    const { help = '', default: value = '' } = field.schema;
+    const { help = '', default: value = '' } = field.schema ?? {};
     const target = `${this._richTarget}:${field.key}`;
     const description = [help, value && `Default: ${value}`].filter(Boolean);
+    const editorConfig = {
+      codec: this._richCodec,
+      target,
+      policy,
+      label: field.label,
+      description,
+      site: this._richConfig,
+    };
     return html`
+      ${this._richWarning ? html`<p class="ew-block-field-warning" role="status">${this._richWarning}</p>` : nothing}
       <ew-rich-text .value=${this._session.value(field, 'value')}
-        .config=${{ target, label: field.label, description, capabilities }}
+        .config=${editorConfig}
         .disabled=${this._disabled || this._documentBusy}
-        @ew-rich-text-change=${(event) => this._richChange(field.key, event.detail)}></ew-rich-text>
+        @ew-rich-text-change=${(event) => this._richChange(field.key, event.detail, event.target.pendingBase)}></ew-rich-text>
       <div>
         <button type="button" class="nx-form-btn-primary"
           ?disabled=${!dirty || this._disabled || this._documentBusy}
@@ -1414,6 +1475,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   _setFieldError(error, action) {
     this._fieldErrorGeneration += 1;
     this._fieldErrorCode = error.code || '';
+    this._fieldErrorUnsent = error.unsent === true;
     this._fieldError = OUT_OF_SYNC_ERRORS.has(error.code)
       ? `${error.code}: The document or selection changed. Discard changes to use the current values.`
       : `${error.code || action}: ${error.message}`;
@@ -1423,6 +1485,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const connection = this._connection;
     this._fieldError = '';
     this._fieldErrorCode = '';
+    this._fieldErrorUnsent = false;
     try {
       if (!this._actions?.[action]) throw new Error('This feature is unavailable with the standard SDK.');
       return await this._actions[action](...args);
