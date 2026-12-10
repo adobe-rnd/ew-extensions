@@ -57,8 +57,15 @@ elsewhere. The extension uses the first template whose fields metadata fits the
 selected block. If no template fits, it uses the first template that has fields
 metadata. If no template has fields metadata, it uses the first match.
 
+Templates are ranked by how well their fields fit the selected block (for
+repeating blocks, its first item): an exact fit, where every field is present and
+of the same kind, beats a partial fit with [optional fields](#optional-fields)
+missing, which beats a fit only by field position, which beats no fit. Among
+equally good fits, the first template wins.
+
 The extension rechecks the match when the selected block's structure changes,
-even if its name, variant, and position stay the same. For repeating blocks,
+even if its name, variant, and position stay the same. This includes a field
+changing kind, such as text becoming a heading or a link. For repeating blocks,
 the first item's structure determines the match. Ordinary content edits preserve
 the match unless empty image spacers change field matching. Hidden `IGNORE`
 fields still participate in template compatibility checks.
@@ -108,6 +115,56 @@ Use **IGNORE** as a label to hide a field while keeping its position. For exampl
 in a key/value row containing `Color` and `Green`, label the key cell `IGNORE`
 and the value cell `Color`. Do not remove the hidden field's position from the
 metadata, or later labels will no longer match the template.
+
+### Optional fields
+
+A cell may contain only some of the fields its template defines, as long as they
+appear in the template's order. The extension matches them to the template's
+fields by kind: image, list, heading, link, or other text. For example, with
+template fields **Heading**, **Subheading**, and **CTA**, a cell containing only a
+heading and a link shows **Heading** and **CTA** with their content, and shows
+**Subheading** as an empty field like any other.
+
+Fill in a missing field to add it: type text or a link (text or URL), upload an
+image, or add the first list item. The field is inserted at its position in the
+cell, using the library template's markup with your value instead of the
+template's sample content. A field that is quoted in the template is added inside
+a blockquote, joining an adjacent one or creating it; a field that is not quoted
+is added outside blockquotes, splitting one if needed. A link added with only a
+URL uses the URL as its text. Leaving a missing field empty changes nothing. An
+empty cell shows all of its template's fields empty, unless the template cell
+holds bare text without a paragraph.
+
+A missing field can be added only where the cell's fields would still match the
+same template fields afterwards. With template fields **Heading** (`h2`),
+**Subheading** (`h3`), and **CTA**, a cell containing only the CTA cannot take a
+subheading first, because a lone heading before the CTA matches **Heading**.
+Such a field is shown with its label but disabled; fill in **Heading** first and
+**Subheading** becomes editable.
+
+Text typed into a missing field is kept as a draft, like edits to other fields,
+while the canvas updates. If someone else adds that field, or the item changes,
+before your text is saved, your text is not written over theirs: the sidebar
+reports the conflict and keeps your draft until you discard it. This includes
+blocks of the same name being swapped or replaced while the selection stays in
+place.
+
+Clearing a text or link field removes its element from the cell, so no empty
+heading or paragraph remains, when the field is optional there: the cell's
+remaining fields must still match the same template fields after the removal. The
+field is then shown empty again. Otherwise, such as when removing the field would
+shift later fields to other labels, clearing leaves an empty element. A link is
+removed only when both its text and URL are empty. If you type into the field
+again before the removal is saved, your new text is saved instead; if you type
+while the removal is being saved, your text is kept as a draft of the now
+missing field. Text typed meanwhile into later fields of the same cell stays with
+those fields. If a collaborator reorders or replaces same-name blocks while the
+removal is saved, such drafts are reported as a conflict instead.
+
+When a cell has as many fields as the template, fields are matched by position,
+as before. If a cell's content cannot be matched in order, its fields are shown
+as not matching the block structure. Content beyond the template's fields is not
+shown.
 
 ### Repeating items
 
@@ -162,6 +219,7 @@ to another block updates the sidebar, and moving outside all blocks clears it.
 | Reorder repeating items | Drag an item by its header, or focus the item and press **Alt+ArrowUp** / **Alt+ArrowDown**. |
 | Edit lists | Change individual items, or use the list controls to add, delete, and reorder them. |
 | Replace an image | Click **Replace image** and choose a PNG, JPEG, GIF, or SVG file up to 20 MB. |
+| Add or remove an optional field | Fill in its empty field to add it, or clear it to remove it. See [Optional fields](#optional-fields). |
 
 Image uploads are stored with a unique filename in the document's media folder,
 so replacing an image does not overwrite an asset used elsewhere. Existing alt

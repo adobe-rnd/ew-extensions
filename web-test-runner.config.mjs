@@ -17,6 +17,12 @@ export default {
           ? ['--no-sandbox', '--disable-setuid-sandbox']
           : [],
       },
+      createPage: async ({ context }) => {
+        const page = await context.newPage();
+        const cdp = await page.target().createCDPSession();
+        await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+        return page;
+      },
     }),
   ],
   plugins: [importMapsPlugin({})],
@@ -33,6 +39,9 @@ export default {
               "da-lit": "/test/mocks/lit-stub.js"
             },
             "scopes": {
+              "/tools/block-editor/block-editor.js?lit/": {
+                "da-lit": "/test/mocks/da-lit.js"
+              },
               "/tools/block-editor/": {
                 "https://da.live/nx/utils/sdk.js": "/test/unit/block-editor/fixtures/utils/sdk.js",
                 "https://da.live/nx2/scripts/nx.js": "/test/unit/block-editor/fixtures/scripts/nx.js",

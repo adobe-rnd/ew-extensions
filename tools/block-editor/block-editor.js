@@ -1,4 +1,6 @@
-import { LitElement, html, nothing } from 'da-lit';
+import {
+  LitElement, html, nothing, repeat,
+} from 'da-lit';
 import DA_SDK from 'https://da.live/nx/utils/sdk.js';
 import { setConfig } from 'https://da.live/nx2/scripts/nx.js';
 import {
@@ -47,6 +49,7 @@ export class EwBlockProperties extends LitElement {
     _variantOptions: { state: true },
     _isMulti: { state: true },
     _multiTemplateRow: { state: true },
+    _templateTable: { state: true },
     _itemCount: { state: true },
     _itemTable: { state: true },
     _expandedItems: { state: true },
@@ -74,6 +77,7 @@ export class EwBlockProperties extends LitElement {
     this._variantOptions = [];
     this._isMulti = false;
     this._multiTemplateRow = null;
+    this._templateTable = null;
     this._fieldDefinitions = [];
     this._blockOptions = null;
     this._fieldError = '';
@@ -158,9 +162,13 @@ export class EwBlockProperties extends LitElement {
   }
 
   _chooseImage(field, event) {
-    const request = this._captureField(field);
+    const insert = field.absent && !this._documentBusy && this._insertTarget(field);
+    const request = field.absent
+      ? insert && { ...this._session.capture(this._itemTable.target), insert }
+      : this._captureField(field);
     if (!request) return;
     this._imageUploadTarget = request;
+    this._imageUploadSlot = field.slot;
     const input = event.currentTarget.closest('.ew-block-field').querySelector('input[type="file"]');
     input.value = '';
     input.click();
@@ -170,6 +178,7 @@ export class EwBlockProperties extends LitElement {
     const file = event.target.files?.[0];
     event.target.value = '';
     const request = this._imageUploadTarget;
+    const slot = this._imageUploadSlot;
     this._imageUploadTarget = null;
     if (!file) return;
     if (!request || !this._isFieldTargetCurrent(request)) {
@@ -192,9 +201,17 @@ export class EwBlockProperties extends LitElement {
         this._fieldError = 'The document or selected image changed during upload. Choose the intended image again.';
         return;
       }
-      await this._run('applyChanges', {
-        ...request, changes: [{ type: 'setImage', target: request.target, src: uploaded.src }],
+      const session = this._session;
+      const before = session.snapshot;
+      const applied = await this._run('applyChanges', {
+        ...request,
+        changes: [request.insert
+          ? { type: 'insertField', ...request.insert, property: 'src', value: uploaded.src }
+          : { type: 'setImage', target: request.target, src: uploaded.src }],
       });
+      if (applied && request.insert && this.isConnected && this._connection === connection) {
+        session.acknowledgeInsertion(before, this._fields.find((entry) => entry.slot === slot), request.target);
+      }
     })();
     this._documentOperation = operation;
     try {
@@ -207,7 +224,75 @@ export class EwBlockProperties extends LitElement {
     }
   }
 
+  async _settleDocument(connection) {
+    while (this.isConnected && this._connection === connection && this._documentOperation) {
+      // eslint-disable-next-line no-await-in-loop
+      await this._documentOperation;
+    }
+  }
+
+  _insertTarget(field) {
+    if (this._disabled || !this._itemTable || !field.absent || !field.insert
+      || !field.templateTarget || !this._templateTable) return null;
+    return {
+      target: { ...this._itemTable.target, ...field.insert },
+      template: this._templateTable,
+      source: field.templateTarget,
+    };
+  }
+
+  _insertValue(field, property, value, type) {
+    const session = this._session;
+    const slot = session.slotDraft(field, property);
+    if (!String(value ?? '').trim()) {
+      if (slot) session.drafts.delete(slot);
+      return null;
+    }
+    if (field.absent && !this._insertTarget(field)) return null;
+    const key = session.draft(field, property, value);
+    const draft = session.drafts.get(key);
+    const connection = this._connection;
+    const errorGeneration = this._fieldErrorGeneration;
+    const atSlot = () => this._fields.find((entry) => entry.slot === field.slot);
+    const pending = this._fieldWriteQueue.then(async () => {
+      await this._settleDocument(connection);
+      if (!this.isConnected || this._connection !== connection || this._session !== session
+        || this._fieldErrorGeneration !== errorGeneration
+        || OUT_OF_SYNC_ERRORS.has(this._fieldErrorCode)) return null;
+      if (session.drafts.get(key) !== draft) {
+        const current = atSlot();
+        if (draft.moved && session.drafts.get(draft.moved) === draft
+          && current?.target && !current.readOnly) this._commitValue(current, property, value, type);
+        return null;
+      }
+      const current = atSlot();
+      const insert = current?.absent && session.slotCurrent(draft) && this._insertTarget(current);
+      if (!insert) {
+        this._setFieldError({ code: 'STALE_LIVE' });
+        this.requestUpdate();
+        return null;
+      }
+      const before = session.snapshot;
+      const result = await this._apply(session.capture(this._itemTable.target), {
+        type: 'insertField', ...insert, property, value,
+      });
+      if (result && this.isConnected && this._connection === connection
+        && session.drafts.get(key) === draft
+        && !session.acknowledgeInsert(key, before, atSlot(), property, value)) {
+        this._setFieldError({ code: 'STALE_LIVE' });
+      }
+      this.requestUpdate();
+      return result;
+    });
+    this._fieldWriteQueue = pending;
+    return pending;
+  }
+
   _changeList(field, from, to) {
+    if (field.absent) {
+      if (from === null) this._insertValue(field, 'value', 'New item');
+      return;
+    }
     const target = this._captureField(field);
     if (!target) return;
     if (from !== null && (from < 0 || from >= field.items.length)) return;
@@ -218,6 +303,8 @@ export class EwBlockProperties extends LitElement {
 
   _renderTextField(field, disabled) {
     const id = `ew-block-field-${field.key}`;
+    const current = (property) => this._session.value(field, property);
+    const draft = (property, next) => this._session.draft(field, property, next);
     let control;
     if (field.values?.length) {
       control = html`
@@ -226,22 +313,22 @@ export class EwBlockProperties extends LitElement {
           ?inert=${disabled || field.readOnly}
           aria-disabled=${disabled || field.readOnly}
           .items=${field.values.map(({ title, value }) => ({ label: title, value }))}
-          .value=${this._session.value(field, 'value')}
+          .value=${current('value')}
           .labelOverride=${field.values.some(({ value }) => value === field.value) ? '' : field.value}
-          @focusin=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
+          @focusin=${() => draft('value', current('value'))}
           @change=${(e) => this._commitText(field, e.detail.value)}></nx-picker>`;
     } else if (field.multiline) {
       control = html`
-        <textarea id=${id} class="nx-input ew-block-textarea" rows="4" .value=${this._session.value(field, 'value')}
+        <textarea id=${id} class="nx-input ew-block-textarea" rows="4" .value=${current('value')}
           ?readonly=${disabled || field.readOnly}
-          @focus=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
-          @input=${(e) => this._session.draft(field, 'value', e.target.value)}
+          @focus=${() => draft('value', current('value'))}
+          @input=${(e) => draft('value', e.target.value)}
           @blur=${(e) => this._commitText(field, e.target.value)}></textarea>`;
     } else {
-      control = html`<input id=${id} class="nx-input" type="text" .value=${this._session.value(field, 'value')}
+      control = html`<input id=${id} class="nx-input" type="text" .value=${current('value')}
         ?readonly=${disabled || field.readOnly}
-        @focus=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
-        @input=${(e) => this._session.draft(field, 'value', e.target.value)}
+        @focus=${() => draft('value', current('value'))}
+        @input=${(e) => draft('value', e.target.value)}
         @blur=${(e) => this._commitText(field, e.target.value)}>`;
     }
     return html`
@@ -249,10 +336,10 @@ export class EwBlockProperties extends LitElement {
       ${control}
       ${field.href !== undefined ? html`
         <label for="${id}-url">URL</label>
-        <input id="${id}-url" class="nx-input" type="url" .value=${this._session.value(field, 'href')}
+        <input id="${id}-url" class="nx-input" type="url" .value=${current('href')}
           ?readonly=${disabled || field.readOnly}
-          @focus=${() => this._session.draft(field, 'href', this._session.value(field, 'href'))}
-          @input=${(e) => this._session.draft(field, 'href', e.target.value)}
+          @focus=${() => draft('href', current('href'))}
+          @input=${(e) => draft('href', e.target.value)}
           @blur=${(e) => this._commitLink(field, e.target.value)}>
       ` : nothing}`;
   }
@@ -609,8 +696,11 @@ export class EwBlockProperties extends LitElement {
                   @keydown=${(e) => e.stopPropagation()}
                   @dragstart=${(e) => e.stopPropagation()}
                   @dragend=${(e) => e.stopPropagation()}>
-                  ${fields.filter((field) => field.itemIndex === index)
-                    .map((field) => this._renderField(field))}
+                  ${repeat(
+                    fields.filter((field) => field.itemIndex === index),
+                    (field) => field.slot,
+                    (field) => this._renderField(field),
+                  )}
                 </div>
               ` : nothing}
             </li>` : nothing}`)}
@@ -622,6 +712,7 @@ export class EwBlockProperties extends LitElement {
     const loadId = (this._fieldLoadId ?? 0) + 1;
     this._fieldLoadId = loadId;
     this._multiTemplateRow = null;
+    this._templateTable = null;
     this._libraryError = '';
     this._clearDragState();
     if (!keep) {
@@ -647,6 +738,7 @@ export class EwBlockProperties extends LitElement {
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
       this._isMulti = multi;
       this._multiTemplateRow = row;
+      this._templateTable = match?.item.dom.outerHTML ?? null;
       this._blockOptions = processBlockOptions(options);
       if (!match && warnings.some((warning) => (
         normalizeBlockName(warning.name) === normalizeBlockName(name)
@@ -822,6 +914,9 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   async _commitValue(field, property, value, type) {
+    if (field.absent || this._session.slotDraft(field, property)) {
+      return this._insertValue(field, property, value, type);
+    }
     if (this._disabled || !field.target || field.readOnly) return null;
     const session = this._session;
     const connection = this._connection;
@@ -829,15 +924,20 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const key = session.draft(field, property, value);
     const draft = session.drafts.get(key);
     const pending = this._fieldWriteQueue.then(async () => {
-      while (this.isConnected && this._connection === connection && this._documentOperation) {
-        // eslint-disable-next-line no-await-in-loop
-        await this._documentOperation;
-      }
+      await this._settleDocument(connection);
       if (!this.isConnected || this._connection !== connection
-        || this._session !== session || session.drafts.get(key) !== draft
+        || this._session !== session
         || this._fieldErrorGeneration !== errorGeneration
         || OUT_OF_SYNC_ERRORS.has(this._fieldErrorCode)) return null;
-      const edit = session.edit(field, property, value);
+      if (session.drafts.get(key) !== draft) {
+        const current = field.slot !== undefined && this._fields.find((entry) => entry.slot === field.slot);
+        if (draft.moved && session.drafts.get(draft.moved) === draft
+          && current && !current.readOnly) this._commitValue(current, property, value, type);
+        return null;
+      }
+      const empty = (entry) => !String(entry ?? '').trim();
+      const text = empty(value) && !empty(draft.value) ? draft.value : value;
+      const edit = session.edit(field, property, text);
       if (!edit) return null;
       const current = this._fields.flatMap((entry) => [entry, ...(entry.items || [])])
         .find((entry) => entry.key === field.key && !entry.readOnly);
@@ -845,11 +945,15 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         this._setFieldError({ code: 'STALE_LIVE' });
         return null;
       }
-      const result = await this._apply(edit.request, {
-        type, target: edit.request.target, [property === 'href' ? 'href' : 'value']: value,
-      });
-      if (result && this.isConnected && this._connection === connection
-        && session.drafts.get(key) === draft && !session.acknowledge(edit, property, value)) {
+      const remove = current.removable && empty(text)
+        && empty(property === 'href' ? current.value : current.href);
+      const result = await this._apply(edit.request, remove
+        ? { type: 'removeField', target: edit.request.target }
+        : { type, target: edit.request.target, [property === 'href' ? 'href' : 'value']: text });
+      if (result && remove && session.drafts.get(key) === draft) {
+        session.acknowledgeRemoval(key, current);
+      } else if (result && this.isConnected && this._connection === connection
+        && session.drafts.get(key) === draft && !session.acknowledge(edit, property, text)) {
         this._setFieldError({ code: 'STALE_LIVE' });
       }
       this.requestUpdate();
@@ -902,7 +1006,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   _renderField(field) {
-    const disabled = this._disabled || this._documentBusy || !field.target || field.readOnly;
+    const disabled = this._disabled || this._documentBusy
+      || (field.absent ? !this._insertTarget(field) : !field.target || field.readOnly);
     let control = nothing;
     if (field.type === 'text') control = this._renderTextField(field, disabled);
     if (field.type === 'list') control = this._renderListField(field, disabled);
@@ -951,7 +1056,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
           ${this._refreshingLibrary ? 'Refreshing...' : 'Refresh'}
         </button>
       ` : nothing}
-      ${this._isMulti ? nothing : this._fields.map((field) => this._renderField(field))}
+      ${this._isMulti ? nothing : repeat(this._fields, (field) => field.slot, (field) => this._renderField(field))}
       ${this._libraryError ? html`<p class="nx-input-error-msg" role="alert">${this._libraryError}</p>` : nothing}
       ${this._renderEditError()}`;
   }

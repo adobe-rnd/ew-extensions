@@ -210,6 +210,59 @@ describe('block editor library parsing', () => {
     expect(fields.map((field) => field.label)).to.deep.equal(['Title', 'Image']);
     expect(fields.every((field) => !field.error)).to.equal(true);
   });
+  describe('optional field template ranking', () => {
+    const heroMetadata = (labels) => `<div class="library-metadata"><div><div>fields</div><div><table>
+      <tr><td colspan="2">Fields</td></tr><tr><td><p>Image</p></td><td>${labels}</td></tr>
+    </table></div></div></div>`;
+    const full = (path) => ({
+      path,
+      loadVariants: Promise.resolve(parseVariants(`<main><div>
+        <div class="slideshow-hero"><div><div>${picture}</div><div><h1>Heading</h1><p>Subheading</p><p><strong><a href="/cta">CTA</a></strong></p></div></div></div>
+        ${heroMetadata('<p>Heading</p><p>Subheading</p><p>CTA</p>')}
+      </div></main>`, `https://example.com${path}`)),
+    });
+    const short = (path) => ({
+      path,
+      loadVariants: Promise.resolve(parseVariants(`<main><div>
+        <div class="slideshow-hero"><div><div>${picture}</div><div><h1>Heading</h1></div></div></div>
+        ${heroMetadata('<p>Heading</p>')}
+      </div></main>`, `https://example.com${path}`)),
+    });
+    const item = (content) => describeBlock({
+      html: `<table><tr><td colspan="2">slideshow-hero</td></tr><tr><td>${picture}</td><td>${content}</td></tr></table>`,
+    });
+    const pick = (blocks, block) => getBlockFieldTemplate(blocks, 'slideshow hero', '', describer, { block, multi: true });
+    const orders = [['/full', '/short'], ['/short', '/full']];
+
+    orders.forEach(([first, second]) => it(`prefers an exact fit over a partial fit (${first} first)`, async () => {
+      const blocks = [first, second].map((path) => (path === '/full' ? full(path) : short(path)));
+      const exactShort = await pick(blocks, item('<h1>CHRISTOPHER BELL</h1>'));
+      expect(exactShort.path).to.equal('/short');
+      const exactFull = await pick(blocks, item('<h1>A</h1><p>B</p><p><strong><a href="/c">C</a></strong></p>'));
+      expect(exactFull.path).to.equal('/full');
+    }));
+    orders.forEach(([first, second]) => it(`prefers an in-order partial fit over a positional fit of another kind (${first} first)`, async () => {
+      const blocks = [first, second].map((path) => (path === '/full' ? full(path) : short(path)));
+      const matched = await pick(blocks, item('<p><strong><a href="/more">READ MORE</a></strong></p>'));
+      expect(matched.path).to.equal('/full');
+      const fields = resolveBlockFields(item('<p><strong><a href="/more">READ MORE</a></strong></p>'),
+        buildBlockFieldDefinitions(matched, { multi: true }));
+      expect(fields.map((field) => [field.label, !!field.absent, field.error])).to.deep.equal([
+        ['Image', false, ''], ['Heading', true, ''], ['Subheading', true, ''], ['CTA', false, ''],
+      ]);
+    }));
+    it('still prefers a partial fit over a template that does not fit', async () => {
+      const mismatch = {
+        path: '/list',
+        loadVariants: Promise.resolve(parseVariants(`<main><div>
+          <div class="slideshow-hero"><div><div>${picture}</div><div><ul><li>One</li></ul></div></div></div>
+          ${heroMetadata('<p>List</p>')}
+        </div></main>`, 'https://example.com/list')),
+      };
+      const matched = await pick([mismatch, full('/full')], item('<h1>Only heading</h1>'));
+      expect(matched.path).to.equal('/full');
+    });
+  });
   for (const partial of [false, true]) {
     it(`checks ${partial ? 'partly' : 'fully'} ignored fields when ranking duplicates`, async () => {
       const title = partial ? '<p>Title</p>' : '';

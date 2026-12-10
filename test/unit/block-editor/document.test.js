@@ -1,6 +1,6 @@
 import { expect } from '@esm-bundle/chai';
 import { createDocumentActions, describeBlock, MAX_IMAGE_BYTES } from '../../../tools/block-editor/document.js';
-import { EditorSession } from '../../../tools/block-editor/fields.js';
+import { EditorSession, buildBlockFieldDefinitions, resolveBlockFields } from '../../../tools/block-editor/fields.js';
 import { configureLibrary, loadBlockLibrary, resetBlockLibraryCache } from '../../../tools/block-editor/library.js';
 
 describe('block editor live HTML replacement adapter', () => {
@@ -446,6 +446,255 @@ describe('block editor live HTML replacement adapter', () => {
     expect(block.rows[0].cells[0].fields.map((field) => field.readOnly)).to.deep.equal([true, false]);
     const ambiguous = describeBlock({ html: '<table><tr><td>Hero</td></tr><tr><td><p>Caption<img src="/one.png"></p><p><img src="/one.png"><img src="/two.png"></p></td></tr></table>' });
     expect(ambiguous.rows[0].cells[0].fields.every((field) => field.readOnly)).to.equal(true);
+  });
+  it('inserts an absent field filled with the author value before or after its aligned neighbour', async () => {
+    const template = `<table><tr><td colspan="2">hero</td></tr><tr><td><picture><img src="/t.png"></picture></td><td><h1>Heading</h1><p>Subheading</p><p><strong><a href="/cta">CTA</a></strong></p></td></tr></table>`;
+    live = `<main><div><div class="hero"><div><div><picture><img src="/a.png"></picture></div><div><p><strong><a href="/more">READ MORE</a></strong></p></div></div></div></div></main>`;
+    select();
+    const source = (fieldIndex) => ({ rowIndex: 0, cellIndex: 1, fieldIndex });
+    const insert = (position, fieldIndex, value, extra = {}) => apply({
+      type: 'insertField', target: target({ cellIndex: 1, position, ...extra }), template, source: source(fieldIndex), property: 'value', value,
+    });
+    await insert('before', 0, 'My title');
+    expect(live).to.include('<div><h1>My title</h1><p><strong><a href="/more">READ MORE</a></strong></p></div>');
+    await insert('after', 1, 'Line one\nLine two');
+    expect(live).to.include('<div><h1>My title</h1><p>Line one<br>Line two</p><p><strong><a href="/more">READ MORE</a></strong></p></div>');
+    expect(live).not.to.include('Heading').and.not.to.include('Subheading');
+    await expectError(insert('after', 1, 'X', { fieldIndex: 9 }), 'INVALID_CHANGE');
+    await expectError(insert('after', 9, 'X'), 'INVALID_CHANGE');
+    await expectError(insert('after', 1, ''), 'INVALID_CHANGE');
+    await expectError(insert('after', 1, '  '), 'INVALID_CHANGE');
+  });
+  it('inserts an absent link with the author text only or with the URL as its text', async () => {
+    const template = '<table><tr><td>hero</td></tr><tr><td><h1>Heading</h1><p><strong><a href="/cta" title="Sample">CTA</a></strong></p></td></tr></table>';
+    const source = { rowIndex: 0, cellIndex: 0, fieldIndex: 1 };
+    const insert = (property, value) => {
+      live = '<main><div><div class="hero"><div><div><h1>Title</h1></div></div></div></div></main>';
+      select();
+      return apply({
+        type: 'insertField', target: target({ position: 'after' }), template, source, property, value,
+      });
+    };
+    await insert('value', 'Shop now');
+    expect(live).to.include('<h1>Title</h1><p><strong><a href="" title="Sample">Shop now</a></strong></p>');
+    await insert('href', '/shop');
+    expect(live).to.include('<h1>Title</h1><p><strong><a href="/shop" title="Sample">/shop</a></strong></p>');
+    await expectError(insert('href', 'javascript:alert(1)'), 'INVALID_CHANGE');
+    const plain = '<table><tr><td>hero</td></tr><tr><td><h1>Heading</h1><p>Body</p></td></tr></table>';
+    live = '<main><div><div class="hero"><div><div><h1>Title</h1></div></div></div></div></main>';
+    select();
+    await expectError(apply({
+      type: 'insertField', target: target({ position: 'after' }), template: plain, source, property: 'href', value: '/x',
+    }), 'INVALID_CHANGE');
+  });
+  it('inserts an absent field into an empty cell', async () => {
+    const template = '<table><tr><td>hero</td></tr><tr><td><h1>Heading</h1><p>Body</p></td></tr></table>';
+    live = '<main><div><div class="hero"><div><div></div></div></div></div></main>';
+    select();
+    await apply({
+      type: 'insertField', target: target({ position: 'append' }), template, source: { rowIndex: 0, cellIndex: 0, fieldIndex: 1 }, property: 'value', value: 'Typed',
+    });
+    expect(live).to.include('<div class="hero"><div><div><p>Typed</p></div></div></div>');
+  });
+  it('inserts each kind of single template field into an empty live cell with the author value', async () => {
+    const fields = document.createElement('table');
+    fields.innerHTML = '<tr><td>Fields</td></tr><tr><td><p>Field</p></td></tr>';
+    const kinds = [
+      ['<picture><source srcset="/t.webp" type="image/webp"><img src="/t.png" alt="Sample" srcset="/t2.png 2x" width="10"></picture>', 'src', './media_new.png',
+        '<picture><source srcset="./media_new.png"><img src="./media_new.png" alt=""></picture>'],
+      ['<h2>Heading</h2>', 'value', 'Typed', '<h2>Typed</h2>'],
+      ['<ul><li><strong>One</strong></li><li>Two</li></ul>', 'value', 'New item', '<ul><li>New item</li></ul>'],
+      ['<p><a href="/cta">CTA</a></p>', 'value', 'Go', '<p><a href="">Go</a></p>'],
+    ];
+    for (const [content, property, value, expected] of kinds) {
+      const template = `<table><tr><td>hero</td></tr><tr><td>${content}</td></tr></table>`;
+      live = '<main><div><div class="hero"><div><div></div></div></div></div></main>';
+      select();
+      const [field] = resolveBlockFields(latest().blocks[0], buildBlockFieldDefinitions({ template: describeBlock({ html: template }), item: { fields } }));
+      await apply({
+        type: 'insertField', target: { ...latest().selectedBlock, ...field.insert }, template, source: field.templateTarget, property, value,
+      });
+      expect(live).to.include(`<div class="hero"><div><div>${expected}</div></div></div>`);
+    }
+    const template = '<table><tr><td>hero</td></tr><tr><td><h2>Heading</h2></td></tr></table>';
+    await expectError(apply({
+      type: 'insertField', target: target({ position: 'append' }), template, source: { rowIndex: 0, cellIndex: 0, fieldIndex: 0 }, property: 'src', value: './media_x.png',
+    }), 'INVALID_CHANGE');
+  });
+  describe('inserting absent fields across blockquote boundaries', () => {
+    const addField = async (template, labels, cell, label, value = 'New') => {
+      const fields = document.createElement('table');
+      fields.innerHTML = `<tr><td>Fields</td></tr><tr><td>${labels.map((entry) => `<p>${entry}</p>`).join('')}</td></tr>`;
+      live = `<main><div><div class="quote"><div><div>${cell}</div></div></div></div></main>`;
+      select();
+      const match = { template: describeBlock({ html: template }), item: { fields } };
+      const field = resolveBlockFields(latest().blocks[0], buildBlockFieldDefinitions(match))
+        .find((entry) => entry.label === label);
+      expect(field.absent).to.equal(true);
+      await apply({
+        type: 'insertField', target: { ...latest().selectedBlock, ...field.insert }, template, source: field.templateTarget, property: 'value', value,
+      });
+      return live.match(/<div class="quote"><div><div>(.*)<\/div><\/div><\/div><\/div><\/main>/)[1];
+    };
+    const quoted = '<table><tr><td>quote</td></tr><tr><td><blockquote><p>Quote</p></blockquote><h2>Heading</h2><p><a href="/cta">CTA</a></p></td></tr></table>';
+    const labels = ['Quote', 'Heading', 'CTA'];
+
+    it('inserts a field after a preceding blockquote, outside it', async () => {
+      expect(await addField(quoted, labels, '<blockquote><p>Said</p></blockquote><p><a href="/go">Go</a></p>', 'Heading'))
+        .to.equal('<blockquote><p>Said</p></blockquote><h2>New</h2><p><a href="/go">Go</a></p>');
+    });
+    it('inserts a field before a following blockquote, outside it', async () => {
+      const template = '<table><tr><td>quote</td></tr><tr><td><h2>Heading</h2><blockquote><p>Quote</p></blockquote></td></tr></table>';
+      expect(await addField(template, ['Heading', 'Quote'], '<blockquote><p>Said</p></blockquote>', 'Heading'))
+        .to.equal('<h2>New</h2><blockquote><p>Said</p></blockquote>');
+    });
+    it('splits a blockquote when an unquoted field belongs between quoted fields', async () => {
+      const template = '<table><tr><td>quote</td></tr><tr><td><blockquote><p>One</p></blockquote><h2>Heading</h2><blockquote><p>Two</p></blockquote></td></tr></table>';
+      expect(await addField(template, ['One', 'Heading', 'Two'], '<blockquote><p>A</p><p>B</p></blockquote>', 'Heading'))
+        .to.equal('<blockquote><p>A</p></blockquote><h2>New</h2><blockquote><p>B</p></blockquote>');
+    });
+    it('creates the blockquote wrapper for a quoted field', async () => {
+      expect(await addField(quoted, labels, '<h2>Title</h2><p><a href="/go">Go</a></p>', 'Quote'))
+        .to.equal('<blockquote><p>New</p></blockquote><h2>Title</h2><p><a href="/go">Go</a></p>');
+      const template = '<table><tr><td>quote</td></tr><tr><td><h2>Heading</h2><blockquote><p>Quote</p></blockquote></td></tr></table>';
+      expect(await addField(template, ['Heading', 'Quote'], '<h2>Title</h2>', 'Quote'))
+        .to.equal('<h2>Title</h2><blockquote><p>New</p></blockquote>');
+      expect(await addField(template, ['Heading', 'Quote'], '', 'Quote'))
+        .to.equal('<blockquote><p>New</p></blockquote>');
+    });
+    it('inserts a quoted field into the adjacent or neighbouring blockquote', async () => {
+      const template = '<table><tr><td>quote</td></tr><tr><td><h2>Heading</h2><blockquote><h3>Sub</h3><p>Body</p></blockquote></td></tr></table>';
+      const fieldLabels = ['Heading', 'Sub', 'Body'];
+      expect(await addField(template, fieldLabels, '<h2>Title</h2><blockquote><p>B</p></blockquote>', 'Sub'))
+        .to.equal('<h2>Title</h2><blockquote><h3>New</h3><p>B</p></blockquote>');
+      expect(await addField(template, fieldLabels, '<h2>Title</h2><blockquote><h3>S</h3></blockquote>', 'Body'))
+        .to.equal('<h2>Title</h2><blockquote><h3>S</h3><p>New</p></blockquote>');
+    });
+  });
+  describe('removing cleared optional fields', () => {
+    const remove = async (cell, fieldIndex) => {
+      live = `<main><div><div class="quote"><div><div>${cell}</div></div></div></div></main>`;
+      select();
+      await apply({ type: 'removeField', target: target({ fieldIndex }) });
+      return live.match(/<div class="quote"><div><div>(.*)<\/div><\/div><\/div><\/div><\/main>/)[1];
+    };
+    it('removes the element so no empty paragraph or heading remains', async () => {
+      expect(await remove('<h2></h2><p>Body</p>', 0)).to.equal('<p>Body</p>');
+      expect(await remove('<h2>Title</h2><p></p>', 1)).to.equal('<h2>Title</h2>');
+      expect(await remove('<p></p>', 0)).to.equal('');
+    });
+    it('removes an emptied blockquote and rejoins blockquotes split by the removed field', async () => {
+      expect(await remove('<h2>Title</h2><blockquote><p></p></blockquote>', 1)).to.equal('<h2>Title</h2>');
+      expect(await remove('<blockquote><h3>S</h3><p></p></blockquote>', 1)).to.equal('<blockquote><h3>S</h3></blockquote>');
+      expect(await remove('<blockquote><p>A</p></blockquote><h2></h2><blockquote><p>B</p></blockquote>', 1))
+        .to.equal('<blockquote><p>A</p><p>B</p></blockquote>');
+    });
+    it('rejects removing list items, images, bare cells and missing fields', async () => {
+      await expectError(remove('<ul><li>One</li></ul>', 0), 'INVALID_CHANGE');
+      await expectError(remove('<picture><img src="/a.png"></picture>', 0), 'INVALID_CHANGE');
+      await expectError(remove('Bare', 0), 'INVALID_CHANGE');
+      await expectError(remove('<p>One</p>', 3), 'INVALID_CHANGE');
+      live = '<main><div><div class="quote"><div><div><ul><li>One</li></ul></div></div></div></div></main>';
+      select();
+      await expectError(apply({ type: 'removeField', target: target({ itemIndex: 0 }) }), 'INVALID_CHANGE');
+    });
+  });
+  it('resolves an inserted field as present and as absent again after removing it', async () => {
+    const template = '<table><tr><td>hero</td></tr><tr><td><h1>Heading</h1><p>Subheading</p><p><a href="/cta">CTA</a></p></td></tr></table>';
+    const fields = document.createElement('table');
+    fields.innerHTML = '<tr><td>Fields</td></tr><tr><td><p>Heading</p><p>Subheading</p><p>CTA</p></td></tr>';
+    const definitions = buildBlockFieldDefinitions({ template: describeBlock({ html: template }), item: { fields } });
+    const resolve = () => resolveBlockFields(latest().blocks[0], definitions);
+    live = '<main><div><div class="hero"><div><div><h1>Title</h1><p><a href="/go">Go</a></p></div></div></div></div></main>';
+    select();
+    const absent = resolve()[1];
+    expect(absent).to.include({ absent: true, value: '' });
+    await apply({
+      type: 'insertField', target: { ...latest().selectedBlock, ...absent.insert }, template, source: absent.templateTarget, property: 'value', value: 'Typed',
+    });
+    const present = resolve()[1];
+    expect(present).to.include({ value: 'Typed', removable: true, error: '' });
+    expect(present.absent).to.equal(undefined);
+    await apply({ type: 'removeField', target: present.target });
+    expect(live).to.include('<div><h1>Title</h1><p><a href="/go">Go</a></p></div>');
+    expect(resolve().map((field) => [field.value, !!field.absent])).to.deep.equal([['Title', false], ['', true], ['Go', false]]);
+  });
+  describe('inserting optional fields among repeated kinds', () => {
+    const state = (field) => {
+      if (!field.absent) return field.href && !field.value ? field.href : field.value;
+      return field.insert ? 'insertable' : 'disabled';
+    };
+    const cases = [
+      ['headings', '<h2>Heading</h2><h3>Subheading</h3><p><a href="/cta">CTA</a></p>', '<p><a href="/go">Go</a></p>',
+        [['Heading', 'value', 'Title'], ['Subheading', 'value', 'Sub']],
+        [
+          [['Heading', 'insertable'], ['Subheading', 'disabled'], ['CTA', 'Go']],
+          [['Heading', 'Title'], ['Subheading', 'insertable'], ['CTA', 'Go']],
+          [['Heading', 'Title'], ['Subheading', 'Sub'], ['CTA', 'Go']],
+        ]],
+      ['text', '<p>Intro</p><p>Body</p><p><a href="/cta">CTA</a></p>', '<p><a href="/go">Go</a></p>',
+        [['Intro', 'value', 'First'], ['Body', 'value', 'Second']],
+        [
+          [['Intro', 'insertable'], ['Body', 'disabled'], ['CTA', 'Go']],
+          [['Intro', 'First'], ['Body', 'insertable'], ['CTA', 'Go']],
+          [['Intro', 'First'], ['Body', 'Second'], ['CTA', 'Go']],
+        ]],
+      ['links', '<h2>Heading</h2><p><a href="/a">Primary</a></p><p><a href="/b">Secondary</a></p>', '<h2>Hi</h2>',
+        [['Primary', 'href', '/one'], ['Secondary', 'href', '/two']],
+        [
+          [['Heading', 'Hi'], ['Primary', 'insertable'], ['Secondary', 'disabled']],
+          [['Heading', 'Hi'], ['Primary', '/one'], ['Secondary', 'insertable']],
+          [['Heading', 'Hi'], ['Primary', '/one'], ['Secondary', '/two']],
+        ]],
+      ['images', '<picture><img src="/a.png"></picture><picture><img src="/b.png"></picture><p>Caption</p>', '<p>Cap</p>',
+        [['First image', 'src', './media_one.png'], ['Second image', 'src', './media_two.png']],
+        [
+          [['First image', 'insertable'], ['Second image', 'disabled'], ['Caption', 'Cap']],
+          [['First image', './media_one.png'], ['Second image', 'insertable'], ['Caption', 'Cap']],
+          [['First image', './media_one.png'], ['Second image', './media_two.png'], ['Caption', 'Cap']],
+        ]],
+    ];
+    cases.forEach(([kind, content, cell, steps, states]) => it(`keeps labels when filling repeated ${kind} in order`, async () => {
+      const template = `<table><tr><td>hero</td></tr><tr><td>${content}</td></tr></table>`;
+      const fields = document.createElement('table');
+      fields.innerHTML = `<tr><td>Fields</td></tr><tr><td>${states[0].map(([label]) => `<p>${label}</p>`).join('')}</td></tr>`;
+      const definitions = buildBlockFieldDefinitions({ template: describeBlock({ html: template }), item: { fields } });
+      const resolve = () => resolveBlockFields(latest().blocks[0], definitions);
+      live = `<main><div><div class="hero"><div><div>${cell}</div></div></div></div></main>`;
+      select();
+      expect(resolve().map((field) => [field.label, state(field)])).to.deep.equal(states[0]);
+      for (const [index, [label, property, value]] of steps.entries()) {
+        const field = resolve().find((entry) => entry.label === label);
+        await apply({
+          type: 'insertField', target: { ...latest().selectedBlock, ...field.insert }, template, source: field.templateTarget, property, value,
+        });
+        expect(resolve().map((entry) => [entry.label, state(entry)])).to.deep.equal(states[index + 1]);
+        expect(resolve().every((entry) => !entry.error)).to.equal(true);
+      }
+    }));
+  });
+  it('uploads an image for an absent image slot and inserts it from the template', async () => {
+    const template = '<table><tr><td>hero</td></tr><tr><td><h1>Heading</h1><picture><img src="/t.png" alt="Sample"></picture></td></tr></table>';
+    live = '<main><div><div class="hero"><div><div><h1>Title</h1></div></div></div></div></main>';
+    select();
+    serveUpload();
+    const insert = { target: target({ position: 'after' }), template, source: { rowIndex: 0, cellIndex: 0, fieldIndex: 1 } };
+    const request = {
+      documentId: latest().documentId, revision: latest().revision,
+      liveBlockSignature: latest().liveBlockSignature, target: latest().selectedBlock, insert,
+    };
+    const { src } = await actions.uploadImage(request, imageFile());
+    await apply({ type: 'insertField', ...insert, property: 'src', value: src });
+    expect(live).to.include('<h1>Title</h1><picture><img src="https://content.da.live/org/site/.page/new.png" alt=""></picture>');
+    await expectError(actions.uploadImage({
+      documentId: latest().documentId, revision: latest().revision,
+      liveBlockSignature: latest().liveBlockSignature, target: latest().selectedBlock,
+    }, imageFile()), 'READ_ONLY');
+    await expectError(actions.uploadImage({
+      documentId: latest().documentId, revision: latest().revision,
+      liveBlockSignature: latest().liveBlockSignature, target: latest().selectedBlock,
+      insert: { ...insert, source: { rowIndex: 0, cellIndex: 0, fieldIndex: 0 } },
+    }, imageFile()), 'READ_ONLY');
   });
   it('uploads only the asset with authentication and applies its returned URL through guarded replacement', async () => {
     select();
