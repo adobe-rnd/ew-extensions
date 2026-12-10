@@ -175,6 +175,11 @@ const EGOV_MFE = {
   },
 };
 
+// On CMA, the site's DA skills and mcp-servers rows are read-only in this editor.
+const MCP_SCOPE_SITE = 'site';
+const SITE_SKILL_READ_ONLY = "Site skills come from the site's DA config and can't be changed here.";
+const SITE_MCP_READ_ONLY = "Site MCP servers come from the site's DA config and can't be changed here.";
+
 export {
   AGENT_USAGE_ICON,
   BUILTIN_AGENTS,
@@ -193,7 +198,10 @@ export {
   FRESH_FORM_STATE,
   KNOWN_CATEGORY_CLASSES,
   LEGACY_NAV_ITEM_TYPES,
+  MCP_SCOPE_SITE,
   NAV_VIEW,
+  SITE_MCP_READ_ONLY,
+  SITE_SKILL_READ_ONLY,
   STATUS,
   STATUS_TYPE,
   TAB_ACTIONS,

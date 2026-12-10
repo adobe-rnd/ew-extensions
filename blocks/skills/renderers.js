@@ -22,6 +22,7 @@ import {
   TAB_MEMORY,
   TAB_PROMPTS,
   TAB_SKILLS,
+  MCP_SCOPE_SITE,
 } from './constants.js';
 import { resolveEgovEmbedUrl } from './utils/egov-embed.js';
 import {
@@ -1375,10 +1376,11 @@ function mcpShared(vm, s, isBuiltin) {
   if (!isBuiltin) {
     if (s.scope === 'user') scopeLabel = 'Personal';
     else if (s.scope === 'org') scopeLabel = 'Org';
+    else if (s.scope === MCP_SCOPE_SITE) scopeLabel = 'Site';
     else scopeLabel = 'Custom';
   }
-  // Agent/preset built-ins are fixed; overrides and config rows are removable.
-  const canDelete = !isBuiltin;
+  // Built-ins and the site's DA servers on CMA are fixed; overrides and config rows are removable.
+  const canDelete = !isBuiltin && s.scope !== MCP_SCOPE_SITE;
   const isSelected = viewTools
     ? vm.viewingMcpServerId === key && !vm.editingMcpKey
     : vm.isEditorOpen && (vm.editingMcpKey === key || vm.viewingMcpServerId === key);
@@ -1493,7 +1495,11 @@ export function renderMcpsCatalog(vm) {
       }))
     : [];
 
-  let custom = [...overrideRows, ...vm.mcpRows].filter((row) => filterPasses(skillRowStatus(row)));
+  // On CMA the DA sheet rows are the site's servers: listed, but read-only.
+  const sheetRows = hasBridge
+    ? vm.mcpRows.map((row) => ({ ...row, scope: MCP_SCOPE_SITE }))
+    : vm.mcpRows;
+  let custom = [...overrideRows, ...sheetRows].filter((row) => filterPasses(skillRowStatus(row)));
   if (searchQuery) {
     custom = custom.filter((row) => {
       const key = (row.key || '').toLowerCase();

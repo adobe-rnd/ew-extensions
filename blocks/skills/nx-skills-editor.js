@@ -70,7 +70,10 @@ import {
   FRESH_FORM_STATE,
   HIDDEN_TABS,
   LEGACY_NAV_ITEM_TYPES,
+  MCP_SCOPE_SITE,
   NAV_VIEW,
+  SITE_MCP_READ_ONLY,
+  SITE_SKILL_READ_ONLY,
   STATUS,
   STATUS_TYPE,
   TAB_AGENTS,
@@ -108,8 +111,6 @@ const [styles, catalogStyles, editorStyles, toolsStyles] = await Promise.all([
   loadStyle(new URL('./editor-panel.css', import.meta.url).href),
   loadStyle(new URL('./tools.css', import.meta.url).href),
 ]);
-
-const SITE_SKILL_READ_ONLY = "Site skills come from the site's DA config and can't be changed here.";
 
 class NxSkillsEditor extends LitElement {
   static properties = {
@@ -1274,14 +1275,12 @@ class NxSkillsEditor extends LitElement {
     this._isSaveBusy = true;
     this._statusMsg = '';
 
-    // CMA/bridge edit: persist as a new Managed Agents skill version, not the
-    // .da config sheet. Create-new on CMA goes through the upload flow.
-    if (this._isFormEdit && isSkillsBackendCma()) {
-      const result = await updateSkillOnAo(
-        this._skillIds[id],
-        body,
-        this._skillDisplayNames?.[id] || id,
-      );
+    // CMA: an edit is a new Managed Agents version, a create is an upload
+    // (e.g. a chat suggestion), never the .da config sheet.
+    if (isSkillsBackendCma()) {
+      const result = this._isFormEdit
+        ? await updateSkillOnAo(this._skillIds[id], body, this._skillDisplayNames?.[id] || id)
+        : await uploadSkillFileToAo(new File([body], 'SKILL.md', { type: 'text/markdown' }));
       if (!result.ok) {
         this._setStatus(result.error || 'Failed to save skill', STATUS_TYPE.ERR);
         this._isSaveBusy = false;
@@ -1299,6 +1298,9 @@ class NxSkillsEditor extends LitElement {
       return;
     }
 
+    // Edits: keep the previous body so a refused sheet write can't leave them split.
+    const previous = this._isFormEdit ? (await readSkillMdFile(this._org, this._site, id)).text : '';
+
     // Write the .md file first — if it fails we don't touch the config sheet.
     const fileResult = await writeSkillMdFile(this._org, this._site, id, body);
     if (!fileResult.ok) {
@@ -1309,9 +1311,10 @@ class NxSkillsEditor extends LitElement {
 
     const configResult = await upsertSkillInConfig(this._org, this._site, id, body, { status });
     if (!configResult.ok) {
-      // Rollback: the .md file was written but config failed — delete the orphan
-      // for new skills. Edits are safe to leave (file overwrote an existing body).
-      if (!this._isFormEdit) {
+      // Rollback so the file and the sheet don't disagree.
+      if (previous) {
+        writeSkillMdFile(this._org, this._site, id, previous).catch(() => {});
+      } else {
         deleteSkillMdFile(this._org, this._site, id).catch(() => {});
       }
       this._setStatus(configResult.error || 'Failed to save skill config', STATUS_TYPE.ERR);
@@ -1328,37 +1331,6 @@ class NxSkillsEditor extends LitElement {
     this._viewingSkillId = null;
     this._clearForm();
     this._isEditorOpen = false;
-    await this._reload();
-  }
-
-  async _onChangeSkillStatus(skillId, newStatus) {
-    if (!skillId) return;
-    this._isSaveBusy = true;
-
-    const body = this._skills[skillId] || '';
-    if (!body.trim()) {
-      this._setStatus('Skill body is empty', STATUS_TYPE.ERR);
-      this._isSaveBusy = false;
-      return;
-    }
-
-    const { markdown: withFm } = ensureSkillFrontmatter(body, skillId, newStatus);
-    const fileResult = await writeSkillMdFile(this._org, this._site, skillId, withFm);
-    if (!fileResult.ok) {
-      this._setStatus('Failed to write skill file', STATUS_TYPE.ERR);
-      this._isSaveBusy = false;
-      return;
-    }
-
-    const configResult = await upsertSkillInConfig(this._org, this._site, skillId, withFm, { status: newStatus });
-    if (!configResult.ok) {
-      this._setStatus(configResult.error || 'Failed to update skill config', STATUS_TYPE.ERR);
-      this._isSaveBusy = false;
-      return;
-    }
-
-    this._setStatus(newStatus === STATUS.DRAFT ? 'Moved to draft' : 'Approved');
-    this._isSaveBusy = false;
     await this._reload();
   }
 
@@ -1916,6 +1888,10 @@ class NxSkillsEditor extends LitElement {
   async _onDeleteMcpDirect(row) {
     const key = String(row?.key || '').trim();
     if (!key) return;
+    if (this._isSiteMcpRow(row)) {
+      this._setStatus(SITE_MCP_READ_ONLY, STATUS_TYPE.WARN);
+      return;
+    }
     if (!await this._confirm('MCP server', key)) return;
     this._isSaveBusy = true;
     const result = await deleteMcpServer(this._org, this._site, key);
@@ -2085,7 +2061,19 @@ class NxSkillsEditor extends LitElement {
     this._viewingMcpServerId = null;
   }
 
+  // On CMA, the site's DA mcp-servers rows are read-only: changes there go to the bridge.
+  _isSiteMcpRow(row) {
+    if (this._mcpCma !== true || !row) return false;
+    if (row.scope === MCP_SCOPE_SITE) return true;
+    // A DA row reached without the list's tag (e.g. restored navigation).
+    return !row.scope && (this._mcpRows || []).some((r) => r.key === row.key);
+  }
+
   _onEditMcp(row) {
+    if (this._isSiteMcpRow(row)) {
+      this._setStatus(SITE_MCP_READ_ONLY, STATUS_TYPE.WARN);
+      return;
+    }
     this._editorTriggerSelector = this._captureTriggerSelector();
     // If this MCP already has dirty edits, restore them.
     const saved = this._dirtyForms.mcps;
@@ -2110,6 +2098,10 @@ class NxSkillsEditor extends LitElement {
 
   async _onToggleMcpEnabled(row) {
     if (!row?.key || skillRowStatus(row) !== STATUS.APPROVED) return;
+    if (this._isSiteMcpRow(row)) {
+      this._setStatus(SITE_MCP_READ_ONLY, STATUS_TYPE.WARN);
+      return;
+    }
     const key = String(row.key);
     const token = `mcp:${key}`;
     const nextEnabled = !skillRowEnabled(row);
@@ -2414,7 +2406,6 @@ class NxSkillsEditor extends LitElement {
       onMcpCardKeydown: (e, fn) => this._onMcpCardKeydown(e, fn),
       onViewSkill: (id) => this._onViewSkill(id),
       onEditSkill: (id) => this._onEditSkill(id),
-      onChangeSkillStatus: (id, status) => this._onChangeSkillStatus(id, status),
       onOpenSkillMdModal: () => this._openSkillMdModal(),
       onCloseSkillMdModal: () => this._closeSkillMdModal(),
       onDeleteSkillById: (id) => this._onDeleteSkillById(id),
