@@ -501,6 +501,20 @@ describe('block editor live HTML replacement adapter', () => {
     expect(live).to.include(`<div>${picture()}</div><div><h1>Title</h1></div>`);
     expect(latest().blocks[0].rows[0].cells[0].fields[0]).to.include({ type: 'image', value: NEW_SRC });
   });
+  it('writes the same markup for a replaced link-image as for a replaced DA-inserted image', async () => {
+    const OLD = 'https://content.da.live/org/site/.page/old.png';
+    const daImage = (alt) => `<picture><source srcset="${OLD}"><source srcset="${OLD}" media="(min-width: 600px)"><img src="${OLD}"${alt ? ` alt="${alt}"` : ''}></picture>`;
+    const replaced = async (cell, fieldIndex = 0) => {
+      live = heroWith(cell);
+      select();
+      await apply({ type: 'setImage', target: target({ fieldIndex }), src: NEW_SRC });
+      return live;
+    };
+    expect(await replaced(`<p>${linkImage('Race car')}</p>`)).to.equal(await replaced(daImage('Race car')));
+    expect(await replaced(linkImage())).to.equal(await replaced(daImage()));
+    expect(await replaced(`<h2>Heading</h2><p>${linkImage('Race car')}</p>`, 1))
+      .to.equal(await replaced(`<h2>Heading</h2><p>${daImage('Race car')}</p>`, 1));
+  });
   it('keeps stale, mixed and read-only guards for link-image replacement', async () => {
     live = heroWith(`<p>${linkImage('Alt')}</p>`);
     select();
