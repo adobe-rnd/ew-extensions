@@ -2,6 +2,7 @@ import { expect } from '@esm-bundle/chai';
 import { createDocumentActions, describeBlock, MAX_IMAGE_BYTES } from '../../../tools/block-editor/document.js';
 import { EditorSession } from '../../../tools/block-editor/fields.js';
 import { configureLibrary, loadBlockLibrary, resetBlockLibraryCache } from '../../../tools/block-editor/library.js';
+import { config as libraryConfig } from '../../../tools/block-editor/config.js';
 
 describe('block editor live HTML replacement adapter', () => {
   const original = `<main><div><p>Keep outside content</p><div class="cards compact">
@@ -102,6 +103,10 @@ describe('block editor live HTML replacement adapter', () => {
       if (url === 'https://api.aem.live/org/sites/site/config.json') {
         return Response.json({ editor: { da: { library } } });
       }
+      if (url === 'https://admin.da.live/source/org/site/library.json') {
+        return Response.json({ data: [{ name: 'Cards', path: 'https://main--site--org.aem.live/library/cards' }] });
+      }
+      if (url === 'https://admin.da.live/source/org/site/library/cards.html') return new Response('', { status: 404 });
       throw new Error(`Unexpected fetch: ${url}`);
     };
     actions.dispose();
@@ -116,9 +121,6 @@ describe('block editor live HTML replacement adapter', () => {
     const originalFetch = window.fetch;
     window.fetch = async (url, options) => {
       calls.push(['fetch', url, options]);
-      if (url === 'https://main--site--org.aem.live/library.json') {
-        return Response.json({ data: [{ name: 'Cards', path: 'https://main--site--org.aem.live/library/cards' }] });
-      }
       if (url === 'https://main--site--org.aem.live/library/cards.plain.html') {
         return new Response('<main><div><div class="cards compact"><div><div>Template</div></div></div></div></main>');
       }
@@ -126,18 +128,22 @@ describe('block editor live HTML replacement adapter', () => {
     };
     configureLibrary(actions);
     resetBlockLibraryCache();
+    const { admin } = libraryConfig;
+    libraryConfig.admin = 'https://admin.da.live';
     try {
       const loaded = await loadBlockLibrary('org', 'site');
-      expect(loaded.ext.sources).to.deep.equal(['https://main--site--org.aem.live/library.json']);
+      expect(loaded.ext.sources).to.deep.equal(['https://content.da.live/org/site/library.json']);
       expect(loaded.blocks).to.have.length(1);
       const [variant] = await loaded.blocks[0].loadVariants;
       expect(variant.dom.rows[0].textContent).to.equal('cards (compact)');
       expect(variant.dom.rows[1].textContent).to.equal('Template');
-      expect(calls.filter(([action]) => action === 'fetch')).to.deep.equal([
-        ['fetch', 'https://main--site--org.aem.live/library.json', undefined],
+      expect(calls.slice(2).filter(([, url]) => !url.startsWith('https://api.aem.live/'))).to.deep.equal([
+        ['daFetch', 'https://admin.da.live/source/org/site/library.json'],
+        ['daFetch', 'https://admin.da.live/source/org/site/library/cards.html'],
         ['fetch', 'https://main--site--org.aem.live/library/cards.plain.html', undefined],
       ]);
     } finally {
+      libraryConfig.admin = admin;
       window.fetch = originalFetch;
       resetBlockLibraryCache();
     }

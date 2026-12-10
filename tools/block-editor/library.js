@@ -1,4 +1,4 @@
-import { config as libraryConfig } from './config.js';
+import { config as libraryConfig, ADMIN_URLS } from './config.js';
 import {
   normalizeBlockName, normalizeVariant, isMultiBlockConfigured,
   buildBlockFieldDefinitions, resolveBlockFields,
@@ -42,11 +42,69 @@ export function getBlockTableHtml(block) {
   return table;
 }
 
+const CONTENT_ORIGINS = ['https://content.da.live', 'https://stage-content.da.live'];
+const AEM_HOST = /^([^.]+)\.(?:aem|hlx)\.(?:page|live)$/;
+
+const isDaContent = (url) => {
+  try { return CONTENT_ORIGINS.includes(new URL(url).origin); } catch { return false; }
+};
+
+const isAdmin = (url) => {
+  try { return new URL(url).origin === libraryConfig.admin; } catch { return false; }
+};
+
+function daSource(org, site, path, search, contentOrigin, fallback) {
+  const owner = `${org.toLowerCase()}/${site.toLowerCase()}`;
+  let file = path.replace(/\.plain\.html$/i, '.html');
+  if (!/\.[^/]+$/.test(file)) file += '.html';
+  const origin = contentOrigin
+    || (libraryConfig.admin === ADMIN_URLS.stage ? CONTENT_ORIGINS[1] : CONTENT_ORIGINS[0]);
+  return {
+    url: `${libraryConfig.admin}/source/${owner}${file}${search}`,
+    contentUrl: `${origin}/${owner}${file}${search}`,
+    authenticated: true,
+    fallback,
+  };
+}
+
+export function toLibrarySource(input, { org, site } = {}) {
+  const value = input.trim();
+  const direct = { url: value, contentUrl: value, authenticated: false, fallback: null };
+  if (value.startsWith('/') && !value.startsWith('//')) {
+    if (libraryConfig.ref === 'local') return { ...direct, url: `${libraryConfig.live}${value}`, contentUrl: `${libraryConfig.live}${value}` };
+    const { pathname, search } = new URL(value, 'https://localhost');
+    const host = `${libraryConfig.ref}--${site}--${org}`.toLowerCase();
+    return daSource(org, site, pathname, search, null, `https://${host}.aem.live${value}`);
+  }
+  let url;
+  try { url = new URL(value); } catch { return direct; }
+  if (url.protocol !== 'https:' || url.port) return direct;
+  const segments = url.pathname.split('/');
+  const owned = (offset, contentOrigin, fallback) => {
+    const [owner, repo, ...rest] = segments.slice(offset);
+    return owner && repo ? daSource(owner, repo, `/${rest.join('/')}`, url.search, contentOrigin, fallback) : direct;
+  };
+  if (CONTENT_ORIGINS.includes(url.origin)) return owned(1, url.origin, value);
+  if ([libraryConfig.admin, ...Object.values(ADMIN_URLS)].includes(url.origin) && segments[1] === 'source') {
+    return owned(2, null, null);
+  }
+  const [, branch] = url.hostname.match(AEM_HOST) || [];
+  const [ref, hostSite, hostOrg, ...extra] = branch?.split('--') || [];
+  if (!ref || !hostSite || !hostOrg || extra.length) return direct;
+  return daSource(hostOrg, hostSite, url.pathname, url.search, null, value);
+}
+
 export function parseVariants(source, path) {
   const doc = new DOMParser().parseFromString(source, 'text/html');
+  const daRoot = isDaContent(path) ? new URL(path).pathname.split('/').slice(0, 3).join('/') : null;
   doc.querySelectorAll('img').forEach((image) => {
-    if (image.getAttribute('src')?.startsWith('./')) {
-      try { image.src = new URL(image.getAttribute('src').slice(2), `${new URL(path).origin}/`).href; } catch { /* relative source */ }
+    const src = image.getAttribute('src');
+    if (src && (daRoot || src.startsWith('./'))) {
+      try {
+        if (!daRoot) image.src = new URL(src.slice(2), `${new URL(path).origin}/`).href;
+        else if (/^\/(?!\/)/.test(src) && !src.startsWith(`${daRoot}/`)) image.src = new URL(`${daRoot}${src}`, path).href;
+        else image.src = new URL(src, path).href;
+      } catch { /* relative source */ }
     }
   });
   const elements = [...doc.querySelectorAll('body > div, main > div')].flatMap((section) => [...section.children]);
@@ -87,26 +145,34 @@ export function parseVariants(source, path) {
   });
 }
 
-function fetchLibraryResource(url) {
-  // DA content needs authentication; public AEM hosts do not allow Authorization in CORS.
-  return new URL(url, window.location.href).origin === 'https://content.da.live'
-    ? dependencies.daFetch(url, { noRedirect: true })
-    : fetch(url);
+async function fetchLibraryResource(source) {
+  if (!source.authenticated || !isAdmin(source.url)) {
+    return { response: await fetch(source.url), url: source.url, base: source.contentUrl };
+  }
+  const response = await dependencies.daFetch(source.url, { noRedirect: true });
+  if (response.status !== 404 || !source.fallback) return { response, url: source.url, base: source.contentUrl };
+  return { response: await fetch(source.fallback), url: source.fallback, base: source.fallback };
 }
 
-async function fetchJson(url) {
-  const response = await fetchLibraryResource(url);
+async function fetchJson(source) {
+  const { response, url } = await fetchLibraryResource(source);
   if (!response.ok) throw new Error(`Unable to fetch ${url}: ${response.status}`);
   return response.json();
 }
 
-async function getBlockVariants(path) {
-  const hosted = ['hlx.page', 'hlx.live', 'aem.page', 'aem.live'].some((suffix) => {
-    try { return new URL(path).hostname.endsWith(suffix); } catch { return false; }
-  });
-  const response = await fetchLibraryResource(`${path}${hosted ? '.plain.html' : ''}`);
-  if (!response.ok) throw new Error(`Unable to load block template ${path}: ${response.status}`);
-  return parseVariants(await response.text(), path);
+function plainHtml(value) {
+  const url = new URL(value);
+  if (!/\.(?:aem|hlx)\.(?:page|live)$/.test(url.hostname)) return value;
+  url.pathname = `${url.pathname.replace(/(?:\.plain)?\.html$/i, '')}.plain.html`;
+  return url.href;
+}
+
+async function getBlockVariants(source) {
+  const { response, url, base } = await fetchLibraryResource(source.authenticated
+    ? { ...source, fallback: source.fallback && plainHtml(source.fallback) }
+    : { ...source, url: plainHtml(source.url) });
+  if (!response.ok) throw new Error(`Unable to load block template ${url}: ${response.status}`);
+  return parseVariants(await response.text(), base);
 }
 
 async function load(org, site) {
@@ -120,15 +186,14 @@ async function load(org, site) {
     const row = rows.find((entry) => entry.title?.trim().toLowerCase() === 'blocks'
       && (!entry.ref || entry.ref === 'main' || libraryConfig.ref === 'local' || entry.ref === libraryConfig.ref));
     if (!row) return { ext: null, blocks: [], options: [], editor: [] };
-    sources = (row.path || '').split(',').map((path) => {
-      const value = path.trim();
-      if (!value.startsWith('/')) return value;
-      return libraryConfig.ref === 'local' ? `${libraryConfig.live}${value}` : `https://${libraryConfig.ref}--${site}--${org}.aem.live${value}`;
-    }).filter(Boolean);
+    sources = (row.path || '').split(',').map((path) => path.trim()).filter(Boolean);
   }
-  const indexes = await Promise.all(sources.map(fetchJson));
+  const context = { org, site };
+  const resolved = sources.map((path) => toLibrarySource(path, context));
+  const indexes = await Promise.all(resolved.map(fetchJson));
   const blocks = indexes.flatMap(firstSheet).filter((entry) => entry.name && entry.path)
-    .map((entry) => ({ ...entry, loadVariants: getBlockVariants(entry.path) }));
+    .map((entry) => ({ ...entry, source: toLibrarySource(entry.path, context) }))
+    .map(({ source, ...entry }) => ({ ...entry, path: source.contentUrl, loadVariants: getBlockVariants(source) }));
   // All variants are shared by fields, variant picker, and row templates.
   const results = await Promise.allSettled(blocks.map((block) => block.loadVariants));
   const warnings = results.flatMap((result, index) => (result.status === 'rejected' ? [{
@@ -143,7 +208,7 @@ async function load(org, site) {
     throw new Error(`No block templates could be loaded. ${warnings.map((warning) => warning.message).join('; ')}`);
   }
   return {
-    ext: { sources },
+    ext: { sources: resolved.map((source) => source.contentUrl) },
     blocks: availableBlocks,
     warnings,
     options: indexes.flatMap((index) => index.options?.data || []),
