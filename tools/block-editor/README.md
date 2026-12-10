@@ -147,6 +147,18 @@ URL uses the URL as its text. Leaving a missing field empty changes nothing. An
 empty cell shows all of its template's fields empty, unless the template cell
 holds bare text without a paragraph.
 
+A missing field can be added only where the cell's fields would still match the
+same template fields afterwards. With template fields **Heading** (`h2`),
+**Subheading** (`h3`), and **CTA**, a cell containing only the CTA cannot take a
+subheading first, because a lone heading before the CTA matches **Heading**.
+Such a field is shown with its label but disabled; fill in **Heading** first and
+**Subheading** becomes editable.
+
+Text typed into a missing field is kept as a draft, like edits to other fields,
+while the canvas updates. If someone else adds that field, or the item changes,
+before your text is saved, your text is not written over theirs: the sidebar
+reports the conflict and keeps your draft until you discard it.
+
 Clearing a text or link field removes its element from the cell, so no empty
 heading or paragraph remains, when the field is optional there: the cell's
 remaining fields must still match the same template fields after the removal. The
