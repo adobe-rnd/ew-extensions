@@ -303,7 +303,7 @@ export class EwBlockProperties extends LitElement {
   }
 
   _linkText(field, value) {
-    return value.trim() ? value : field.href;
+    return value.trim() ? value : this._session.value(field, 'href');
   }
 
   _renderTextField(field, disabled) {
@@ -331,14 +331,14 @@ export class EwBlockProperties extends LitElement {
           placeholder=${placeholder}
           ?readonly=${disabled || field.readOnly}
           @focus=${() => draft('value', current('value'))}
-          @input=${(e) => draft('value', toValue(e.target.value))}
+          @input=${(e) => draft('value', e.target.value)}
           @blur=${(e) => this._commitText(field, toValue(e.target.value))}></textarea>`;
     } else {
       control = html`<input id=${id} class="nx-input" type="text" .value=${current('value')}
         placeholder=${placeholder}
         ?readonly=${disabled || field.readOnly}
         @focus=${() => draft('value', current('value'))}
-        @input=${(e) => draft('value', toValue(e.target.value))}
+        @input=${(e) => draft('value', e.target.value)}
         @blur=${(e) => this._commitText(field, toValue(e.target.value))}>`;
     }
     if (!link) {
