@@ -248,6 +248,106 @@ describe('block editor rendered optional fields', () => {
     expect(element._session.drafts.size).to.equal(0);
   });
 
+  const enter = (input, value) => {
+    input.value = value;
+    input.dispatchEvent(new InputEvent('input'));
+  };
+  const alert = () => element.shadowRoot.querySelector('.nx-input-error-msg[role="alert"]');
+
+  it('keeps the next field on its own text when Tab follows an absent-field insertion', async () => {
+    control('Heading').focus();
+    enter(control('Heading'), 'Title');
+    control('CTA').focus();
+    await settle();
+    expect(live).to.include('<h2>Title</h2><p><a href="/go">Go</a></p>');
+    expect(labels()).to.deep.equal([['Heading', 'Title', false], ['Subheading', '', false], ['CTA', 'Go', false]]);
+    expect(element._session.drafts.size).to.equal(0);
+    control('Heading').focus();
+    enter(control('Heading'), 'Title 2');
+    control('Heading').blur();
+    await settle();
+    expect(live).to.include('<h2>Title 2</h2><p><a href="/go">Go</a></p>');
+    expect(labels()).to.deep.equal([['Heading', 'Title 2', false], ['Subheading', '', false], ['CTA', 'Go', false]]);
+    expect(alert()).to.equal(null);
+    expect(element._session.drafts.size).to.equal(0);
+  });
+
+  it('keeps the previous field editable when Shift+Tab follows an optional-field removal', async () => {
+    await publish('<h2>Title</h2><h3>Sub</h3><p><a href="/go">Go</a></p>');
+    control('Subheading').focus();
+    enter(control('Subheading'), '');
+    control('Heading').focus();
+    await settle();
+    expect(live).to.include('<h2>Title</h2><p><a href="/go">Go</a></p>');
+    expect(labels()).to.deep.equal([['Heading', 'Title', false], ['Subheading', '', false], ['CTA', 'Go', false]]);
+    expect(element._session.drafts.size).to.equal(0);
+    enter(control('Heading'), 'Title 2');
+    control('Heading').blur();
+    await settle();
+    expect(live).to.include('<h2>Title 2</h2><p><a href="/go">Go</a></p>');
+    expect(alert()).to.equal(null);
+    expect(element._session.drafts.size).to.equal(0);
+  });
+
+  it('commits an earlier field typed while an optional-field removal is saved', async () => {
+    await publish('<h2>Title</h2><h3>Sub</h3><p><a href="/go">Go</a></p>');
+    control('Subheading').focus();
+    enter(control('Subheading'), '');
+    control('Heading').focus();
+    enter(control('Heading'), 'Title 2');
+    await settle();
+    expect(live).to.include('<h2>Title</h2><p><a href="/go">Go</a></p>');
+    expect(control('Heading').value).to.equal('Title 2');
+    control('Heading').blur();
+    await settle();
+    expect(live).to.include('<h2>Title 2</h2><p><a href="/go">Go</a></p>');
+    expect(alert()).to.equal(null);
+    expect(element._session.drafts.size).to.equal(0);
+  });
+
+  const useTwoCells = async (cell) => {
+    const pair = `<table><tr><td>hero</td></tr><tr><td>${template.match(/<td><h2>.*?<\/td>/)[0].slice(4, -5)}</td><td><p>Body</p></td></tr></table>`;
+    const fields = document.createElement('table');
+    fields.innerHTML = '<tr><td>Fields</td></tr><tr><td><p>Heading</p><p>Subheading</p><p>CTA</p></td><td><p>Body</p></td></tr>';
+    element._fieldDefinitions = buildBlockFieldDefinitions({ template: describeBlock({ html: pair }), item: { fields } });
+    element._templateTable = pair;
+    live = `<main><div><div class="hero"><div><div>${cell}</div><div><p>Text</p></div></div></div></div></main>`;
+    await publish();
+  };
+
+  it('commits text typed in another cell while an absent field is inserted', async () => {
+    await useTwoCells('<p><a href="/go">Go</a></p>');
+    control('Heading').focus();
+    enter(control('Heading'), 'Title');
+    control('Body').focus();
+    enter(control('Body'), 'Changed');
+    await settle();
+    expect(live).to.include('<h2>Title</h2><p><a href="/go">Go</a></p></div><div><p>Text</p>');
+    expect(control('Body').value).to.equal('Changed');
+    expect(element._session.drafts.size).to.equal(1);
+    control('Body').blur();
+    await settle();
+    expect(live).to.include('<h2>Title</h2><p><a href="/go">Go</a></p></div><div><p>Changed</p>');
+    expect(alert()).to.equal(null);
+    expect(element._session.drafts.size).to.equal(0);
+  });
+
+  it('commits text typed in another cell while an optional field is removed', async () => {
+    await useTwoCells('<h2>Title</h2><h3>Sub</h3><p><a href="/go">Go</a></p>');
+    control('Subheading').focus();
+    enter(control('Subheading'), '');
+    control('Body').focus();
+    enter(control('Body'), 'Changed');
+    await settle();
+    expect(live).to.include('<h2>Title</h2><p><a href="/go">Go</a></p></div><div><p>Text</p>');
+    expect(control('Body').value).to.equal('Changed');
+    control('Body').blur();
+    await settle();
+    expect(live).to.include('<h2>Title</h2><p><a href="/go">Go</a></p></div><div><p>Changed</p>');
+    expect(alert()).to.equal(null);
+    expect(element._session.drafts.size).to.equal(0);
+  });
+
   it('keeps next-field text bound to its block when a collaborator swaps same-name blocks during a removal', async () => {
     const hero = (cell) => `<div class="hero"><div><div>${cell}</div></div></div>`;
     const other = hero('<h2>Other</h2><p><a href="/go">Go</a></p>');
