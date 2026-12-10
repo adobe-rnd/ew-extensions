@@ -424,6 +424,24 @@ describe('block editor library parsing', () => {
       expect(buildBlockFieldDefinitions(ignored)).to.have.length(partial ? 1 : 0);
     });
   }
+  it('fits an empty fields table only to a block without content rows', async () => {
+    const items = parseVariants(`<main><div>
+      <h2>All News</h2>
+      <div class="page-grid"></div>
+      ${fieldsMetadata([])}
+      <div class="page-grid"><div><div><p>Grid title</p></div></div></div>
+      ${fieldsMetadata(['Title'])}
+      </div></main>`, 'https://example.com/library/page-grid');
+    const blocks = [{ path: '/library/page-grid', loadVariants: Promise.resolve(items) }];
+    const block = describeBlock({ html: '<table><tr><td>page-grid</td></tr><tr><td><p>Page title</p></td></tr></table>' });
+    const filled = await getBlockFieldTemplate(blocks, 'page-grid', '', describer, { block });
+    expect(filled.template.rows).to.have.length(1);
+    expect(buildBlockFieldDefinitions(filled).map((field) => field.label)).to.deep.equal(['Title']);
+    const empty = describeBlock({ html: '<table><tr><td>page-grid</td></tr></table>' });
+    const matched = await getBlockFieldTemplate(blocks, 'page-grid', '', describer, { block: empty });
+    expect(matched.template.rows).to.have.length(0);
+    expect(buildBlockFieldDefinitions(matched)).to.deep.equal([]);
+  });
   it('keeps the first matching template when no candidate has fields', async () => {
     const items = parseVariants(`<main><div>
       <div class="cards"><div><div>First</div></div></div>

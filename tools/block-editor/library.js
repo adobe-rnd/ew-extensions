@@ -1,7 +1,7 @@
 import { config as libraryConfig, ADMIN_URLS } from './config.js';
 import {
   normalizeBlockName, normalizeVariant, isMultiBlockConfigured,
-  buildBlockFieldDefinitions, resolveBlockFields,
+  buildBlockFieldDefinitions, resolveBlockFields, blockFieldStructure,
 } from './fields.js';
 
 const libraries = new Map();
@@ -239,7 +239,10 @@ function fieldFit(candidate, { block, multi }) {
   let definitions;
   try { definitions = buildBlockFieldDefinitions(candidate, { multi, includeIgnored: true }); } catch { return 1; }
   if (!block) return 2;
-  return resolveBlockFields(block, definitions).every((field) => !field.error) ? 3 : 2;
+  const fits = definitions.length
+    ? resolveBlockFields(block, definitions).every((field) => !field.error)
+    : blockFieldStructure(block, { multi }) === blockFieldStructure(candidate.template, { multi });
+  return fits ? 3 : 2;
 }
 
 export async function getBlockFieldTemplate(blocks, name, variant, actions, selection = {}) {
