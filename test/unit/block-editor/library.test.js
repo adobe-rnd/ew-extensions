@@ -92,6 +92,41 @@ describe('block editor library authentication', () => {
   });
 });
 
+describe('block editor library fields sheet', () => {
+  const origin = 'https://library.example';
+  let originalFetch;
+
+  beforeEach(() => {
+    originalFetch = window.fetch;
+    resetBlockLibraryCache();
+  });
+  afterEach(() => {
+    window.fetch = originalFetch;
+    configureLibrary(undefined);
+    resetBlockLibraryCache();
+  });
+
+  it('concatenates fields rows from every index in source order and skips malformed sheets', async () => {
+    const indexes = [
+      { data: [], fields: { data: [{ block: 'all', field: 'B' }] } },
+      { data: [], fields: [{ block: 'all', field: 'Bare array' }] },
+      { data: [], fields: { data: 'Title' } },
+      { data: [] },
+      { data: [], fields: { data: [{ block: 'all', field: 'A' }] } },
+    ];
+    const responses = new Map(indexes.map((index, position) => [`${origin}/${position}.json`, index]));
+    window.fetch = async (url) => Response.json(responses.get(url));
+    configureLibrary({
+      getEditorConfig: async () => ({
+        configs: [{ library: { data: [{ title: 'Blocks', path: [...responses.keys()].join(',') }] } }],
+      }),
+      daFetch: () => { throw new Error('Unexpected authenticated fetch.'); },
+    });
+    expect((await loadBlockLibrary('org', 'site')).fields.map((row) => row.field)).to.deep.equal(['B', 'A']);
+    expect((await loadBlockLibrary('', 'site')).fields).to.deep.equal([]);
+  });
+});
+
 describe('block editor library parsing', () => {
   it('preserves original templates, metadata labels, and variant headers', () => {
     const [item] = parseVariants(`<main><div><h2>Cards Display</h2>

@@ -1,5 +1,20 @@
 import { expect } from '@esm-bundle/chai';
 import { nothing } from 'da-lit';
+import { processBlockOptions } from '../../../tools/block-editor/fields.js';
+
+// The da-lit stub keeps templates as { strings, values }. Inline the values, escaped and quoted as Lit
+// would bind them, and parse the markup inertly so tests can query it.
+const escapeHtml = (value) => String(value)
+  .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+const toHtml = (value, attribute = false) => {
+  if (Array.isArray(value)) return value.map((entry) => toHtml(entry)).join('');
+  if (value?.strings) {
+    return value.strings.map((text, index) => text + toHtml(value.values[index], text.endsWith('='))).join('');
+  }
+  const text = value === undefined || value === null || typeof value === 'function' ? '' : escapeHtml(value);
+  return attribute ? `"${text}"` : text;
+};
+const renderDom = (value) => new DOMParser().parseFromString(toHtml(value), 'text/html');
 
 describe('block editor sidebar workflow', () => {
   let Component;
@@ -1158,5 +1173,135 @@ describe('block editor sidebar workflow', () => {
         library.configureLibrary(sdk.actions);
         library.resetBlockLibraryCache();
       }
+  });
+
+  describe('library field settings', () => {
+    const fieldsMetadata = (labels) => `<div class="library-metadata"><div><div>fields</div><div><table>
+      <tr><td>Fields</td></tr><tr><td>${labels.map((label) => `<p>${label}</p>`).join('')}</td></tr>
+    </table></div></div></div>`;
+    const entry = (label, overrides) => [label.toLowerCase(), {
+      label, type: '', help: '', placeholder: '', default: '', ...overrides,
+    }];
+    const show = (specs, schema = []) => {
+      const next = structuredClone(snapshot(2));
+      next.blocks[0].rows[0].cells[0].fields = specs.map(({ label, items, ...spec }, fieldIndex) => {
+        const target = { ...fieldTarget, fieldIndex };
+        return {
+          type: 'text', value: '', readOnly: false, ...spec, target,
+          ...(items && {
+            items: items.map((item, itemIndex) => ({ ...field, ...item, target: { ...target, itemIndex } })),
+          }),
+        };
+      });
+      sdk.callback(next);
+      element._fieldDefinitions = specs.map(({ label, type = 'text', multiline }, fieldIndex) => ({
+        key: `definition-${fieldIndex}`, label, rowIndex: 0, cellIndex: 0, fieldIndex, type, multiline,
+        rowCount: 1, cellCount: 1, fieldCount: specs.length,
+      }));
+      element._blockOptions = processBlockOptions([{ blocks: 'cards', key: 'Color', values: 'Red=red' }]);
+      element._fieldSchema = new Map(schema);
+      return element._fields.map((current) => ({ field: current, doc: renderDom(element._renderField(current)) }));
+    };
+    const control = ({ field: current, doc }) => doc.getElementById(`ew-block-field-${current.key}`);
+    const notes = ({ doc }) => [...doc.querySelectorAll('.ew-block-field-help')].map((note) => note.textContent);
+
+    it('resolves the fields sheet for the selected block and variant on load', async () => {
+      const { describeBlock } = await import('../../../tools/block-editor/document.js');
+      const originalFetch = window.fetch;
+      window.fetch = async (url) => (url.endsWith('.json') ? Response.json({
+        data: [{ name: 'content', path: `${window.location.origin}/fixture/content.html` }],
+        fields: { data: [
+          { Block: 'all', Field: 'Title', Help: 'Global help' },
+          { block: 'content', variant: 'alt', field: 'title', help: 'Alt help' },
+          { block: 'cards', field: 'Body', help: 'Wrong block' },
+        ] },
+      }) : new Response(`<main><div>
+        <div class="content"><div><div><p>Title</p><p>Body</p></div></div></div>${fieldsMetadata(['Title', 'Body'])}
+        <div class="content alt"><div><div><p>Title</p><p>Body</p></div></div></div>${fieldsMetadata(['Title', 'Body'])}
+      </div></main>`));
+      const actions = { ...sdk.actions, describeBlock: async (args) => describeBlock(args) };
+      library.configureLibrary(actions);
+      library.resetBlockLibraryCache();
+      element._hashState = { org: 'org', site: 'site' };
+      element._actions = actions;
+      const select = async (header) => {
+        const selected = describeBlock({
+          html: `<table><tr><td>${header}</td></tr><tr><td><p>Hello</p><p>World</p></td></tr></table>`,
+        });
+        sdk.callback({ ...snapshot(3), blocks: [selected], selectedBlock: selected.target });
+        await element._reloadLibrary();
+        return element._fields.map((current) => current.schema?.help);
+      };
+      try {
+        expect(await select('content')).to.deep.equal(['Global help', undefined]);
+        expect(await select('content (alt)')).to.deep.equal(['Alt help', undefined]);
+        library.resetBlockLibraryCache();
+        window.fetch = async () => { throw new Error('Library unavailable'); };
+        await element._loadFields();
+        expect(element._fieldSchema.size).to.equal(0);
+      } finally {
+        window.fetch = originalFetch;
+        library.configureLibrary(sdk.actions);
+        library.resetBlockLibraryCache();
+      }
+    });
+
+    it('shows help and default as text notes that describe the control, without writing the default', () => {
+      const payload = '<img src=x onerror=alert(1)>';
+      const [title] = show([{ label: 'Title' }], [
+        entry('Title', { help: payload, default: 'Learn more', placeholder: 'Type' })]);
+      const input = control(title);
+      expect(notes(title)).to.deep.equal([payload, 'Default: Learn more']);
+      expect(title.doc.querySelector('img')).to.equal(null);
+      expect(input.getAttribute('placeholder')).to.equal('Type');
+      expect(input.getAttribute('.value')).to.equal('');
+      expect(input.getAttribute('aria-describedby').split(' ').map((id) => title.doc.getElementById(id).textContent))
+        .to.deep.equal(notes(title));
+    });
+
+    it('renders no notes, description or placeholder without settings', () => {
+      show([{ label: 'Title' }, { label: 'Color', value: 'red', optionKey: 'Color' }]).forEach((rendered) => {
+        expect(notes(rendered)).to.deep.equal([]);
+        expect(control(rendered).getAttribute('aria-describedby')).to.equal('');
+      });
+      const [, picker] = show([{ label: 'Title' }, { label: 'Color', value: 'red', optionKey: 'Color' }], [
+        entry('Color', { placeholder: 'Choose a colour' })]);
+      expect(control(picker).getAttribute('placeholder')).to.equal('Choose a colour');
+    });
+
+    it('widens text to a textarea for the textarea type but never narrows or replaces a control', () => {
+      const rendered = show([
+        { label: 'Wide', value: 'One line' },
+        { label: 'Multi', value: 'Line 1\nLine 2', multiline: true },
+        { label: 'Color', value: 'red', optionKey: 'Color' },
+        { label: 'Number', value: '12' },
+      ], [entry('Wide', { type: 'textarea' }), entry('Multi', { type: 'text' }), entry('Color', { type: 'textarea' })]);
+      expect(rendered.map((current) => control(current).localName))
+        .to.deep.equal(['textarea', 'textarea', 'nx-picker', 'input']);
+    });
+
+    it('renders list notes once below the list and shares them with each item', () => {
+      const items = [{ value: 'One' }, { value: 'Two', href: '/two' }];
+      const [links] = show([{ label: 'Links', type: 'list', items }], [
+        entry('Links', { help: 'List help', placeholder: 'Add a link' })]);
+      const list = links.doc.querySelector('ol.ew-block-item-list');
+      expect(notes(links)).to.deep.equal(['List help']);
+      expect(list.nextElementSibling.textContent).to.equal('List help');
+      list.querySelectorAll('input[type="text"]').forEach((item) => {
+        expect(item.getAttribute('placeholder')).to.equal('Add a link');
+        expect(item.getAttribute('aria-describedby')).to.equal(`ew-block-field-${links.field.key}-help`);
+      });
+      expect(list.querySelector('input[type="url"]').getAttribute('aria-describedby')).to.equal(null);
+    });
+
+    it('describes Replace image with the image notes', () => {
+      const [image] = show([{ label: 'Image', type: 'image' }], [
+        entry('Image', { help: 'Use 16:9', placeholder: 'Ignored' })]);
+      const button = [...image.doc.querySelectorAll('button')]
+        .find((node) => node.textContent.trim() === 'Replace image');
+      expect(notes(image)).to.deep.equal(['Use 16:9']);
+      expect(button.getAttribute('aria-describedby')).to.equal(`ew-block-field-${image.field.key}-help`);
+      expect(image.doc.querySelector('[placeholder]')).to.equal(null);
+    });
   });
 });
