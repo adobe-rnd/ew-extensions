@@ -185,13 +185,85 @@ function replaceText(element, value) {
   });
 }
 
-function insertField(table, { target, template, source }) {
+function setImageSource(element, src) {
+  validateImageUrl(src);
+  const image = element.matches('img') ? element : element.querySelector('img');
+  image.setAttribute('src', src);
+  ['srcset', 'sizes', 'width', 'height'].forEach((attribute) => image.removeAttribute(attribute));
+  image.closest('picture')?.querySelectorAll('source').forEach((source) => {
+    source.setAttribute('srcset', src);
+    source.removeAttribute('sizes');
+    source.removeAttribute('type');
+  });
+  return image;
+}
+
+function setHref(link, href) {
+  const { protocol } = new URL(href, 'https://example.invalid/');
+  // eslint-disable-next-line no-script-url -- This is a rejection list, not a navigable URL.
+  if (['javascript:', 'data:', 'vbscript:'].includes(protocol)) {
+    throw fail('INVALID_CHANGE', 'Unsupported link protocol.');
+  }
+  link.setAttribute('href', href);
+}
+
+function fillField(field, property, value) {
+  const descriptor = describeField(field, {});
+  if (descriptor.readOnly || typeof value !== 'string' || !value.trim()) {
+    throw fail('INVALID_CHANGE', 'The template field cannot hold this value.');
+  }
+  const link = field.matches('a') ? field : field.querySelector('a');
+  if (descriptor.linkImage && property === 'src') {
+    validateImageUrl(value);
+    const holder = document.createElement('div');
+    holder.append(field);
+    replaceLinkImage(holder.querySelector(LINK_IMAGE), value);
+    holder.querySelector('img').setAttribute('alt', '');
+    return holder.firstElementChild;
+  }
+  if (descriptor.type === 'image' && property === 'src') {
+    setImageSource(field, value).setAttribute('alt', '');
+  } else if (descriptor.type === 'list' && property === 'value') {
+    const item = document.createElement('li');
+    replaceText(item, value);
+    field.replaceChildren(item);
+  } else if (descriptor.type === 'text' && (property === 'value' || (property === 'href' && link))) {
+    replaceText(textContainer(link || field), value);
+    if (link) setHref(link, property === 'href' ? value : '');
+  } else throw fail('INVALID_CHANGE', 'The template field cannot hold this value.');
+  return field;
+}
+
+function removeField(table, target) {
+  const element = target.itemIndex === undefined && fieldElement(table, target);
+  const descriptor = element && !element.matches('td, th') && describeField(element, target);
+  if (descriptor?.type !== 'text') throw fail('INVALID_CHANGE', 'Only text fields can be removed.');
+  const quote = element.parentElement.matches('blockquote') ? element.parentElement : null;
+  const before = element.previousElementSibling;
+  const after = element.nextElementSibling;
+  element.remove();
+  if (quote && !quote.children.length && !quote.textContent.trim()) quote.remove();
+  if (!quote && before?.matches('blockquote') && after?.matches('blockquote')
+    && before.nextElementSibling === after) {
+    before.append(...after.childNodes);
+    after.remove();
+  }
+}
+
+function templateField(template, source) {
   const templateTable = typeof template === 'string' && parse(template).querySelector('table');
   const model = templateTable && source && fieldElement(templateTable, { ...source, itemIndex: undefined });
-  if (!model || model.matches('td, th')) throw fail('INVALID_CHANGE', 'The template field is unavailable.');
+  return model && !model.matches('td, th') ? model : null;
+}
+
+function insertField(table, {
+  target, template, source, property, value,
+}) {
+  const model = templateField(template, source);
+  if (!model) throw fail('INVALID_CHANGE', 'The template field is unavailable.');
   const cell = table.rows[target.rowIndex + 1]?.cells[target.cellIndex];
   if (!cell) throw fail('INVALID_CHANGE', 'The field is no longer available.');
-  const field = model.cloneNode(true);
+  const field = fillField(model.cloneNode(true), property, value);
   const wrapper = model.parentElement.matches('blockquote') ? model.parentElement.cloneNode(false) : null;
   wrapper?.append(field);
   const wrapped = wrapper || field;
@@ -262,6 +334,10 @@ function applyChange(table, change) {
     insertField(table, change);
     return;
   }
+  if (change.type === 'removeField') {
+    removeField(table, target);
+    return;
+  }
   const element = fieldElement(table, target);
   if (!element) throw fail('INVALID_CHANGE', 'The field is no longer available.');
   const descriptor = describeField(element, target);
@@ -270,25 +346,12 @@ function applyChange(table, change) {
     validateImageUrl(change.src);
     replaceLinkImage(element.matches(LINK_IMAGE) ? element : element.querySelector(LINK_IMAGE), change.src);
   } else if (change.type === 'setImage' && descriptor.type === 'image') {
-    validateImageUrl(change.src);
-    const image = element.matches('img') ? element : element.querySelector('img');
-    image.setAttribute('src', change.src);
-    ['srcset', 'sizes', 'width', 'height'].forEach((attribute) => image.removeAttribute(attribute));
-    image.closest('picture')?.querySelectorAll('source').forEach((source) => {
-      source.setAttribute('srcset', change.src);
-      source.removeAttribute('sizes');
-      source.removeAttribute('type');
-    });
+    setImageSource(element, change.src);
   } else if (change.type === 'setText' && descriptor.type === 'text') {
     replaceText(textContainer(element.matches('a') ? element : element.querySelector('a') || element), change.value);
   } else if (change.type === 'setLink' && descriptor.href !== undefined) {
-    const { protocol } = new URL(change.href, 'https://example.invalid/');
-    // eslint-disable-next-line no-script-url -- This is a rejection list, not a navigable URL.
-    if (['javascript:', 'data:', 'vbscript:'].includes(protocol)) {
-      throw fail('INVALID_CHANGE', 'Unsupported link protocol.');
-    }
     const link = element.matches('a') ? element : element.querySelector('a');
-    link.setAttribute('href', change.href);
+    setHref(link, change.href);
     if (isSameUrl(descriptor.value, descriptor.href)) {
       replaceText(textContainer(link), followLinkText(descriptor.value, change.href));
     }
@@ -443,7 +506,9 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
       const guarded = { ...request, changes: [change] };
       assertRequest(guarded);
       const element = sourceBlocks(parse(live.html))[live.index];
-      const field = fieldElement(blockTable(element), request.target);
+      const field = request.insert
+        ? templateField(request.insert.template, request.insert.source)
+        : fieldElement(blockTable(element), request.target);
       const descriptor = field && describeField(field, request.target);
       if (descriptor?.type !== 'image' || descriptor.readOnly) {
         throw fail('READ_ONLY', 'Select a single image field before uploading.');

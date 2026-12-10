@@ -67,6 +67,15 @@ function alignFields(fields, signatures) {
   return complete ? aligned : null;
 }
 
+function isRemovable(field, fields, aligned, signatures) {
+  if (!field?.target || field.type !== 'text' || isBareCell(field) || !signatures) return false;
+  if (!aligned && fields.length !== signatures.length) return false;
+  const slots = aligned || fields;
+  const remaining = fields.filter((entry) => entry !== field);
+  const next = alignFields(remaining, signatures);
+  return !!next && remaining.every((entry) => next.indexOf(entry) === slots.indexOf(entry));
+}
+
 function insertionPoint(aligned, fieldIndex, rowIndex, cellIndex) {
   const before = aligned.slice(0, fieldIndex).filter(Boolean).pop();
   const after = aligned.slice(fieldIndex + 1).find(Boolean);
@@ -158,7 +167,8 @@ export function resolveBlockFields(block, definitions, { itemIndex = 0 } = {}) {
       return {
         ...definition,
         value: '',
-        readOnly: true,
+        ...(definition.signature?.endsWith(':link') ? { href: '' } : {}),
+        readOnly: false,
         absent: true,
         key: `${rowIndex}-${definition.key}`,
         target: null,
@@ -175,6 +185,8 @@ export function resolveBlockFields(block, definitions, { itemIndex = 0 } = {}) {
       ...(matches ? field : { value: '', readOnly: true }),
       key: matches && field.target ? targetKey(field.target) : `${rowIndex}-${definition.key}`,
       target: matches ? field.target : null,
+      removable: matches && !isBareCell({ tagName: definition.templateTagName })
+        && isRemovable(field, fields, aligned, definition.cellSignatures),
       itemIndex: definition.multi ? itemIndex : undefined,
       multiline: definition.multiline || field?.multiline,
       items: matches && field.type === 'list' ? (field.items || []).map((entry, index) => ({
