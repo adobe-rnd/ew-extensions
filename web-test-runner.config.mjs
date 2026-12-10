@@ -17,6 +17,12 @@ export default {
           ? ['--no-sandbox', '--disable-setuid-sandbox']
           : [],
       },
+      createPage: async ({ context }) => {
+        const page = await context.newPage();
+        const cdp = await page.target().createCDPSession();
+        await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+        return page;
+      },
     }),
   ],
   plugins: [importMapsPlugin({})],
