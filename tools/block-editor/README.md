@@ -56,12 +56,17 @@ example, a group on one library page can contain a block that has its own page
 elsewhere. The extension uses the first template whose fields metadata fits the
 selected block. If no template fits, it uses the first template that has fields
 metadata. If no template has fields metadata, it uses the first match.
+For non-repeating fits involving optional rows, ties first prefer coverage of
+more page rows, then the complete optional-aware template with more slots.
+Other ties keep library source order.
 
 The extension rechecks the match when the selected block's structure changes,
 even if its name, variant, and position stay the same. For repeating blocks,
 the first item's structure determines the match. Ordinary content edits preserve
-the match unless empty image spacers change field matching. Hidden `IGNORE`
-fields still participate in template compatibility checks.
+the match unless empty image spacers change field matching. With optional
+settings on a non-repeating selection, normalized two-cell key changes also
+recheck the candidates. Hidden `IGNORE` fields still participate in template
+compatibility checks.
 
 ### Using AI
 
@@ -134,18 +139,301 @@ same as a repeating block item.
 
 ### Dropdown options
 
-For simple key/value rows, you can provide predefined choices through the block
-library index's `options` sheet:
+You can provide predefined choices through the block library index's `options`
+sheet:
 
-| blocks | key | values |
-| --- | --- | --- |
-| hero | Color | Green=green\|Blue=blue\|Purple=purple |
+| blocks | key | values | type |
+| --- | --- | --- | --- |
+| hero | Color | Green=green\|Blue=blue\|Purple=purple | |
+| all | Size | Small=s\|Medium=m\|Large=l | radio |
 
 `blocks` is a comma-separated list of block names, or `all` for shared options.
-`key` matches the key in the block's key/value row. Separate choices with `|`;
-`Label=value` provides a display label and a stored value. If `=value` is omitted,
-the label itself is stored. These options are separate from the field labels in
-Library Metadata.
+For simple key/value rows, `key` matches the key in the block's key/value row, so
+the value gets that list automatically. Any other text field can use a list by
+naming its `key` in the `options` column of the `fields` sheet (see
+[Field settings](#field-settings)). Keys ignore case and extra spaces. Keys starting with
+`variant:` (case-insensitive) are reserved for [variant groups](#variant-groups)
+and are never used as field option lists.
+
+Separate choices with `|`; `Label=value` provides a display label and a stored
+value. If `=value` is omitted, the label itself is stored; `=value` alone shows the
+value as its label. Empty choices are ignored. These options are separate from the
+field labels in Library Metadata.
+
+`type` is optional: `radio` shows radio buttons; `select`, blank or any other
+value shows a dropdown. A row for the block wins over an `all` row with the same
+key, and among rows for the same block and key the last one with choices wins.
+
+Option lists are closed: only option values are written to the document. A value
+already in the document that is not in the list is kept and shown with a warning
+until you choose a listed option. Matching is exact, including case.
+
+### Field settings
+
+To guide authors, add a `fields` sheet to the block library index. Each row adds
+settings to one field, identified by its label in the block's **Fields** metadata,
+or defines an on/off switch with its own label.
+Keep the blocks sheet first in the index; `fields` is an additional sheet, like
+`options`.
+
+| block | variant | field | type | help | placeholder | default | options | token | optional |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| all | | Title | | Keep titles under 60 characters. | | | | | |
+| hero | | Title | | | Enter a headline | | | | |
+| hero | dark | Call to action | textarea | Shown on the dark background. | | Learn more | | | |
+| hero, cards | dark, large | Title | | Use a short title on large dark blocks. | | | | | |
+| cards | | Tag | | Shown on the card corner. | Choose a size | m | Size | | |
+| hero | | Badge size | select | | | | Size | | |
+| hero | | Bleed | boolean | Extend to the edges. | | | | bleed | |
+| hero | | Scale | | Adjust the scale. | | 1.2 | | | yes |
+
+- `block` is a comma-separated list of block names, or `all` for every block.
+  Names are matched like block names elsewhere: case, spaces, hyphens and
+  underscores are ignored.
+- `variant` is optional. A comma-separated list of variant tokens applies the row
+  only when the block has **all** of those tokens, in any order or case.
+- `field` matches a Fields label, ignoring case and extra spaces. Fields that share
+  a label share its settings. Labels with no matching field are ignored, except
+  switches, which need no Fields cell.
+- `type` is optional. `text` keeps the field's current control. `textarea` shows a
+  multi-line text box for a single-line text field. `number` only validates the
+  value as a number; it does not change the control. A field that is already
+  multi-line is never narrowed to one line, and dropdowns, lists and images keep
+  their controls. For a field with an option list, `select` shows a dropdown and
+  `radio` shows radio buttons; this overrides the list's own `type` on the
+  `options` sheet. `boolean` with a `token` shows an on/off switch (see below);
+  it never changes a content field with the same label, so give the switch its
+  own label. Any other value is ignored for now.
+- `options` is optional. It names a `key` on the `options` sheet, and any text
+  field then offers only that list's choices, ahead of a key/value row's own key.
+  If the key has no choices, the field keeps the control it would have without
+  it, and a `type` in the same row does not change it. On a list field, each item
+  gets the list. A linked field keeps a free URL box.
+- `help` is shown under the field and announced as the control's description.
+- `placeholder` is shown in an empty text box, or in a dropdown with no selection
+  instead of "Please Select". Radio buttons have no placeholder.
+- `token` is the variant token a `boolean` switch adds or removes. It is matched
+  like block names; a token containing `,` or `)` is ignored.
+- `default` is shown under the field as `Default: …` for reference (it never
+  turns a switch on). When an
+  optional row is added, a nonempty default is inserted into its writable text
+  fields as plain text. Existing rows are never rewritten by defaults.
+- `optional` makes the field's whole row optional in non-repeating blocks.
+  Trimmed, case-insensitive `true`, `yes`, `y`, `1`, and `x` enable it; `false`,
+  `no`, `n`, and `0` disable it. Blank or invalid values inherit earlier settings.
+  An explicit false overrides an inherited true using the same precedence below.
+- `required` is optional. A recognized true value (as for `optional`) reports
+  `Required` when the value is empty or only whitespace; a false value clears an
+  inherited requirement.
+- `min` and `max` are optional inclusive bounds written as plain decimals (such as
+  `0`, `10`, `-5` or `0.5`; hex and exponents are ignored). For text they limit the
+  character count (whole, non-negative numbers only; each emoji counts as one). For
+  `type` = `number` they limit the value, and `Enter a number.` is shown when the
+  value is not a plain decimal. If `min` ends up above `max`, both are ignored.
+- `severity` is optional: `error` (the default) or `warning`. It has no effect on
+  its own.
+
+Column names are case-insensitive. Sheet values are always shown as plain text.
+
+| block | variant | field | type | required | min | max | severity |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| all | | Title | | true | | 60 | |
+| cards | | Links | | | | 40 | warning |
+| stats | | Count | number | true | 0 | 100 | |
+
+**Precedence.** Rows that apply to the selected block are applied in this order,
+and later rows override earlier ones:
+
+1. `all` rows without a variant.
+2. Rows naming the block without a variant.
+3. Rows with a variant whose tokens are all present, the most specific last:
+   rows with fewer tokens first; at the same count, `all` rows before rows that
+   name the block.
+
+Rows of the same rank apply in sheet order (and in library source order when
+several indexes have a `fields` sheet), so the later row wins. A row that lists
+both `all` and the block counts as naming the block. Each row overrides only the
+columns it fills in: blank or invalid cells inherit the earlier valid value, so
+an unsupported `type` or rule value never replaces a valid one. A blank cell
+cannot clear an inherited value.
+
+**On/off switches.** A switch appears after the variant controls, even without a
+Fields template. On adds its token to the header (`Hero (dark, bleed)`); off
+removes only that token. Content rows are never changed. A row may qualify itself
+with its own token (`variant` = `bleed`, `token` = `bleed`): switches are resolved
+as if their own token were present, so they stay available when off, while other
+`variant` tokens must already be on the block. If rows bind one label to several
+tokens and toggling would change which one wins, the switch is hidden. Switches
+may share tokens with variant groups; both controls show the same header state.
+
+**Validation.** Rules apply to editable text fields (a link's text, not its URL)
+and, for a list, to each item's text; option-backed fields are checked as text.
+A `required` list with no items, or image with no source, reports `Required` on
+its Add item or Replace image button. An empty optional value is never checked.
+Validation is advisory: it never blocks edits.
+
+For a list field, the help and default notes appear once below the list, and the
+placeholder and description apply to each item's text box, dropdown or radio
+group. For an image, the
+notes appear below **Replace image**; `placeholder` and `type` do not apply.
+
+**Optional rows.** Keep the complete example in the library, including every
+optional row, and mirror all its cells and fields in the Fields metadata.
+For example, the library row `scale | 1.2` has metadata `IGNORE | Scale`;
+the Scale settings row above lets authors use **Add Scale** and **Remove Scale**.
+Any nonblank, non-`IGNORE` field label marked optional makes its row optional.
+The first labelled field supplies the row's control name. Repeating (`multi`)
+blocks and templates without optional rows keep their existing behavior.
+
+New optional rows use two cells: a fixed key and its value. A fixed key requires
+exactly one nonempty text field in the example's first cell and blank or `IGNORE`
+metadata for that field. Keys match ignoring case and collapsed whitespace, not
+punctuation. If that first field is editable, the row is positional instead.
+Single-cell `key: value` lines are not parsed as keys, and neither is a first
+cell the sidebar cannot read whole, such as words around a link.
+
+Legacy positional rows, such as a Form intro and disclaimer, stay in template
+order between matched keys and uniquely shaped required rows. Ambiguous
+intervals stay read-only while independently identified rows stay editable.
+A sole same-shaped replacement cannot be distinguished from the original
+positional row; use fixed keys when stable identity is needed.
+
+**Add** places the example row before its nearest identified successor in
+template order, otherwise after its nearest predecessor, otherwise at the end.
+Crossed anchors append a fixed-key row; the new row, with its defaults, must
+preserve existing bindings and extra rows, or the sidebar says “Add this row in
+the document.” Defaults are applied only to writable labelled text (only the value
+cell for fixed-key rows). Empty or unset defaults preserve the example; `0` and
+`false` are real text. Uniformly formatted writable text accepts defaults;
+inherently read-only rich text, images and lists keep the example content.
+
+**Remove** deletes the identified page row, even if reordered. The final content
+row cannot be removed: its disabled button has a visible explanation. Required
+rows have no Remove control. Unknown rows remain visible as read-only summaries,
+with line breaks, link text and URLs, image alt or source, and list items.
+For a duplicate page key, the first occurrence is identified and later ones
+are read-only extras; Remove is offered only when the row becomes absent or a
+later duplicate with the same key takes over, without changing other row bindings
+or extras. Otherwise the sidebar says “Remove this row in the document.”
+Duplicate template keys disable only those rows, not unrelated unique keys.
+After a successful Add, focus moves to an editable control in the new row,
+its Remove button, or the selected-block button; after Remove it moves to Add
+or the selected-block button. Intervening selection changes or deliberate focus
+movement cancel restoration.
+
+**Inline messages and summary.** Issues appear below each control as soon as a
+block is selected and update as you type. Errors set `aria-invalid`; warnings are
+prefixed with `Warning: `. A summary at the top of the form lists every issue;
+activating one opens its repeating item if needed and focuses the control.
+
+**Known limitation.** For dropdowns, the description (help, default and any
+off-list warning) and the validation attributes are set on the
+outer picker element only. The picker does not pass them to its inner button, so
+screen readers may not announce the help text or validation state when the
+dropdown has focus; they are still shown on screen, and issues also appear in the
+summary. A supported way to forward them depends on a future picker update.
+
+**Validation event.** `<ew-block-properties>` exposes the current result on its
+`validation` property and dispatches a bubbling, composed `ew-block-validation`
+event whenever that result changes:
+
+```js
+{
+  block: 'Cards', variant: '', documentId: 'doc',
+  target: { attribute: 'source-block', index: 10 },
+  valid: false, // false only when an issue has severity 'error'
+  issues: [
+    { field: 'Title', itemIndex: 0, severity: 'error', message: 'Required' },
+    { field: 'Links', itemIndex: 0, listItemIndex: 1, severity: 'warning', message: 'Use 40 characters or fewer.' },
+  ],
+}
+```
+
+`itemIndex` and `listItemIndex` are zero-based and present only when they apply.
+Nothing is sent before the first selection; deselecting sends one cleared result
+(`block: ''`, `target: null`, `valid: true`, `issues: []`).
+
+### Variant groups
+
+To let authors combine variant tokens without a library example for every
+combination, add `variant:` rows to the library index's `options` sheet:
+
+| blocks | key | values | type |
+| --- | --- | --- | --- |
+| hero | variant: Theme | Light=light\|Dark=dark | one |
+| hero, cards | variant: Layout | Wide=wide\|Tall=tall | many |
+
+- `blocks` names the blocks, matched like block names. `all` is not a wildcard
+  here.
+- `key` is `variant:` followed by the group name. These rows never appear as
+  field dropdown options. A later valid row for the same group replaces the
+  earlier one.
+- `values` lists `Label=token` entries separated by `|`; a bare `token` is its
+  own label. Tokens containing `,` or `)` cannot be written in the header, so
+  they are shown as read-only notes.
+- `type` is `one` (default: a dropdown with **None**) or `many` (checkboxes).
+
+Changing a group rewrites the header as `Name (token, token)`, or `Name` when no
+tokens remain. Only that group's tokens change; new ones take the place of the
+first removed one. Tokens outside every group and switch are kept and listed as
+read-only text. If a `one` group already has several tokens, the dropdown shows them all
+until the author picks one or **None**. On a `div` block a multi-word token is
+written as one hyphenated class, as EDS renders it. Without groups, the sidebar
+keeps the single **Variant** dropdown. It ignores switch tokens that no option
+contains and keeps them when another option or **No variant** is chosen.
+
+**Closest example.** When no library example has the block's exact tokens (in
+any order), fields come from the example of the same block whose tokens are all
+on the block, preferring fields that fit the block, then any fields, then no
+`fields` metadata, then broken metadata, and then the most tokens. Field
+settings still use the full variant. **Generate fields** targets the selected
+variant, and a fallback example's broken metadata is never offered for
+**Repair fields**.
+
+#### Rich text
+
+Set `type` to `richtext` to edit a whole cell with formatting. The field must be
+the only label in its Fields metadata cell. Two more columns limit what authors
+can use; blank means everything, and they inherit like the other columns:
+
+| block | variant | field | type | marks | styles |
+| --- | --- | --- | --- | --- | --- |
+| hero | | Body | richtext | strong, em, link | body, h2, eyebrow |
+
+- `marks` is a comma-separated list of `strong`, `em` (or `accent`), `link`,
+  `lists` and `buttons`.
+- `styles` is a comma-separated list of `body`, `h1` to `h6` and `eyebrow`.
+- An unknown value is shown as a configuration error instead of an editor.
+
+The cell is stored as plain HTML: paragraphs, `h1`–`h6`, `ul`/`ol` lists,
+`strong`, `em`, line breaks and links (`http`, `https`, `mailto`, `tel` or a
+relative link on the site). An eyebrow is stored as `<p>[[eyebrow|text]]</p>`.
+A button is a paragraph holding only a link wrapped in `strong` or `em`, or
+both. Marks are written the way DA stores them: `em` outside `strong` outside
+the link.
+
+`em` is the **Accent** tool. The editor shows it as muted text, not italic,
+because that is how the site renders it.
+
+Bold and Accent work like a document editor: a button shows as on only when the
+whole selection has the mark, and clicking it adds the mark unless the whole
+selection already has it.
+
+A cell with anything else, such as images, tables, underline, link targets, bold
+or italic nested inside the same formatting, or formatting the field does not
+allow, stays read-only: the sidebar explains why and never rewrites it.
+
+Rich text is not saved on blur. Select **Save changes** to write the cell, or
+**Discard changes** to return to the saved content. If the block changed on the
+canvas since you started editing, the save is refused as a conflict
+(`STALE_LIVE`) and your draft is kept until you discard it. DA may rewrite the
+markup as it stores it, for example by keeping formatting off line breaks; the
+sidebar accepts the stored version as saved instead of treating the difference
+as a conflict.
+
+The formatting toolbar is one Tab stop: move between its controls with the arrow
+keys, Home and End. In the Link or Button panel, Escape closes the panel without
+applying it.
 
 ## Using the sidebar
 
@@ -154,9 +442,9 @@ to another block updates the sidebar, and moving outside all blocks clears it.
 
 | Task | How |
 | --- | --- |
-| Edit text or links | Change the field and move focus away to apply it. Simple links expose their text and destination. |
-| Change a configured value | Select an option from its dropdown. |
-| Change the variant | Use **Variant** to apply a variant available in the library. This changes the block's variant classes, not its content template. |
+| Edit text or links | Change the field and move focus away to apply it. Simple links expose their text and destination. Rich text fields are the exception: select **Save changes** (see [Rich text](#rich-text)). |
+| Change a configured value | Select an option from its dropdown or radio buttons. |
+| Change the variant | Use the variant group controls, on/off switches, or **Variant** when no groups are configured to update the block's variant tokens (`Name (token, token)`). Groups and switches keep other tokens. |
 | Replace the block | Click the block name to open the canvas's existing **Blocks** library and choose a replacement template. |
 | Edit repeating items | Expand an item to show its fields. Use **Add item** or its delete button to change the item count. |
 | Reorder repeating items | Drag an item by its header, or focus the item and press **Alt+ArrowUp** / **Alt+ArrowDown**. |
@@ -167,20 +455,22 @@ Image uploads are stored with a unique filename in the document's media folder,
 so replacing an image does not overwrite an asset used elsewhere. Existing alt
 text and enclosing links are preserved. AEM Assets browsing is not supported.
 
-There is no separate sidebar save step. Changes enter the live editor and follow
-its normal autosave; a successful sidebar update is not a separate confirmation
-that durable saving has finished.
+Other fields have no separate sidebar save step. Changes enter the live editor
+and follow its normal autosave; a successful sidebar update is not a separate
+confirmation that durable saving has finished. Rich text fields are the
+exception: they are written only when you select **Save changes**, and the
+written cell then follows the same autosave.
 
 ## Troubleshooting and limitations
 
 | Symptom | What to check |
 | --- | --- |
-| No fields appear | Place the caret inside a block, check that its exact variant is in the Blocks library, and add its fields metadata. |
-| **Generate fields** or **Repair fields** appears | The selected template has missing or invalid field metadata. Generate or repair it, save the library document, then click **Refresh**. |
+| No fields appear | Place the caret inside a block, check that the Blocks library has a template for the block's exact variant (or a subset/base template whose tokens are all on the block), and add its fields metadata. |
+| **Generate fields** or **Repair fields** appears | The matched template has missing or invalid field metadata (**Repair fields** is shown only for an exact variant match). Generate or repair it, save the library document, then click **Refresh**. |
 | A field does not match the selected block structure | Compare the page block with its library template and check the metadata's row, cell, and field counts. Incompatible fields are not editable. |
-| A field is read-only | Check document permissions and content structure. Complex rich/nested markup, mixed text/image fields, and fields with multiple images are not editable through the sidebar. |
+| A field is read-only | Check document permissions and content structure. Mixed text/image fields and fields with multiple images are not editable through the sidebar. Complex rich or nested markup is editable only in a `richtext` field that can keep all of it (see [Rich text](#rich-text)). |
 | A library template cannot load | Check its library entry and document availability, then click **Retry loading library**. Other successfully loaded templates remain usable. |
-| An edit conflicts with a canvas update | Review the latest canvas content. **Discard drafts** clears pending text edits and returns to the latest live values without reloading the document. |
+| An edit conflicts with a canvas update | Review the latest canvas content. **Discard changes** clears pending edits, including rich text drafts, and returns to the latest live values without reloading the document. A rich text field also has its own **Discard changes** for its draft. |
 
 Edits are checked against the captured document and selected block before being
 applied. If the selection moves or the document changes while you are editing,

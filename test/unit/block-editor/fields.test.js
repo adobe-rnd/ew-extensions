@@ -1,8 +1,10 @@
 import { expect } from '@esm-bundle/chai';
 import {
   buildBlockFieldDefinitions, resolveBlockFields, matchFieldCount, isMultiBlockConfigured,
-  processBlockOptions, EditorSession, sameTarget, blockFieldStructure,
+  processBlockOptions, EditorSession, sameTarget, blockFieldStructure, resolveFieldOptions,
+  mapBlockRows, planRowInsertion, planRowRemoval, describeExtraRows,
 } from '../../../tools/block-editor/fields.js';
+import { describeBlock } from '../../../tools/block-editor/document.js';
 
 const blockTarget = { attribute: 'data-block-index', index: 10 };
 const target = { ...blockTarget, rowIndex: 0, cellIndex: 0, fieldIndex: 0 };
@@ -366,13 +368,13 @@ describe('revision-bound draft lifecycle', () => {
       expect(session.edit(field, 'value', 'Typing').conflict).to.equal(false);
     });
 
-    it('does not mistake a newer conflicting snapshot for its own acknowledgement', () => {
-      const edit = session.edit(field, 'value', 'Typing');
+    it('accepts the value the host stored for its own write as the new base', () => {
+      const edit = session.edit(field, 'value', 'Typing ');
       session.draft(field, 'value', 'More typing');
-      session.receive(state(2, [['Remote title', 'Caption']]));
-      expect(session.acknowledge(edit, 'value', 'Typing')).to.equal(false);
-      expect(session.edit(field, 'value', 'More typing').conflict).to.equal(true);
-      expect(session.value(field, 'value')).to.equal('More typing');
+      session.receive(state(2, [['Typing', 'Caption']]));
+      expect(session.acknowledge(edit, 'value', 'Typing ')).to.equal(true);
+      expect(session.edit(field, 'value', 'More typing').conflict).to.equal(false);
+      expect(session.edit(field, 'value', 'Typing')).to.equal(null);
     });
 
     it('does not let an older no-op blur delete newer queued typing', () => {
@@ -412,5 +414,213 @@ describe('revision-bound draft lifecycle', () => {
     session.receive({ documentId: 'other', revision: 1 });
     expect(session.drafts.size).to.equal(0);
     expect(session.capture(target).documentId).to.equal('other');
+  });
+});
+
+describe('option lists for any field', () => {
+  const choice = (title, value = title) => ({ title, value });
+  const pick = (data, request) => resolveFieldOptions(processBlockOptions(data).get('Cards'), request);
+
+  it('parses choices, skipping empty ones and rows with none so they never mask a usable list', () => {
+    const options = processBlockOptions([
+      { blocks: 'all', key: 'Size', values: 'S=s', type: 'radio' },
+      { blocks: ' cards ', key: ' Color ', values: '  Red = r | | =xl |  Only= | = ' },
+      { blocks: 'cards', key: 'Size', values: ' | = |' },
+      { blocks: 'cards', key: 'Color', values: ' | ' },
+      null,
+    ]).get('cards');
+    expect(options.get('color')).to.deep.equal([choice('Red', 'r'), choice('xl'), choice('Only')]);
+    expect(resolveFieldOptions(options, { binding: 'Size' })).to.deep.equal({ values: [choice('S', 's')], optionDisplay: 'radio' });
+  });
+
+  it('takes values and display from the same winning row', () => {
+    const rows = [
+      { blocks: 'all', key: 'Size', values: 'A=a', type: 'radio' },
+      { blocks: 'cards', key: 'Size', values: 'B=b', type: ' RADIO ' },
+    ];
+    expect(pick(rows, { binding: 'size' })).to.deep.equal({ values: [choice('B', 'b')], optionDisplay: 'radio' });
+    expect(pick([...rows, { blocks: 'cards', key: 'Size', values: 'C=c', type: 'radios' }], { binding: 'size' }))
+      .to.deep.equal({ values: [choice('C', 'c')], optionDisplay: 'select' });
+  });
+
+  it('binds by normalized key ahead of the 2-cell key and falls back when the binding has no choices', () => {
+    const rows = [
+      { blocks: 'cards', key: 'Shirt Size', values: 'S=s' },
+      { blocks: 'cards', key: 'Color', values: 'Red=red', type: 'radio' },
+    ];
+    const cases = [
+      [{ binding: ' shirt  SIZE ', optionKey: 'Color' }, 's', 'select'],
+      [{ binding: 'shirt-size', type: 'radio' }, 's', 'radio'],
+      [{ binding: ' ', optionKey: 'Color', type: 'select' }, 'red', 'select'],
+      [{ binding: 'Nope', optionKey: 'Color', type: 'select' }, 'red', 'radio'],
+    ];
+    cases.forEach(([request, value, optionDisplay]) => {
+      const { values, optionDisplay: display } = pick(rows, request);
+      expect([values[0].value, display], JSON.stringify(request)).to.deep.equal([value, optionDisplay]);
+    });
+    const none = { values: undefined, optionDisplay: '' };
+    expect(pick(rows, { binding: 'Nope' })).to.deep.equal(none);
+    expect(resolveFieldOptions(undefined, { optionKey: 'Color' })).to.deep.equal(none);
+    expect(resolveFieldOptions(new Map([['color', []]]), { optionKey: 'Color' })).to.deep.equal(none);
+  });
+});
+
+describe('block editor optional rows', () => {
+  const cells = (entry) => (Array.isArray(entry) ? entry : [entry]);
+  const trs = (rows) => rows.map((entry) => `<tr>${cells(entry).map((cell) => `<td>${cell}</td>`).join('')}</tr>`).join('');
+  const tableHtml = (rows, name = 'hero') => `<table><tr><td>${name}</td></tr>${trs(rows)}</table>`;
+  const divHtml = (rows) => `<div class="hero">${rows
+    .map((entry) => `<div>${cells(entry).map((cell) => `<div>${cell}</div>`).join('')}</div>`).join('')}</div>`;
+  const page = (rows, name) => describeBlock({ html: tableHtml(rows, name) });
+  const define = (templateRows, labels, optional, name) => buildBlockFieldDefinitions({
+    template: page(templateRows, name),
+    item: { fields: metadata(`<tr><td>Fields</td></tr>${trs(labels)}`) },
+  }, { isOptional: (label) => optional.includes(label.toLowerCase()) });
+  const sorted = (set) => [...set].sort((a, b) => a - b);
+  const rowMap = (rows, definitions = hero()) => {
+    const map = mapBlockRows(page(rows), definitions);
+    return [Object.fromEntries(map.bindings), sorted(map.absent), sorted(map.invalid), sorted(map.extras)];
+  };
+  const picture = '<picture><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></picture>';
+  const lossy = 'Do not <a href="/scale">scale</a> images';
+  const HERO = ['<h1>Headline</h1>', ['scale', '1'], ['theme color', 'dark'], ['align', 'left']];
+  const HERO_FIELDS = ['Headline', ['IGNORE', 'Scale'], ['', 'Theme'], ['IGNORE', 'Align']];
+  const hero = () => define(HERO, HERO_FIELDS, ['scale', 'theme']);
+
+  it('maps keyed and positional template rows to page rows', () => {
+    const cases = [
+      ['complete', ['<h1>H</h1>', ['scale', '2'], ['theme color', 'x'], ['align', 'c']], [{ 0: 0, 1: 1, 2: 2, 3: 3 }, [], [], []]],
+      ['reordered keys', ['<h1>H</h1>', ['align', 'c'], ['scale', '2']], [{ 0: 0, 1: 2, 3: 1 }, [2], [], []]],
+      ['normalized keys', ['<h1>H</h1>', ['  Theme \n COLOR ', 'x'], ['ALIGN', 'c']], [{ 0: 0, 2: 1, 3: 2 }, [1], [], []]],
+      ['punctuated key', ['<h1>H</h1>', ['theme-color', 'x'], ['align', 'c']], [{ 0: 0, 3: 2 }, [1, 2], [], [1]]],
+      ['"key: value" line', ['<h1>H</h1>', ['align', 'c'], '<p>scale: 2</p>'], [{ 0: 0, 3: 1 }, [1, 2], [], [2]]],
+      ['other shape', ['<h1>H</h1>', ['a', 'b', 'c'], ['align', 'c']], [{ 0: 0, 3: 2 }, [1, 2], [], [1]]],
+      ['missing required key', ['<h1>H</h1>', ['scale', '2']], [{ 0: 0, 1: 1 }, [2], [3], []]],
+      ['duplicate key', ['<h1>H</h1>', ['scale', '1'], ['Scale', '2'], ['align', 'c']], [{ 0: 0, 1: 1, 3: 3 }, [2], [], [2]]],
+      ['malformed first', ['<h1>H</h1>', ['scale', picture], ['scale', '2'], ['align', 'c']],
+        [{ 0: 0, 1: 1, 3: 3 }, [2], [], [2]]],
+      ['key cell around a link', ['<h1>H</h1>', [lossy, 'x'], ['align', 'c']], [{ 0: 0, 3: 2 }, [1, 2], [], [1]]],
+    ];
+    cases.forEach(([name, rows, expected]) => expect(rowMap(rows), name).to.deep.equal(expected));
+  });
+
+  it('aligns positional rows only when exactly one binding is best, around keyed and required anchors', () => {
+    const paragraphs = define(['<p>I</p>', '<p>B</p>', '<p>N</p>'], ['Intro', 'Body', 'Note'], ['intro', 'note']);
+    const local = define(['<p>I</p>', '<p>N</p>', ['align', 'l'], '<p>C</p>'],
+      ['Intro', 'Note', ['IGNORE', 'Align'], 'Caption'], ['intro', 'note']);
+    const anchored = define(['<p>1</p>', '<p>2</p>', ['L', 'V'], picture],
+      ['First', 'Second', ['Pair label', 'Pair'], 'Photo'], ['first', 'second']);
+    const displacing = define(['<p>A</p>', ['b', 'B'], ['1', '2', '3']], ['A', ['B type', 'B'], ['C1', 'C2', 'C3']], ['b']);
+    const skips = define(['<p>A</p>', ['b', 'B']], ['A', ['B type', 'B']], ['a']);
+    const authorable = define(['<h1>H</h1>', ['Size', 'L'], ['align', 'l']],
+      ['Headline', ['Size label', 'Size'], ['IGNORE', 'Align']], ['size']);
+    const templatedLink = define(['<h1>H</h1>', [lossy, '1'], ['align', 'l']],
+      ['Headline', ['IGNORE', 'Scale'], ['IGNORE', 'Align']], ['scale']);
+    const cases = [
+      [paragraphs, ['<p>a</p>', '<p>b</p>'], [{}, [], [0, 1, 2], [0, 1]]],
+      [paragraphs, ['<p>only</p>'], [{ 1: 0 }, [0, 2], [], []]],
+      [local, ['<p>x</p>', ['align', 'c'], '<p>c</p>'], [{ 2: 1, 3: 2 }, [], [0, 1], [0]]],
+      [anchored, ['<p>x</p>', ['N', 'A'], picture], [{ 2: 1, 3: 2 }, [], [0, 1], [0]]],
+      [displacing, [['x', 'y'], '<p>a</p>', ['p', 'q', 'r']], [{ 0: 1, 2: 2 }, [1], [], [0]]],
+      [skips, [['x', 'y', 'z'], ['c', 'd']], [{ 1: 1 }, [0], [], [0]]],
+      [authorable, ['<h1>H</h1>', ['Weight', 'B'], ['align', 'l']], [{ 0: 0, 1: 1, 2: 2 }, [], [], []]],
+      [authorable, ['<h1>H</h1>', ['align', 'l'], ['Size', 'L']], [{ 0: 0, 2: 1 }, [1], [], [2]]],
+      [templatedLink, ['<h1>H</h1>', [lossy, '2'], ['align', 'l']], [{ 0: 0, 1: 1, 2: 2 }, [], [], []]],
+    ];
+    cases.forEach(([definitions, rows, expected], index) => expect(rowMap(rows, definitions), `${index}`)
+      .to.deep.equal(expected));
+  });
+
+  it('isolates duplicate template keys and keeps Form intro and disclaimer slots apart', () => {
+    const duplicated = define(['<h1>H</h1>', ['scale', '1'], ['scale', '2'], ['align', 'l']],
+      ['Headline', ['IGNORE', 'Scale'], ['IGNORE', 'Scale two'], ['IGNORE', 'Align']], ['scale', 'scale two']);
+    expect(rowMap(['<h1>H</h1>', ['scale', '5'], ['align', 'l']], duplicated))
+      .to.deep.equal([{ 0: 0, 3: 2 }, [], [1, 2], [1]]);
+    const form = define(['<p>Intro</p>', ['text', 'Name', 'req'], ['email', 'Email', 'req'], '<p>Fine</p>'],
+      ['Intro', ['Name type', 'Name', 'Name rule'], ['Email type', 'Email', 'Email rule'], 'Disclaimer'],
+      ['intro', 'disclaimer'], 'form');
+    const [intro, name, email, fine] = ['<p>Hi</p>', ['text', 'N', 'y'], ['email', 'E', 'n'], '<p>F</p>'];
+    expect(rowMap([name, email], form)).to.deep.equal([{ 1: 0, 2: 1 }, [0, 3], [], []]);
+    expect(rowMap([intro, name, email], form)).to.deep.equal([{ 0: 0, 1: 1, 2: 2 }, [3], [], []]);
+    expect(rowMap([name, email, fine], form)).to.deep.equal([{ 1: 0, 2: 1, 3: 2 }, [0], [], []]);
+  });
+
+  it('resolves fields to their mapped page rows and marks unmatched rows read-only', () => {
+    const fields = resolveBlockFields(page(['<h1>Big</h1>', ['align', 'center'], ['scale', '2']]), hero());
+    expect(fields.map(({ label, value, pageRowIndex, rowIndex }) => [label, value, pageRowIndex, rowIndex]))
+      .to.deep.equal([['Headline', 'Big', 0, 0], ['Scale', '2', 2, 1], ['Align', 'center', 1, 3]]);
+    expect(fields[1].target).to.include({ rowIndex: 2, cellIndex: 1 });
+    const [, missing] = resolveBlockFields(page(['<h1>H</h1>', ['scale', '2']]), hero()).filter((f) => f.label !== 'Scale');
+    expect(missing).to.include({ label: 'Align', readOnly: true, target: null, rowStatus: 'invalid' });
+    expect(missing.error).to.not.equal('');
+  });
+
+  it('maps a rich text row next to an optional row and keeps it editable', () => {
+    const definitions = buildBlockFieldDefinitions({
+      template: page(['<p>Body</p>', '<p>Note</p>']),
+      item: { fields: metadata(`<tr><td>Fields</td></tr>${trs(['Body', 'Note'])}`) },
+    }, { isOptional: (label) => label === 'Note', rich: (label) => label === 'Body' });
+    [[['<p>Long <strong>story</strong></p>', '<p>Small print</p>'], { 0: 0, 1: 1 }, []], [['<p>Only</p>'], { 0: 0 }, [1]]]
+      .forEach(([rows, bindings, absent]) => {
+        expect(rowMap(rows, definitions)).to.deep.equal([bindings, absent, [], []]);
+        const [body] = resolveBlockFields(page(rows), definitions);
+        expect(body).to.include({ type: 'richtext', readOnly: false, error: '' });
+        expect(body.target).to.deep.equal({ attribute: 'source-block', index: 0, rowIndex: 0, cellIndex: 0 });
+      });
+  });
+
+  it('stays inactive for multi items, IGNORE-only optional labels and non-optional templates', () => {
+    const match = { template: page(HERO), item: { fields: metadata(`<tr><td>Fields</td></tr>${trs(HERO_FIELDS)}`) } };
+    const legacy = buildBlockFieldDefinitions(match);
+    const short = page(['<h1>H</h1>', ['align', 'left']]);
+    [() => false, (label) => !label || label === 'IGNORE'].forEach((isOptional) => {
+      const definitions = buildBlockFieldDefinitions(match, { isOptional });
+      expect(definitions).to.deep.equal(legacy);
+      expect(mapBlockRows(short, definitions)).to.equal(null);
+      expect(resolveBlockFields(short, definitions)).to.deep.equal(resolveBlockFields(short, legacy));
+    });
+    const cards = { template: page(['<p>1</p>', '<p>2</p>'], 'cards'), item: { fields: metadata('<tr><td>Fields</td></tr><tr><td>Title</td></tr>') } };
+    expect(mapBlockRows(page(['<p>1</p>'], 'cards'), buildBlockFieldDefinitions(cards, { multi: true, isOptional: () => true })))
+      .to.equal(null);
+  });
+
+  it('plans Remove and Add only when every other binding stays the same', () => {
+    const optionalBody = define(['<p>S</p>', '<p>B</p>', '<p>F</p>'], ['Subtitle', 'Body', 'Footer'], ['subtitle', 'body']);
+    const ambiguous = page(['<p>s</p>', '<p>b</p>', '<p>f</p>']);
+    [0, 1, 2].forEach((index) => expect(planRowRemoval(ambiguous, optionalBody, index), `${index}`).to.equal(null));
+    expect(planRowRemoval(page(['<h1>H</h1>', ['align', 'c'], ['scale', '2']]), hero(), 1)).to.equal(2);
+    expect(planRowRemoval(page(['<h1>H</h1>', [lossy, 'x'], ['align', 'c']]), hero(), 1)).to.equal(null);
+    expect(planRowInsertion(page(['<h1>H</h1>', ['align', 'c']]), hero(), 2))
+      .to.deep.equal({ templateIndex: 2, index: 1, append: false });
+
+    const labelled = define([['Custom', 'Example'], ['theme', 'dark']], [['Label', 'Copy'], ['IGNORE', 'Theme']], ['label']);
+    const themed = page([['theme', 'existing']]);
+    const withDefault = (value) => ({ defaultFor: (label) => (label === 'Label' ? value : undefined) });
+    expect(planRowInsertion(themed, labelled, 0, withDefault('Size'))).to.deep.equal({ templateIndex: 0, index: 0, append: false });
+    expect(planRowInsertion(themed, labelled, 0, withDefault('Theme ')), 'default would steal a key').to.equal(null);
+  });
+
+  it('summarizes extra rows as plain-text lines from the live source', () => {
+    const rows = [...HERO,
+      ['notes', 'Before <a href="https://example.com">Link</a> After'],
+      ['more', 'Before <strong>Bold</strong> After<p>Para</p>'],
+      ['list', '<ol><li>Alpha<ul><li>Beta</li></ul></li><li>Gamma</li></ol>']];
+    const block = page(rows);
+    const map = mapBlockRows(block, hero());
+    [tableHtml(rows), divHtml(rows)].forEach((source) => expect(describeExtraRows(block, map, source)
+      .map(({ pageRowIndex, label, cells: [, value] }) => [pageRowIndex, label, value])).to.deep.equal([
+      [4, 'notes', [['Before Link (https://example.com) After']]],
+      [5, 'more', [['Before Bold After'], ['Para']]],
+      [6, 'list', [['1. Alpha', '  - Beta', '2. Gamma']]],
+    ]));
+    expect(describeExtraRows(block, map, '<p>stale</p>')[0].cells[1]).to.deep.equal([['Link (https://example.com)']]);
+  });
+
+  it('adds normalized two-cell row keys to the structure only on request', () => {
+    const base = page(['<h1>H</h1>', ['scale', '1']]);
+    const keyed = (rows) => blockFieldStructure(page(rows), { includeRowKeys: true });
+    expect(blockFieldStructure(page(['<h1>H</h1>', ['size', '1']]))).to.equal(blockFieldStructure(base));
+    expect(keyed(['<h1>Other</h1>', ['  SCALE ', '2']])).to.equal(keyed(['<h1>H</h1>', ['scale', '1']]));
+    expect(keyed(['<h1>H</h1>', ['size', '1']])).to.not.equal(keyed(['<h1>H</h1>', ['scale', '1']]));
   });
 });
