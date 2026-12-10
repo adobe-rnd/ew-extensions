@@ -169,13 +169,15 @@ async function fetchLibraryResource(source) {
   }
   const response = await dependencies.daFetch(source.url, { noRedirect: true });
   if (response.status !== 404 || !source.fallback) return { response, url: source.url, base: source.contentUrl };
-  return { response: await fetch(source.fallback), url: source.fallback, base: source.fallback };
+  return {
+    response: await fetch(source.fallback), url: source.fallback, base: source.fallback, fellBack: true,
+  };
 }
 
 async function fetchJson(source) {
-  const { response, url } = await fetchLibraryResource(source);
+  const { response, url, fellBack } = await fetchLibraryResource(source);
   if (!response.ok) throw new Error(`Unable to fetch ${url}: ${response.status}`);
-  return response.json();
+  return { index: await response.json(), document: fellBack ? source.fallback : source.contentUrl };
 }
 
 function plainHtml(value) {
@@ -186,11 +188,16 @@ function plainHtml(value) {
 }
 
 async function getBlockVariants(source, context) {
-  const { response, url, base } = await fetchLibraryResource(source.authenticated
+  const {
+    response, url, base, fellBack,
+  } = await fetchLibraryResource(source.authenticated
     ? { ...source, fallback: source.fallback && plainHtml(source.fallback) }
     : { ...source, url: plainHtml(source.url) });
   if (!response.ok) throw new Error(`Unable to load block template ${url}: ${response.status}`);
-  return parseVariants(await response.text(), base, context);
+  return {
+    variants: parseVariants(await response.text(), base, context),
+    document: fellBack ? source.fallback : source.contentUrl,
+  };
 }
 
 async function load(org, site) {
@@ -208,27 +215,31 @@ async function load(org, site) {
   }
   const context = { org, site };
   const resolved = sources.map((path) => toLibrarySource(path, context));
-  const indexes = await Promise.all(resolved.map(fetchJson));
-  const blocks = indexes.flatMap(firstSheet).filter((entry) => entry.name && entry.path)
-    .map((entry) => ({ ...entry, source: toLibrarySource(entry.path, context) }))
-    .map(({ source, ...entry }) => ({
-      ...entry, path: source.contentUrl, loadVariants: getBlockVariants(source, context),
-    }));
+  const loadedIndexes = await Promise.all(resolved.map(fetchJson));
+  const indexes = loadedIndexes.map(({ index }) => index);
+  const entries = indexes.flatMap(firstSheet).filter((entry) => entry.name && entry.path);
+  const entrySources = entries.map((entry) => toLibrarySource(entry.path, context));
+  const blocks = entries.map((entry, index) => ({ ...entry, path: entrySources[index].contentUrl }));
   // All variants are shared by fields, variant picker, and row templates.
-  const results = await Promise.allSettled(blocks.map((block) => block.loadVariants));
+  const results = await Promise.allSettled(entrySources.map((source) => getBlockVariants(source, context)));
   const warnings = results.flatMap((result, index) => (result.status === 'rejected' ? [{
     name: blocks[index].name,
     path: blocks[index].path,
     message: result.reason instanceof Error ? result.reason.message : String(result.reason),
   }] : []));
-  const availableBlocks = blocks.filter((block, index) => results[index].status === 'fulfilled');
+  const availableBlocks = blocks.flatMap((block, index) => (
+    results[index].status === 'fulfilled' ? [{
+      ...block,
+      path: results[index].value.document,
+      loadVariants: Promise.resolve(results[index].value.variants),
+    }] : []));
   // eslint-disable-next-line no-console -- Recoverable template failures are console-only.
   if (warnings.length) console.warn('Some block templates could not be loaded:', warnings);
   if (blocks.length && !availableBlocks.length) {
     throw new Error(`No block templates could be loaded. ${warnings.map((warning) => warning.message).join('; ')}`);
   }
   return {
-    ext: { sources: resolved.map((source) => source.contentUrl) },
+    ext: { sources: loadedIndexes.map(({ document }) => document) },
     blocks: availableBlocks,
     warnings,
     options: indexes.flatMap((index) => index.options?.data || []),

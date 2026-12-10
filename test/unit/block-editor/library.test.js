@@ -189,6 +189,8 @@ describe('block editor library loading', () => {
       ['daFetch', `${PROD}/source/org/site/docs/library/blocks/cards.html`, { noRedirect: true }],
       ['fetch', 'https://main--site--org.aem.live/docs/library/blocks/cards.plain.html'],
     ]);
+    expect(loaded.ext.sources).to.deep.equal(['https://main--site--org.aem.live/docs/library/blocks.json']);
+    expect(loaded.blocks[0].path).to.equal('https://main--site--org.aem.live/docs/library/blocks/cards');
     const [item] = await loaded.blocks[0].loadVariants;
     expect(item.dom.querySelector('img').src).to.equal('https://main--site--org.aem.live/media_1.png');
   }));
@@ -208,6 +210,8 @@ describe('block editor library loading', () => {
       ['daFetch', `${PROD}/source/acme/web/library/cards.html`, { noRedirect: true }],
       ['fetch', 'https://main--web--acme.aem.page/library/cards.plain.html'],
     ]);
+    expect(loaded.ext.sources).to.deep.equal(['https://content.da.live/acme/web/library/blocks.json']);
+    expect(loaded.blocks[0].path).to.equal('https://main--web--acme.aem.page/library/cards');
     expect(item.dom.querySelector('img').src).to.equal('https://main--web--acme.aem.page/media_1.png');
   }));
 
