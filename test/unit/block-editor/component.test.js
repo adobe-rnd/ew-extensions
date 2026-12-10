@@ -1281,6 +1281,26 @@ describe('block editor sidebar workflow', () => {
       expect(calls).to.have.length(1);
       expect(element._session.drafts.size).to.equal(0);
     });
+    it('sets cleared display text to the URL just typed, not the saved one', async () => {
+      const { url, text } = inputs(showLink('Camry XSE'));
+      url.dispatchEvent(new Event('focus'));
+      url.value = '/racing/gr86';
+      url.dispatchEvent(new Event('input'));
+      url.dispatchEvent(new Event('blur'));
+      await type(text, '');
+      expect(calls.map(([, request]) => request.changes[0])).to.deep.equal([
+        { type: 'setLink', target: fieldTarget, href: '/racing/gr86' },
+        { type: 'setText', target: fieldTarget, value: '/racing/gr86' },
+      ]);
+    });
+    it('keeps the display text empty while the author is typing', () => {
+      const { text } = inputs(showLink('Camry XSE'));
+      text.dispatchEvent(new Event('focus'));
+      text.value = '';
+      text.dispatchEvent(new Event('input'));
+      expect(rerender().text.value).to.equal('');
+      expect(calls).to.have.length(0);
+    });
     it('renders list items with links as URL and Display text inputs', async () => {
       const item = {
         ...field, key: 'item', label: 'Item 1', value: `${site}${path}`, href: path,
