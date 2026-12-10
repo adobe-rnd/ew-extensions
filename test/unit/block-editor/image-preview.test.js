@@ -110,6 +110,14 @@ describe('block editor authenticated image previews', () => {
     expect(calls).to.have.length(0);
   });
 
+  it('shows public AEM Assets delivery URLs directly without authentication', async () => {
+    const manager = previews();
+    const asset = 'https://delivery-p156958-e1665107.adobeaemcloud.com/adobe/assets/urn:aaid:aem:1/as/x.jpeg';
+    expect(manager.get(asset)).to.equal(asset);
+    await flush();
+    expect(calls).to.have.length(0);
+  });
+
   it('surfaces download failures without falling back to a cookie-dependent image URL', async () => {
     sdk.actions.daFetch = async () => new Response('', { status: 403 });
     const manager = previews();

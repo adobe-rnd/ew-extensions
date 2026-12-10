@@ -112,6 +112,11 @@
   opacity: 0.5;
 }
 
+.ew-block-field-hint {
+  color: var(--s2-gray-700, #505050);
+  font-size: var(--s2-component-s-regular-font-size, 12px);
+}
+
 .ew-block-field-group {
   padding: var(--s2-spacing-150, 12px);
   border: 1px solid var(--s2-gray-300);

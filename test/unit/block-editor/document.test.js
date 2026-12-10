@@ -453,6 +453,37 @@ describe('block editor live HTML replacement adapter', () => {
     const ambiguous = describeBlock({ html: '<table><tr><td>Hero</td></tr><tr><td><p>Caption<img src="/one.png"></p><p><img src="/one.png"><img src="/two.png"></p></td></tr></table>' });
     expect(ambiguous.rows[0].cells[0].fields.every((field) => field.readOnly)).to.equal(true);
   });
+  const ASSET = 'https://delivery-p1-e1.adobeaemcloud.com/adobe/assets/urn:aaid:aem:1/as/x.jpeg';
+  const linkImage = (title = '') => `<a href="${ASSET}"${title ? ` title="${title}"` : ''} data-edit-as="image">${ASSET}</a>`;
+  const cellFields = (cell) => describeBlock({ html: `<table><tr><td>Hero</td></tr><tr><td>${cell}</td></tr></table>` }).rows[0].cells[0].fields;
+  it('describes DA link-images alone in a paragraph or bare as images with their asset URL', () => {
+    const [inParagraph] = cellFields(`<p>${linkImage('Race car')}</p>`);
+    expect(inParagraph).to.include({
+      type: 'image', tagName: 'P', value: ASSET, alt: 'Race car', linkImage: true, readOnly: false,
+    });
+    const [bare] = cellFields(linkImage());
+    expect(bare).to.include({
+      type: 'image', tagName: 'A', value: ASSET, alt: '', linkImage: true, readOnly: false,
+    });
+  });
+  it('keeps link-images mixed with text or other images read-only', () => {
+    const fields = cellFields(`<p>Caption ${linkImage()}</p><p>${linkImage()}<img src="/one.png"></p>`);
+    expect(fields.map((field) => [field.type, field.readOnly])).to.deep.equal([['image', true], ['image', true]]);
+    expect(fields[0]).to.include({ value: ASSET, linkImage: true });
+  });
+  it('previews link-images from their asset URL and refuses to replace them', async () => {
+    live = `<main><div><div class="hero"><div><div><p>${linkImage('Alt')}</p></div><div><h1>Title</h1></div></div></div></div></main>`;
+    select();
+    const [image] = latest().blocks[0].rows[0].cells[0].fields;
+    expect(image.previewSrc).to.equal(ASSET);
+    serveUpload();
+    await expectError(actions.uploadImage(imageRequest(), imageFile()), 'READ_ONLY');
+    await expectError(actions.uploadImage({ ...imageRequest(), target: target() }, imageFile()), 'READ_ONLY');
+    await expectError(apply({ type: 'setImage', target: target(), src: 'https://content.da.live/new.png' }), 'READ_ONLY');
+    expect(calls).to.have.length(0);
+    await apply({ type: 'setText', target: target({ cellIndex: 1 }), value: 'New title' });
+    expect(live).to.include('New title').and.include(`<p>${linkImage('Alt')}</p>`);
+  });
   it('uploads only the asset with authentication and applies its returned URL through guarded replacement', async () => {
     select();
     serveUpload();
