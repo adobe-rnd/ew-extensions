@@ -170,7 +170,10 @@ removed only when both its text and URL are empty; an empty **Link text** that
 uses the link URL counts as empty, so clearing **Link URL** removes such a link.
 If you type into the field again before the removal is saved, your new text is
 saved instead; if you type while the removal is being saved, your text is kept
-as a draft of the now missing field.
+as a draft of the now missing field. Text typed meanwhile into later fields of
+the same cell stays with those fields. If a collaborator reorders or replaces
+same-name blocks while the removal is saved, such drafts are reported as a
+conflict instead.
 
 When a cell has as many fields as the template, fields are matched by position,
 as before. If a cell's content cannot be matched in order, its fields are shown
