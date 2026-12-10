@@ -586,7 +586,7 @@ describe('block editor sidebar workflow', () => {
       }
     });
   }
-  it('does not treat a newer conflicting snapshot as its own successful edit', async () => {
+  it('shows the value the host stored after its own edit, even when it differs from what was sent', async () => {
     const [current] = showTextFields();
     const apply = sdk.actions.applyChanges;
     sdk.actions.applyChanges = async () => {
@@ -595,9 +595,8 @@ describe('block editor sidebar workflow', () => {
     };
     try {
       await element._commitText(current, 'Typing');
-      expect(element._fields[0].value).to.equal('Remote title');
-      expect(element._session.value(element._fields[0], 'value')).to.equal('Typing');
-      expect(element._fieldErrorCode).to.equal('STALE_LIVE');
+      expect(element._session.value(element._fields[0], 'value')).to.equal('Remote title');
+      expect(element._fieldErrorCode).to.equal('');
     } finally { sdk.actions.applyChanges = apply; }
   });
   it('surfaces host-side stale failures after rebasing while preserving drafts', async () => {

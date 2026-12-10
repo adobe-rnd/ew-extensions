@@ -408,7 +408,10 @@ allow, stays read-only: the sidebar explains why and never rewrites it.
 Rich text is not saved on blur. Select **Save changes** to write the cell, or
 **Discard changes** to return to the saved content. If the block changed on the
 canvas since you started editing, the save is refused as a conflict
-(`STALE_LIVE`) and your draft is kept until you discard it.
+(`STALE_LIVE`) and your draft is kept until you discard it. DA may rewrite the
+markup as it stores it, for example by keeping formatting off line breaks; the
+sidebar accepts the stored version as saved instead of treating the difference
+as a conflict.
 
 The formatting toolbar is one Tab stop: move between its controls with the arrow
 keys, Home and End. In the Link or Button panel, Escape closes the panel without

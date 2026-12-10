@@ -788,18 +788,17 @@ export class EditorSession {
     if (!draft || draft !== edit.draft) return false;
     const snapshot = projectSnapshot(this.snapshot, this.rich);
     const current = snapshotField(snapshot, draft.target);
-    if (!current || current.readOnly || current[property] !== value
-      || !canIdentifyField(projectSnapshot(edit.snapshot, this.rich), snapshot, draft.target, {
-        target: draft.target, property, value,
-      })) return false;
-    draft.base = value;
+    if (!current || current.readOnly) return false;
+    // DA normalizes markup as it stores it, so its stored value becomes the base, not what was sent.
+    const own = { target: draft.target, property, value: current[property] };
+    if (!canIdentifyField(projectSnapshot(edit.snapshot, this.rich), snapshot, draft.target, own)) return false;
+    draft.base = own.value;
     Object.assign(draft, this.capture(draft.target), { snapshot: this.snapshot });
     if (draft.value === value) this.drafts.delete(edit.key);
     this.drafts.forEach((pending) => {
       if (pending === draft) return;
       const ownEdit = pending.revision === edit.request.revision
-        && pending.liveBlockSignature === edit.request.liveBlockSignature
-        ? { target: draft.target, property, value } : undefined;
+        && pending.liveBlockSignature === edit.request.liveBlockSignature ? own : undefined;
       this._rebase(pending, ownEdit);
     });
     return true;

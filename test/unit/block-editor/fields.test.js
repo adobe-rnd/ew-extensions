@@ -368,13 +368,13 @@ describe('revision-bound draft lifecycle', () => {
       expect(session.edit(field, 'value', 'Typing').conflict).to.equal(false);
     });
 
-    it('does not mistake a newer conflicting snapshot for its own acknowledgement', () => {
-      const edit = session.edit(field, 'value', 'Typing');
+    it('accepts the value the host stored for its own write as the new base', () => {
+      const edit = session.edit(field, 'value', 'Typing ');
       session.draft(field, 'value', 'More typing');
-      session.receive(state(2, [['Remote title', 'Caption']]));
-      expect(session.acknowledge(edit, 'value', 'Typing')).to.equal(false);
-      expect(session.edit(field, 'value', 'More typing').conflict).to.equal(true);
-      expect(session.value(field, 'value')).to.equal('More typing');
+      session.receive(state(2, [['Typing', 'Caption']]));
+      expect(session.acknowledge(edit, 'value', 'Typing ')).to.equal(true);
+      expect(session.edit(field, 'value', 'More typing').conflict).to.equal(false);
+      expect(session.edit(field, 'value', 'Typing')).to.equal(null);
     });
 
     it('does not let an older no-op blur delete newer queued typing', () => {
