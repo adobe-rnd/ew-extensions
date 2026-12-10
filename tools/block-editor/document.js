@@ -166,6 +166,52 @@ function replaceText(element, value) {
   });
 }
 
+function insertField(table, { target, template, source }) {
+  const templateTable = typeof template === 'string' && parse(template).querySelector('table');
+  const model = templateTable && source && fieldElement(templateTable, { ...source, itemIndex: undefined });
+  if (!model || model.matches('td, th')) throw fail('INVALID_CHANGE', 'The template field is unavailable.');
+  const cell = table.rows[target.rowIndex + 1]?.cells[target.cellIndex];
+  if (!cell) throw fail('INVALID_CHANGE', 'The field is no longer available.');
+  const field = model.cloneNode(true);
+  const wrapper = model.parentElement.matches('blockquote') ? model.parentElement.cloneNode(false) : null;
+  wrapper?.append(field);
+  const wrapped = wrapper || field;
+  if (target.position === 'append') {
+    if (cell.children.length) cell.append(wrapped);
+    else cell.replaceChildren(wrapped);
+    return;
+  }
+  const neighbour = fieldElement(table, { ...target, itemIndex: undefined });
+  if (!neighbour || neighbour === cell || !['before', 'after'].includes(target.position)) {
+    throw fail('INVALID_CHANGE', 'The field is no longer available.');
+  }
+  const after = target.position === 'after';
+  const quote = neighbour.parentElement.matches('blockquote') ? neighbour.parentElement : null;
+  if (wrapper && !quote) {
+    const adjacent = after ? neighbour.nextElementSibling : neighbour.previousElementSibling;
+    if (adjacent?.matches('blockquote')) adjacent[after ? 'prepend' : 'append'](field);
+    else neighbour[target.position](wrapped);
+    return;
+  }
+  if (!quote || wrapper) {
+    neighbour[target.position](field);
+    return;
+  }
+  const nodes = [...quote.childNodes];
+  const index = nodes.indexOf(neighbour) + (after ? 1 : 0);
+  const rest = nodes.slice(index);
+  const meaningful = (list) => list.some((node) => node.nodeType === Node.ELEMENT_NODE || node.textContent.trim());
+  if (!meaningful(rest)) {
+    quote.after(field);
+  } else if (!meaningful(nodes.slice(0, index))) {
+    quote.before(field);
+  } else {
+    const tail = quote.cloneNode(false);
+    tail.append(...rest);
+    quote.after(field, tail);
+  }
+}
+
 function applyChange(table, change) {
   const { target } = change;
   const row = table.rows[change.rowIndex + 1];
@@ -191,6 +237,10 @@ function applyChange(table, change) {
     if (!moved || change.to < 0 || change.to > rows.length) throw fail('INVALID_CHANGE', 'Invalid row destination.');
     rows.splice(change.to, 0, moved);
     rows.forEach((entry) => table.tBodies[0].append(entry));
+    return;
+  }
+  if (change.type === 'insertField') {
+    insertField(table, change);
     return;
   }
   const element = fieldElement(table, target);

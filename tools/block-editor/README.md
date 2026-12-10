@@ -66,8 +66,15 @@ elsewhere. The extension uses the first template whose fields metadata fits the
 selected block. If no template fits, it uses the first template that has fields
 metadata. If no template has fields metadata, it uses the first match.
 
+Templates are ranked by how well their fields fit the selected block (for
+repeating blocks, its first item): an exact fit, where every field is present and
+of the same kind, beats a partial fit with [optional fields](#optional-fields)
+missing, which beats a fit only by field position, which beats no fit. Among
+equally good fits, the first template wins.
+
 The extension rechecks the match when the selected block's structure changes,
-even if its name, variant, and position stay the same. For repeating blocks,
+even if its name, variant, and position stay the same. This includes a field
+changing kind, such as text becoming a heading or a link. For repeating blocks,
 the first item's structure determines the match. Ordinary content edits preserve
 the match unless empty image spacers change field matching. Hidden `IGNORE`
 fields still participate in template compatibility checks.
@@ -120,6 +127,25 @@ Use **IGNORE** as a label to hide a field while keeping its position. For exampl
 in a key/value row containing `Color` and `Green`, label the key cell `IGNORE`
 and the value cell `Color`. Do not remove the hidden field's position from the
 metadata, or later labels will no longer match the template.
+
+### Optional fields
+
+A cell may contain only some of the fields its template defines, as long as they
+appear in the template's order. The extension matches them to the template's
+fields by kind: image, list, heading, link, or other text. For example, with
+template fields **Heading**, **Subheading**, and **CTA**, a cell containing only a
+heading and a link shows **Heading** and **CTA**, and shows **Subheading** as
+**Not in this item**. Click **Add** to insert the missing field from the library
+template at its position in the cell. A field that is quoted in the template is
+added inside a blockquote, joining an adjacent one or creating it; a field that is
+not quoted is added outside blockquotes, splitting one if needed.
+An empty cell shows all of its template's fields as **Not in this item**, unless
+the template cell holds bare text without a paragraph.
+
+When a cell has as many fields as the template, fields are matched by position,
+as before. If a cell's content cannot be matched in order, its fields are shown
+as not matching the block structure. Content beyond the template's fields is not
+shown.
 
 ### Repeating items
 
@@ -174,6 +200,7 @@ to another block updates the sidebar, and moving outside all blocks clears it.
 | Reorder repeating items | Drag an item by its header, or focus the item and press **Alt+ArrowUp** / **Alt+ArrowDown**. |
 | Edit lists | Change individual items, or use the list controls to add, delete, and reorder them. |
 | Replace an image | Click **Replace image** and choose a PNG, JPEG, GIF, or SVG file up to 20 MB. |
+| Add a missing optional field | Click **Add** next to a field shown as **Not in this item**. |
 
 Image uploads are stored with a unique filename in the document's media folder,
 so replacing an image does not overwrite an asset used elsewhere. Existing alt

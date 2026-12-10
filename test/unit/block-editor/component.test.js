@@ -773,6 +773,44 @@ describe('block editor sidebar workflow', () => {
     expect(JSON.stringify(ordinary)).not.to.include('Linked AEM Assets');
     expect(attributeValues(templateOf(ordinary, 'Replace image'), '?disabled')).to.deep.equal([false, false]);
   });
+  it('shows absent optional fields as muted "Not in this item" with an Add action', async () => {
+    const paragraph = { ...field, tagName: 'P', value: 'Body' };
+    sdk.callback({ ...snapshot(), blocks: [{ ...block, rows: [{ cells: [{ fields: [paragraph] }] }] }] });
+    const templateTarget = { attribute: 'source-block', index: 0, rowIndex: 0, cellIndex: 0, fieldIndex: 0 };
+    element._fieldDefinitions = ['Heading', 'Body'].map((label, fieldIndex) => ({
+      key: `0-0-${fieldIndex}`, label, rowIndex: 0, cellIndex: 0, fieldIndex, type: 'text', rowCount: 1, cellCount: 1,
+      fieldCount: 2, signature: ['text:heading', 'text'][fieldIndex], cellSignatures: ['text:heading', 'text'],
+      templateTarget: { ...templateTarget, fieldIndex },
+    }));
+    const [heading, body] = element._fields;
+    expect(heading).to.include({ absent: true, error: '', readOnly: true });
+    expect(body).to.include({ value: 'Body', error: '' });
+    const rendered = JSON.stringify(element._renderFields());
+    expect(rendered).to.include('Not in this item').and.not.to.include('does not match');
+    expect(attributeValues(templateOf(element._renderField(heading), 'Add'), '?disabled')).to.deep.equal([true]);
+    element._templateTable = '<table><tr><td>cards</td></tr><tr><td><h2>Heading</h2><p>Body</p></td></tr></table>';
+    const absent = element._renderField(heading);
+    expect(JSON.stringify(absent)).not.to.include('role=\\"alert\\"');
+    expect(attributeValues(templateOf(absent, 'Add'), '?disabled')).to.deep.equal([false]);
+    element._addField(heading);
+    await flush();
+    expect(calls).to.have.length(1);
+    expect(calls[0][1]).to.include({ documentId: 'doc', revision: 1 });
+    expect(calls[0][1].changes).to.deep.equal([{
+      type: 'insertField',
+      target: { ...blockTarget, rowIndex: 0, cellIndex: 0, fieldIndex: 0, position: 'before' },
+      template: element._templateTable,
+      source: templateTarget,
+    }]);
+    element._templateTable = null;
+    element._addField(heading);
+    element._templateTable = '<table></table>';
+    element._disabled = true;
+    element._addField(heading);
+    expect(attributeValues(templateOf(element._renderField(heading), 'Add'), '?disabled')).to.deep.equal([true]);
+    await flush();
+    expect(calls).to.have.length(1);
+  });
   it('does nothing on picker cancellation or read-only image fields', async () => {
     chooseImage();
     await element._uploadImage(imageEvent(null));
@@ -1045,6 +1083,31 @@ describe('block editor sidebar workflow', () => {
       element._onAddItem();
       const appended = calls.find(([action]) => action === 'applyChanges')[1].changes[0];
       expect(appended.html).to.include('<picture>').and.not.to.include('Hidden text');
+    });
+
+    it('re-picks templates when a field changes kind in the same selection', async () => {
+      window.fetch = async (url) => (url.endsWith('.json')
+        ? Response.json({
+          data: [{ name: 'content', path: `${window.location.origin}/fixture/content.html` }],
+          editor: { data: [{ block: 'content', property: 'multi' }] },
+        })
+        : new Response(`<main><div>
+            <div class="content"><div><div><p>Title</p><p><a href="/template-link">Link</a></p></div></div></div>${metadata('Link')}
+            <div class="content"><div><div><p>Title</p><p>Plain template</p></div></div></div>${metadata('Text')}
+          </div></main>`));
+      select([rowHtml('<p>Plain</p>')]);
+      await element._reloadLibrary();
+      expect(labels()).to.deep.equal(['Title', 'Text']);
+      const loadId = element._fieldLoadId;
+      select([rowHtml('<p>Edited plain</p>', 'Edited title')]);
+      await flush();
+      expect(element._fieldLoadId).to.equal(loadId);
+      select([rowHtml('<p><a href="/live">Edited plain</a></p>', 'Edited title')]);
+      await expectLabels(['Title', 'Link']);
+      element._onAddItem();
+      const appended = calls.find(([action]) => action === 'applyChanges')[1].changes[0];
+      expect(appended.type).to.equal('appendBlockRow');
+      expect(appended.html).to.include('/template-link').and.not.to.include('Plain template');
     });
 
     it('re-picks after same-index content replacement', async () => {

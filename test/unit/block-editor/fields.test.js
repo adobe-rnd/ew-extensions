@@ -111,6 +111,9 @@ describe('block template matching structure', () => {
     ['field count', (block) => block.rows[0].cells[0].fields.push(text('Extra'))],
     ['field order', (block) => block.rows[0].cells[0].fields.reverse()],
     ['field type', (block) => { block.rows[0].cells[0].fields[1] = list; }],
+    ['text to link', (block) => { block.rows[0].cells[0].fields[0].href = '/new'; }],
+    ['text to heading', (block) => { block.rows[0].cells[0].fields[0].tagName = 'H2'; }],
+    ['text in another row to link', (block) => { block.rows[1].cells[0].fields[0].href = '/x'; }],
   ]) {
     it(`detects changes to ${name}`, () => {
       const before = original();
@@ -120,11 +123,11 @@ describe('block template matching structure', () => {
     });
   }
 
-  it('ignores values, field targets, formatting, links, lists, and read-only state', () => {
-    const before = { rows: [row(text(), image, list)] };
+  it('ignores values, link URLs, heading levels, field targets, formatting, lists, and read-only state', () => {
+    const before = { rows: [row({ ...text(), tagName: 'H2', href: '/old' }, image, list)] };
     const after = structuredClone(before);
     Object.assign(after.rows[0].cells[0].fields[0], {
-      value: '', href: '/new', tagName: 'H2', multiline: true, readOnly: true, target: { index: 99 },
+      value: '', href: '/new', tagName: 'H3', multiline: true, readOnly: true, target: { index: 99 },
     });
     after.rows[0].cells[0].fields[1].value = '/other.png';
     after.rows[0].cells[0].fields[2].items.push(text('Another item'));
@@ -416,9 +419,154 @@ describe('revision-bound draft lifecycle', () => {
   });
 });
 
-describe('link-image fields', () => {
+describe('optional fields and link-images', () => {
   const ASSET = 'https://delivery-p156958-e1665107.adobeaemcloud.com/adobe/assets/urn:aaid:aem:1/as/x.jpeg';
   const linkImage = `<p><a href="${ASSET}" data-edit-as="image">${ASSET}</a></p>`;
+  const cta = (label) => `<p><strong><a href="/${label.toLowerCase().replace(/\s/g, '-')}">${label}</a></strong></p>`;
+  const heroTemplate = describeBlock({
+    html: `<table><tr><td colspan="2">slideshow hero</td></tr><tr><td><picture><img src="https://example.com/t.png"></picture></td><td><h1>Heading</h1><p>Subheading</p>${cta('CTA')}</td></tr></table>`,
+  });
+  const heroFields = '<tr><td colspan="2">Fields</td></tr><tr><td><p>Image</p></td><td><p>Heading</p><p>Subheading</p><p>CTA</p></td></tr>';
+  const heroMatch = { template: heroTemplate, item: { fields: metadata(heroFields) } };
+  const homepage = describeBlock({
+    html: `<table><tr><td colspan="2">slideshow hero</td></tr>
+      <tr><td>${linkImage}</td><td>${cta('READ MORE')}</td></tr>
+      <tr><td>${linkImage}</td><td><h1>TOYOTA RACING</h1><p>Honeycutt title</p>${cta('RACE RECAP')}</td></tr>
+      <tr><td>${linkImage}</td><td><h1>CHRISTOPHER BELL</h1>${cta('FEATURED DRIVER')}</td></tr></table>`,
+  });
+  const definitions = buildBlockFieldDefinitions(heroMatch, { multi: true });
+  const resolve = (itemIndex) => resolveBlockFields(homepage, definitions, { itemIndex });
+  const summary = (fields) => fields.map((field) => [field.label, field.absent ? 'absent' : field.value]);
+
+  it('stores template field signatures on definitions', () => {
+    expect(definitions.map((definition) => definition.signature))
+      .to.deep.equal(['image', 'text:heading', 'text', 'text:link']);
+    expect(definitions[1].cellSignatures).to.deep.equal(['text:heading', 'text', 'text:link']);
+    expect(definitions[3].templateTarget).to.include({ rowIndex: 0, cellIndex: 1, fieldIndex: 2 });
+  });
+  it('aligns a link-image and a lone CTA, leaving heading and subheading absent', () => {
+    const fields = resolve(0);
+    expect(summary(fields)).to.deep.equal([
+      ['Image', ASSET], ['Heading', 'absent'], ['Subheading', 'absent'], ['CTA', 'READ MORE'],
+    ]);
+    expect(fields.every((field) => !field.error)).to.equal(true);
+    expect(fields[0]).to.include({ type: 'image', linkImage: true, readOnly: false });
+    expect(fields[3]).to.include({ href: '/read-more', readOnly: false });
+    expect(fields[3].target).to.include({ rowIndex: 0, cellIndex: 1, fieldIndex: 0 });
+    expect(fields[1]).to.include({ absent: true, readOnly: true, target: null, value: '', error: '' });
+    expect(fields[1].insert).to.deep.equal({ rowIndex: 0, cellIndex: 1, fieldIndex: 0, position: 'before' });
+    expect(fields[2].insert).to.deep.equal({ rowIndex: 0, cellIndex: 1, fieldIndex: 0, position: 'before' });
+    expect(fields[1].templateTarget).to.include({ rowIndex: 0, cellIndex: 1, fieldIndex: 0 });
+    expect(fields[1].key).not.to.equal(resolve(2)[2].key);
+  });
+  it('resolves an item with every template field exactly as before', () => {
+    const fields = resolve(1);
+    expect(summary(fields)).to.deep.equal([
+      ['Image', ASSET], ['Heading', 'TOYOTA RACING'], ['Subheading', 'Honeycutt title'], ['CTA', 'RACE RECAP'],
+    ]);
+    expect(fields.every((field) => !field.error && !field.absent)).to.equal(true);
+  });
+  it('aligns a heading and CTA, leaving the subheading absent after the heading', () => {
+    const fields = resolve(2);
+    expect(summary(fields)).to.deep.equal([
+      ['Image', ASSET], ['Heading', 'CHRISTOPHER BELL'], ['Subheading', 'absent'], ['CTA', 'FEATURED DRIVER'],
+    ]);
+    expect(fields[2].insert).to.deep.equal({ rowIndex: 2, cellIndex: 1, fieldIndex: 0, position: 'after' });
+    expect(fields.every((field) => !field.error)).to.equal(true);
+  });
+  it('treats every field of an empty cell as absent', () => {
+    const block = describeBlock({ html: `<table><tr><td colspan="2">slideshow hero</td></tr><tr><td>${linkImage}</td><td></td></tr></table>` });
+    const fields = resolveBlockFields(block, definitions);
+    expect(fields.slice(1).map((field) => [field.absent, field.insert?.position])).to.deep.equal([
+      [true, 'append'], [true, 'append'], [true, 'append'],
+    ]);
+  });
+  describe('single-field templates with an empty live cell', () => {
+    const kinds = {
+      image: '<picture><img src="/t.png"></picture>',
+      heading: '<h2>Heading</h2>',
+      list: '<ul><li>One</li></ul>',
+      link: '<p><a href="/cta">CTA</a></p>',
+    };
+    Object.entries(kinds).forEach(([kind, content]) => it(`shows a ${kind} as absent with an Add insertion point`, () => {
+      const template = describeBlock({ html: `<table><tr><td>hero</td></tr><tr><td>${content}</td></tr></table>` });
+      const single = buildBlockFieldDefinitions({ template, item: { fields: metadata('<tr><td>Fields</td></tr><tr><td><p>Field</p></td></tr>') } });
+      [' ', ''].forEach((cell) => {
+        const [field] = resolveBlockFields(describeBlock({ html: `<table><tr><td>hero</td></tr><tr><td>${cell}</td></tr></table>` }), single);
+        expect(field).to.include({ absent: true, error: '', readOnly: true, target: null });
+        expect(field.insert).to.deep.equal({ rowIndex: 0, cellIndex: 0, fieldIndex: 0, position: 'append' });
+      });
+    }));
+    it('keeps a bare-cell template field editable in an empty cell', () => {
+      const template = describeBlock({ html: '<table><tr><td>hero</td></tr><tr><td>Green</td></tr></table>' });
+      const single = buildBlockFieldDefinitions({ template, item: { fields: metadata('<tr><td>Fields</td></tr><tr><td>Color</td></tr>') } });
+      const [field] = resolveBlockFields(describeBlock({ html: '<table><tr><td>hero</td></tr><tr><td></td></tr></table>' }), single);
+      expect(field).to.include({ error: '', readOnly: false, value: '' });
+      expect(field.absent).to.equal(undefined);
+    });
+  });
+  it('keeps the mismatch error when actual fields cannot be aligned in order', () => {
+    const block = describeBlock({
+      html: `<table><tr><td colspan="2">slideshow hero</td></tr><tr><td>${linkImage}</td><td>${cta('First')}<h1>Late heading</h1></td></tr></table>`,
+    });
+    const fields = resolveBlockFields(block, definitions);
+    expect(fields.slice(1).some((field) => field.absent)).to.equal(false);
+    expect(fields.slice(1).map((field) => !!field.error)).to.deep.equal([true, true, true]);
+  });
+  it('keeps exact-count positional matching even when signatures differ', () => {
+    const block = describeBlock({
+      html: `<table><tr><td colspan="2">slideshow hero</td></tr><tr><td>${linkImage}</td><td><p>A</p><h2>B</h2><p>C</p></td></tr></table>`,
+    });
+    const fields = resolveBlockFields(block, definitions);
+    expect(summary(fields)).to.deep.equal([['Image', ASSET], ['Heading', 'A'], ['Subheading', 'B'], ['CTA', 'C']]);
+    expect(fields.every((field) => !field.error && !field.absent)).to.equal(true);
+  });
+  it('aligns optional fields per cell in ordinary blocks', () => {
+    const ordinary = buildBlockFieldDefinitions(heroMatch);
+    const block = describeBlock({
+      html: `<table><tr><td colspan="2">slideshow hero</td></tr><tr><td><picture><img src="/a.png"></picture></td><td><h1>Only heading</h1></td></tr></table>`,
+    });
+    const fields = resolveBlockFields(block, ordinary);
+    expect(summary(fields)).to.deep.equal([
+      ['Image', '/a.png'], ['Heading', 'Only heading'], ['Subheading', 'absent'], ['CTA', 'absent'],
+    ]);
+    expect(fields[3].insert).to.deep.equal({ rowIndex: 0, cellIndex: 1, fieldIndex: 0, position: 'after' });
+  });
+  describe('image spacers in a cell with optional images', () => {
+    const twoImages = describeBlock({ html: '<table><tr><td>gallery</td></tr><tr><td><picture><img src="/a.png"></picture><picture><img src="/b.png"></picture></td></tr></table>' });
+    const imageFields = buildBlockFieldDefinitions({ template: twoImages, item: { fields: metadata('<tr><td>Fields</td></tr><tr><td><p>Image 1</p><p>Image 2</p></td></tr>') } });
+    const live = (cell) => resolveBlockFields(describeBlock({ html: `<table><tr><td>gallery</td></tr><tr><td>${cell}</td></tr></table>` }), imageFields);
+    const picture = (src) => `<picture><img src="${src}"></picture>`;
+    it('aligns a remaining image surrounded by spacers and adds after it', () => {
+      const plain = live(picture('/live.png'));
+      const spaced = live(`<p></p>${picture('/live.png')}<p></p>`);
+      expect(summary(spaced)).to.deep.equal(summary(plain));
+      expect(summary(spaced)).to.deep.equal([['Image 1', '/live.png'], ['Image 2', 'absent']]);
+      expect(spaced.every((field) => !field.error)).to.equal(true);
+      expect(spaced[0]).to.include({ readOnly: false });
+      expect(spaced[0].target).to.include({ rowIndex: 0, cellIndex: 0, fieldIndex: 1 });
+      expect(spaced[1].insert).to.deep.equal({ rowIndex: 0, cellIndex: 0, fieldIndex: 1, position: 'after' });
+    });
+    it('keeps spacers around the full image count unchanged', () => {
+      const fields = live(`<p></p>${picture('/one.png')}${picture('/two.png')}<p></p>`);
+      expect(summary(fields)).to.deep.equal([['Image 1', '/one.png'], ['Image 2', '/two.png']]);
+      expect(fields.map((field) => field.target.fieldIndex)).to.deep.equal([1, 2]);
+      expect(fields.every((field) => !field.error && !field.absent)).to.equal(true);
+    });
+    ['<p></p>{img}', '{img}<p></p>'].forEach((layout) => {
+      it(`aligns a remaining image with a one-sided spacer: ${layout}`, () => {
+        const fields = live(layout.replace('{img}', picture('/live.png')));
+        expect(summary(fields)).to.deep.equal([['Image 1', '/live.png'], ['Image 2', 'absent']]);
+        expect(fields[0].error).to.equal('');
+        expect(fields[1].insert).to.include({ position: 'after', fieldIndex: fields[0].target.fieldIndex });
+      });
+    });
+    it('does not strip empty paragraphs from a cell with real text', () => {
+      const fields = live(`<p></p><p>Caption</p>${picture('/live.png')}`);
+      expect(fields.some((field) => field.absent)).to.equal(false);
+      expect(fields.every((field) => field.error)).to.equal(true);
+    });
+  });
   it('treats link-images as images when matching template structure', () => {
     const picture = describeBlock({ html: '<table><tr><td>hero</td></tr><tr><td><p></p><picture><img src="/a.png"></picture></td></tr></table>' });
     const linked = describeBlock({ html: `<table><tr><td>hero</td></tr><tr><td><p></p>${linkImage}</td></tr></table>` });

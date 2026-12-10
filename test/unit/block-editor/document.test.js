@@ -1,6 +1,6 @@
 import { expect } from '@esm-bundle/chai';
 import { createDocumentActions, describeBlock, MAX_IMAGE_BYTES } from '../../../tools/block-editor/document.js';
-import { EditorSession } from '../../../tools/block-editor/fields.js';
+import { EditorSession, buildBlockFieldDefinitions, resolveBlockFields } from '../../../tools/block-editor/fields.js';
 import { configureLibrary, loadBlockLibrary, resetBlockLibraryCache } from '../../../tools/block-editor/library.js';
 import { config as libraryConfig } from '../../../tools/block-editor/config.js';
 
@@ -483,6 +483,100 @@ describe('block editor live HTML replacement adapter', () => {
     expect(calls).to.have.length(0);
     await apply({ type: 'setText', target: target({ cellIndex: 1 }), value: 'New title' });
     expect(live).to.include('New title').and.include(`<p>${linkImage('Alt')}</p>`);
+  });
+  it('inserts an absent field from the template markup before or after its aligned neighbour', async () => {
+    const template = `<table><tr><td colspan="2">hero</td></tr><tr><td><picture><img src="/t.png"></picture></td><td><h1>Heading</h1><p>Subheading</p><p><strong><a href="/cta">CTA</a></strong></p></td></tr></table>`;
+    live = `<main><div><div class="hero"><div><div><p>${linkImage()}</p></div><div><p><strong><a href="/more">READ MORE</a></strong></p></div></div></div></div></main>`;
+    select();
+    const source = (fieldIndex) => ({ rowIndex: 0, cellIndex: 1, fieldIndex });
+    await apply({
+      type: 'insertField', target: target({ cellIndex: 1, position: 'before' }), template, source: source(0),
+    });
+    expect(live).to.include('<div><h1>Heading</h1><p><strong><a href="/more">READ MORE</a></strong></p></div>');
+    await apply({
+      type: 'insertField', target: target({ cellIndex: 1, position: 'after' }), template, source: source(1),
+    });
+    expect(live).to.include('<div><h1>Heading</h1><p>Subheading</p><p><strong><a href="/more">READ MORE</a></strong></p></div>');
+    await expectError(apply({
+      type: 'insertField', target: target({ cellIndex: 1, fieldIndex: 9, position: 'after' }), template, source: source(1),
+    }), 'INVALID_CHANGE');
+    await expectError(apply({
+      type: 'insertField', target: target({ cellIndex: 1, position: 'after' }), template, source: source(9),
+    }), 'INVALID_CHANGE');
+  });
+  it('inserts an absent field into an empty cell', async () => {
+    const template = '<table><tr><td>hero</td></tr><tr><td><h1>Heading</h1><p>Body</p></td></tr></table>';
+    live = '<main><div><div class="hero"><div><div></div></div></div></div></main>';
+    select();
+    await apply({
+      type: 'insertField', target: target({ position: 'append' }), template, source: { rowIndex: 0, cellIndex: 0, fieldIndex: 1 },
+    });
+    expect(live).to.include('<div class="hero"><div><div><p>Body</p></div></div></div>');
+  });
+  it('adds a single template field into an empty live cell', async () => {
+    const fields = document.createElement('table');
+    fields.innerHTML = '<tr><td>Fields</td></tr><tr><td><p>Field</p></td></tr>';
+    const kinds = ['<picture><img src="/t.png"></picture>', '<h2>Heading</h2>', '<ul><li>One</li></ul>', '<p><a href="/cta">CTA</a></p>'];
+    for (const content of kinds) {
+      const template = `<table><tr><td>hero</td></tr><tr><td>${content}</td></tr></table>`;
+      live = '<main><div><div class="hero"><div><div></div></div></div></div></main>';
+      select();
+      const [field] = resolveBlockFields(latest().blocks[0], buildBlockFieldDefinitions({ template: describeBlock({ html: template }), item: { fields } }));
+      await apply({
+        type: 'insertField', target: { ...latest().selectedBlock, ...field.insert }, template, source: field.templateTarget,
+      });
+      expect(live).to.include(`<div class="hero"><div><div>${content}</div></div></div>`);
+    }
+  });
+  describe('inserting absent fields across blockquote boundaries', () => {
+    const addField = async (template, labels, cell, label) => {
+      const fields = document.createElement('table');
+      fields.innerHTML = `<tr><td>Fields</td></tr><tr><td>${labels.map((entry) => `<p>${entry}</p>`).join('')}</td></tr>`;
+      live = `<main><div><div class="quote"><div><div>${cell}</div></div></div></div></main>`;
+      select();
+      const match = { template: describeBlock({ html: template }), item: { fields } };
+      const field = resolveBlockFields(latest().blocks[0], buildBlockFieldDefinitions(match))
+        .find((entry) => entry.label === label);
+      expect(field.absent).to.equal(true);
+      await apply({
+        type: 'insertField', target: { ...latest().selectedBlock, ...field.insert }, template, source: field.templateTarget,
+      });
+      return live.match(/<div class="quote"><div><div>(.*)<\/div><\/div><\/div><\/div><\/main>/)[1];
+    };
+    const quoted = '<table><tr><td>quote</td></tr><tr><td><blockquote><p>Quote</p></blockquote><h2>Heading</h2><p><a href="/cta">CTA</a></p></td></tr></table>';
+    const labels = ['Quote', 'Heading', 'CTA'];
+
+    it('inserts a field after a preceding blockquote, outside it', async () => {
+      expect(await addField(quoted, labels, '<blockquote><p>Said</p></blockquote><p><a href="/go">Go</a></p>', 'Heading'))
+        .to.equal('<blockquote><p>Said</p></blockquote><h2>Heading</h2><p><a href="/go">Go</a></p>');
+    });
+    it('inserts a field before a following blockquote, outside it', async () => {
+      const template = '<table><tr><td>quote</td></tr><tr><td><h2>Heading</h2><blockquote><p>Quote</p></blockquote></td></tr></table>';
+      expect(await addField(template, ['Heading', 'Quote'], '<blockquote><p>Said</p></blockquote>', 'Heading'))
+        .to.equal('<h2>Heading</h2><blockquote><p>Said</p></blockquote>');
+    });
+    it('splits a blockquote when an unquoted field belongs between quoted fields', async () => {
+      const template = '<table><tr><td>quote</td></tr><tr><td><blockquote><p>One</p></blockquote><h2>Heading</h2><blockquote><p>Two</p></blockquote></td></tr></table>';
+      expect(await addField(template, ['One', 'Heading', 'Two'], '<blockquote><p>A</p><p>B</p></blockquote>', 'Heading'))
+        .to.equal('<blockquote><p>A</p></blockquote><h2>Heading</h2><blockquote><p>B</p></blockquote>');
+    });
+    it('creates the blockquote wrapper for a quoted field', async () => {
+      expect(await addField(quoted, labels, '<h2>Title</h2><p><a href="/go">Go</a></p>', 'Quote'))
+        .to.equal('<blockquote><p>Quote</p></blockquote><h2>Title</h2><p><a href="/go">Go</a></p>');
+      const template = '<table><tr><td>quote</td></tr><tr><td><h2>Heading</h2><blockquote><p>Quote</p></blockquote></td></tr></table>';
+      expect(await addField(template, ['Heading', 'Quote'], '<h2>Title</h2>', 'Quote'))
+        .to.equal('<h2>Title</h2><blockquote><p>Quote</p></blockquote>');
+      expect(await addField(template, ['Heading', 'Quote'], '', 'Quote'))
+        .to.equal('<blockquote><p>Quote</p></blockquote>');
+    });
+    it('inserts a quoted field into the adjacent or neighbouring blockquote', async () => {
+      const template = '<table><tr><td>quote</td></tr><tr><td><h2>Heading</h2><blockquote><h3>Sub</h3><p>Body</p></blockquote></td></tr></table>';
+      const fieldLabels = ['Heading', 'Sub', 'Body'];
+      expect(await addField(template, fieldLabels, '<h2>Title</h2><blockquote><p>B</p></blockquote>', 'Sub'))
+        .to.equal('<h2>Title</h2><blockquote><h3>Sub</h3><p>B</p></blockquote>');
+      expect(await addField(template, fieldLabels, '<h2>Title</h2><blockquote><h3>S</h3></blockquote>', 'Body'))
+        .to.equal('<h2>Title</h2><blockquote><h3>S</h3><p>Body</p></blockquote>');
+  });
   });
   it('uploads only the asset with authentication and applies its returned URL through guarded replacement', async () => {
     select();
