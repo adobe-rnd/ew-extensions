@@ -1,6 +1,9 @@
 import DA_SDK from 'https://da.live/nx/utils/sdk.js';
 import { LitElement, html, nothing } from 'da-lit';
-import { parseOrgSite, hasEwEnabled, buildConfigWithEwEnabled, hasCorrectSidekickConfig, buildUpdatedSidekickConfig } from './utils.js';
+import { initAuth } from '../../blocks/skills/utils/da-fetch.js';
+import {
+  parseOrgSite, enableEwConfig, hasCorrectSidekickConfig, buildUpdatedSidekickConfig,
+} from './utils.js';
 
 class EwSetupApp extends LitElement {
   static properties = {
@@ -10,7 +13,7 @@ class EwSetupApp extends LitElement {
     _token: { state: true },
     _step: { state: true }, // 'input' | 1 | 2
     _configScope: { state: true }, // 'site' | 'org'
-    _configStatus: { state: true }, // 'idle'|'loading'|'exists'|'written'|'error'
+    _configStatus: { state: true }, // 'idle'|'loading'|'exists'|'written'|'missing'|'error'
     _errorMsg: { state: true },
     _sidekickStatus: { state: true }, // 'idle'|'loading'|'exists'|'written'|'error'
     _sidekickErrorMsg: { state: true },
@@ -27,7 +30,6 @@ class EwSetupApp extends LitElement {
     this._configScope = 'site';
     this._configStatus = 'idle';
     this._errorMsg = null;
-    this._configJson = null;
     this._configInFlight = false;
     this._sidekickStatus = 'idle';
     this._sidekickErrorMsg = null;
@@ -46,6 +48,7 @@ class EwSetupApp extends LitElement {
     try {
       const { token } = await DA_SDK;
       this._token = token;
+      initAuth(token);
     } catch {
       // SDK unavailable in standalone/dev — token stays null
     }
@@ -66,7 +69,6 @@ class EwSetupApp extends LitElement {
     this._configScope = 'site';
     this._configStatus = 'idle';
     this._errorMsg = null;
-    this._configJson = null;
     this._configInFlight = false;
     this._sidekickStatus = 'idle';
     this._sidekickErrorMsg = null;
@@ -74,77 +76,26 @@ class EwSetupApp extends LitElement {
     this._sidekickJson = null;
   }
 
-  async _onEnableEw() {
-    this._configStatus = 'loading';
-    await this._readConfig();
+  _onEnableEw() {
+    return this._enableEw({ createIfMissing: false });
   }
 
-  _configUrl() {
-    return this._configScope === 'org'
-      ? `https://admin.da.live/config/${this._org}`
-      : `https://admin.da.live/config/${this._org}/${this._site}`;
+  _onCreateConfig() {
+    return this._enableEw({ createIfMissing: true });
   }
 
-  async _readConfig() {
+  async _enableEw(options) {
     if (this._configInFlight) return;
     this._configInFlight = true;
     this._configStatus = 'loading';
+    this._errorMsg = null;
     try {
-      const resp = await fetch(this._configUrl(), {
-        headers: { Authorization: `Bearer ${this._token}` },
-      });
-      if (resp.status === 401 || resp.status === 403) {
-        this._configStatus = 'error';
-        this._errorMsg = 'permission';
-        return;
-      }
-      if (!resp.ok) {
-        if (resp.status === 404) {
-          this._configJson = null;
-          await this._writeConfig();
-        } else {
-          this._configStatus = 'error';
-          this._errorMsg = `Unexpected server error (HTTP ${resp.status})`;
-        }
-        return;
-      }
-      const json = await resp.json();
-      this._configJson = json;
-      if (hasEwEnabled(json)) {
-        this._configStatus = 'exists';
-      } else {
-        await this._writeConfig();
-      }
-    } catch {
-      this._configStatus = 'error';
-      this._errorMsg = 'network';
+      const site = this._configScope === 'org' ? undefined : this._site;
+      const { status, error } = await enableEwConfig(this._org, site, options);
+      this._configStatus = status;
+      this._errorMsg = error ?? null;
     } finally {
       this._configInFlight = false;
-    }
-  }
-
-  async _writeConfig() {
-    try {
-      const updated = buildConfigWithEwEnabled(this._configJson);
-      const body = new FormData();
-      body.append('config', JSON.stringify(updated));
-      const resp = await fetch(this._configUrl(), {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${this._token}` },
-        body,
-      });
-      if (resp.ok) {
-        this._configStatus = 'written';
-      } else if (resp.status === 401 || resp.status === 403) {
-        this._configStatus = 'error';
-        this._errorMsg = 'permission';
-      } else {
-        this._configStatus = 'error';
-        this._errorMsg = `Unexpected server error (HTTP ${resp.status})`;
-      }
-    } catch {
-      this._configStatus = 'error';
-      this._errorMsg = 'network';
     }
   }
 
@@ -321,9 +272,28 @@ class EwSetupApp extends LitElement {
         </div>`;
     }
 
+    const manualInstructions = 'Sheet: flags\nKey:   ew.enabled\nValue: true';
+
+    if (this._configStatus === 'missing') {
+      return html`
+        <div class="card">
+          <p class="card-title">Step 1 — Enable Experience Workspace</p>
+          <p class="error-msg">
+            ⚠️ Couldn't read the ${this._configScope} config for '${scopeLabel}'. It may still be
+            propagating, so nothing was saved, to avoid overwriting it. Retry in a minute.<br>
+            If it really has no config yet, create one here, or add this entry in the
+            <a href="${configPageUrl}" target="_blank" style="color:var(--ew-accent)">DA config editor</a>:
+          </p>
+          <div class="config-snippet">${manualInstructions}</div>
+          <div class="cta-bar">
+            <sl-button class="ew-quiet-secondary" @click=${() => this._onEnableEw()}>Retry</sl-button>
+            <sl-button class="ew-quiet-secondary" @click=${() => this._onCreateConfig()}>Create new config</sl-button>
+          </div>
+        </div>`;
+    }
+
     if (this._configStatus === 'error' && this._errorMsg === 'permission') {
       const adminKind = this._configScope === 'org' ? 'org' : 'site';
-      const manualInstructions = 'Sheet: flags\nKey:   ew.enabled\nValue: true';
       return html`
         <div class="card">
           <p class="card-title">Step 1 — Enable Experience Workspace</p>
@@ -345,7 +315,7 @@ class EwSetupApp extends LitElement {
           <p class="card-title">Step 1 — Enable Experience Workspace</p>
           <p class="error-msg">❌ ${this._errorMsg === 'network' ? 'Network error — check your connection and try again.' : this._errorMsg}</p>
           <div class="cta-bar">
-            <sl-button class="ew-quiet-secondary" @click=${() => this._readConfig()}>Retry</sl-button>
+            <sl-button class="ew-quiet-secondary" @click=${() => this._onEnableEw()}>Retry</sl-button>
           </div>
         </div>`;
     }
