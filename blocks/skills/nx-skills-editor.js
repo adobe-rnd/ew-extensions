@@ -16,6 +16,7 @@ import {
   markSkillDeleted,
   setSkillsBackend,
   setSkillsSite,
+  AO_SCOPE_SITE,
   isSkillsBackendCma,
   resolveCmaHarness,
   fetchMcpServersFromBridge,
@@ -106,6 +107,8 @@ const [styles, catalogStyles, editorStyles, toolsStyles] = await Promise.all([
   loadStyle(new URL('./editor-panel.css', import.meta.url).href),
   loadStyle(new URL('./tools.css', import.meta.url).href),
 ]);
+
+const SITE_SKILL_READ_ONLY = "Site skills come from the site's DA config and can't be changed here.";
 
 class NxSkillsEditor extends LitElement {
   static properties = {
@@ -431,6 +434,8 @@ class NxSkillsEditor extends LitElement {
     const key = `${this._org}/${this._site}`;
     if (key !== this._loadedKey) {
       this._loadedKey = key;
+      // Before the cached UI is restored, so actions on it can't carry the previous site.
+      setSkillsSite(this._org, this._site);
       this._memory = null;
       this._builtinMcpServers = [];
       this._mcpCma = null;
@@ -586,6 +591,8 @@ class NxSkillsEditor extends LitElement {
       this._mcpRows = Array.isArray(snap.mcpRows) ? snap.mcpRows : [];
       this._builtinMcpServers = Array.isArray(snap.builtinMcpServers) ? snap.builtinMcpServers : [];
       this._mcpCma = typeof snap.mcpCma === 'boolean' ? snap.mcpCma : null;
+      // The cached UI is live until _reload finishes: route its actions to this site's backend.
+      if (this._mcpCma !== null) setSkillsBackend({ cma: this._mcpCma });
       this._configuredMcpServers = snap.configuredMcpServers || {};
       this._configuredMcpServerHeaders = snap.configuredMcpServerHeaders || {};
       this._toolOverrides = snap.toolOverrides || {};
@@ -659,6 +666,7 @@ class NxSkillsEditor extends LitElement {
 
   async _reload(options = {}) {
     if (!this._org || !this._site) return;
+    setSkillsSite(this._org, this._site);
     const {
       silent = false,
       showRefreshIndicator = false,
@@ -676,7 +684,6 @@ class NxSkillsEditor extends LitElement {
       const ewFlags = await fetchEwFlags(this._org, this._site, configResult);
       const cma = await resolveCmaHarness(ewFlags);
       setSkillsBackend({ cma });
-      setSkillsSite(this._org, this._site);
       this._marketplaceAvailable = cma;
 
       const permKey = `${this._org}/${this._site}`;
@@ -1349,9 +1356,17 @@ class NxSkillsEditor extends LitElement {
     await this._reload();
   }
 
+  _isSiteSkill(id) {
+    return this._skillScopes[id] === AO_SCOPE_SITE;
+  }
+
   async _onDeleteSkill() {
     const id = this._formSkillId.trim();
     if (!id) return;
+    if (this._isSiteSkill(id)) {
+      this._setStatus(SITE_SKILL_READ_ONLY, STATUS_TYPE.WARN);
+      return;
+    }
     if (!await this._confirm('skill', id)) return;
     this._isSaveBusy = true;
 
@@ -1655,6 +1670,11 @@ class NxSkillsEditor extends LitElement {
   }
 
   async _onEditSkill(skillId) {
+    if (this._isSiteSkill(skillId)) {
+      this._onViewSkill(skillId);
+      this._setStatus(SITE_SKILL_READ_ONLY, STATUS_TYPE.WARN);
+      return;
+    }
     this._editorTriggerSelector = this._captureTriggerSelector();
     const tab = this._catalogTab !== 'agents' ? 'skills' : 'agents';
     this._catalogTab = tab;

@@ -12,7 +12,7 @@
 import { expect } from '@esm-bundle/chai';
 import '../../blocks/skills/nx-skills-editor.js';
 import { renderChatDrawer, renderMarketplacePluginDetail, renderMcpsCatalog } from '../../blocks/skills/renderers.js';
-import { setSkillsBackend } from '../../blocks/skills/skills-editor-api.js';
+import { setSkillsBackend, setSkillsSite, getSkillsSite } from '../../blocks/skills/skills-editor-api.js';
 import { initAuth } from '../../blocks/skills/utils/da-fetch.js';
 
 /**
@@ -160,6 +160,40 @@ describe('NxSkillsEditor._reload — CMA harness detection', () => {
       expect(calls.some((c) => c.u.includes(AO))).to.be.false;
     });
   }
+
+  it('switching to a cached site points actions at the new site before its reload finishes', async () => {
+    stubFetch();
+    const el = makeEditor('ew-switch', 'site-a');
+    await el.updated(new Map());
+    expect(getSkillsSite()).to.equal('ew-switch/site-a');
+
+    // Site B was visited before (snapshot), and its config fetch hangs.
+    sessionStorage.setItem('da-skills-editor-data:ew-switch/site-b', JSON.stringify({ skills: {}, mcpCma: true }));
+    window.fetch = () => new Promise(() => {});
+    el._hash = { value: { org: 'ew-switch', site: 'site-b' } };
+    el.updated(new Map());
+    await Promise.resolve();
+    expect(getSkillsSite()).to.equal('ew-switch/site-b');
+    sessionStorage.removeItem('da-skills-editor-data:ew-switch/site-b');
+    setSkillsSite(null, null);
+  });
+
+  it('site skills are read-only: delete and edit never reach the bridge', async () => {
+    const calls = stubFetch();
+    const el = makeEditor('ew-site-ro', 'site-ro');
+    el._setStatus = (msg, type) => { el._lastStatus = { msg, type }; };
+    el._confirm = async () => true;
+    el._captureTriggerSelector = () => null;
+    el._skillScopes = { brand: 'site' };
+    el._skills = { brand: '# Brand' };
+    el._formSkillId = 'brand';
+    const before = calls.length;
+    await el._onDeleteSkill();
+    await el._onEditSkill('brand');
+    expect(calls.slice(before).some((c) => c.method === 'DELETE' || c.method === 'PUT')).to.be.false;
+    expect(el._lastStatus.msg).to.match(/Site skills/);
+    expect(el._viewingSkillId).to.equal('brand');
+  });
 
 });
 

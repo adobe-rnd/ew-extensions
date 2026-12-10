@@ -11,6 +11,7 @@ import {
   fetchSkillsPermission,
   setSkillsBackend,
   setSkillsSite,
+  loadSkillsFromAo,
   isCmaEntitled,
   resolveCmaHarness,
   CMA_REQUIRED_SERVICE_CODES,
@@ -392,6 +393,37 @@ describe('AO / bridge backend switch', () => {
       const calls = trackFetch(okSkills);
       await fetchSkillsFromAo();
       expect(calls[0].opts.headers).to.not.have.property('x-site');
+    });
+
+    it('keeps the site of the call even if the site changes while it is in flight', async () => {
+      setSkillsBackend({ cma: true });
+      setSkillsSite('exp-workspace', 'site-a');
+      const calls = trackFetch(okSkills);
+      const pending = fetchSkillsFromAo();
+      setSkillsSite('exp-workspace', 'site-b');
+      await pending;
+      expect(calls[0].opts.headers['x-site']).to.equal('exp-workspace/site-a');
+    });
+
+    it('lists site skills read-only, without a Managed Agents id, and keeps same-named skills apart', async () => {
+      setSkillsBackend({ cma: true });
+      setSkillsSite('exp-workspace', 'bb-ex1');
+      trackFetch(() => ({
+        ok: true,
+        json: async () => ({
+          skills: [
+            { id: 'brand', name: 'brand', scope: 'site', description: 'site brand' },
+            { id: 'sk-uuid-1', name: 'brand', scope: 'owner', description: 'my brand' },
+            { id: 'seo', name: 'seo', scope: 'site', description: 'site seo' },
+          ],
+        }),
+      }));
+      const loaded = { ok: true, json: { skills: { data: [{ key: 'seo', content: '# SEO' }] } } };
+      const r = await loadSkillsFromAo('exp-workspace', 'bb-ex1', loaded);
+      expect(r.scopes).to.deep.equal({ brand: 'owner', 'brand-site': 'site', seo: 'site' });
+      expect(r.skillIds).to.deep.equal({ brand: 'sk-uuid-1' });
+      expect(r.displayNames['brand-site']).to.equal('brand');
+      expect(r.map.seo).to.equal('# SEO');
     });
 
     it('never sends x-site off the bridge (AO unchanged)', async () => {

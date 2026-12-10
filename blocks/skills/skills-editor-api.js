@@ -568,6 +568,10 @@ export function setSkillsSite(org, site) {
   skillsSite = org && site ? `${org}/${site}` : null;
 }
 
+export function getSkillsSite() {
+  return skillsSite;
+}
+
 function siteHeader(ctx) {
   return ctx.bridge && ctx.site ? { 'x-site': ctx.site } : {};
 }
@@ -654,6 +658,9 @@ function parseAoSkillsResponse(json) {
 }
 
 async function aoAuthContext() {
+  // Captured before any await: a site switch mid-call must not retarget it.
+  const bridge = cmaEnabled;
+  const site = skillsSite;
   const token = await waitForImsToken();
   if (!token) return null;
   const profile = await window.adobeIMS?.getProfile();
@@ -661,9 +668,9 @@ async function aoAuthContext() {
     token,
     orgId: getImsOrgId(profile?.projectedProductContext),
     userId: profile?.userId,
-    bridge: cmaEnabled,
-    site: skillsSite,
-    base: cmaEnabled
+    bridge,
+    site,
+    base: bridge
       ? BRIDGE_HTTP_BASE
       : (AO_HTTP_BASE[aoEnv()] || AO_HTTP_BASE.stage),
   };
@@ -1039,6 +1046,9 @@ export async function updateSkillOnAo(skillId, body, displayTitle) {
  * is unreachable. Content/status still come from the config sheet only — no
  * .da/skills/*.md reads.
  */
+// Read-only DA skills of the site the bridge lists when the request sends x-site.
+export const AO_SCOPE_SITE = 'site';
+
 export async function loadSkillsFromAo(org, site, loadedConfig = null) {
   const [aoSkills, daResult] = await Promise.all([
     fetchSkillsFromAo(),
@@ -1057,20 +1067,29 @@ export async function loadSkillsFromAo(org, site, loadedConfig = null) {
   const displayNames = {};
   const lineCounts = {};
   const skillIds = {};
-  aoSkills.forEach(({
-    id, skillId, scope, description, displayName, lineCount,
+  // Site skills (x-site) last, so a same-named personal/org skill keeps its key.
+  const ordered = [
+    ...aoSkills.filter((s) => s.scope !== AO_SCOPE_SITE),
+    ...aoSkills.filter((s) => s.scope === AO_SCOPE_SITE),
+  ];
+  ordered.forEach(({
+    id: name, skillId, scope, description, displayName, lineCount,
   }) => {
     // Skip skills the user just deleted: the bridge catalog is eventually
     // consistent and may still return a freshly-removed skill for a short
     // window, which would make a successful delete look like it did nothing.
-    if (isSkillRecentlyDeleted(id)) return;
-    map[id] = daResult.map[id] || '';
-    statuses[id] = daResult.statuses[id] || 'approved';
+    if (isSkillRecentlyDeleted(name)) return;
+    const isSite = scope === AO_SCOPE_SITE;
+    const id = isSite && name in map ? `${name}-site` : name;
+    if (id in map) return;
+    map[id] = daResult.map[name] || '';
+    statuses[id] = daResult.statuses[name] || 'approved';
     scopes[id] = scope;
     descriptions[id] = description;
-    displayNames[id] = displayName || id;
+    displayNames[id] = displayName || name;
     lineCounts[id] = lineCount;
-    if (skillId) skillIds[id] = skillId;
+    // A site entry's id is the DA skill id, not a Managed Agents id: never PUT/DELETE it.
+    if (skillId && !isSite) skillIds[id] = skillId;
   });
   return {
     map, statuses, scopes, descriptions, displayNames, lineCounts, skillIds,

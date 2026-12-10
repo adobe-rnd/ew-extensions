@@ -28,6 +28,7 @@ import {
   isSensitiveHeaderName,
   skillRowStatus,
   AO_SCOPE_PERSONAL,
+  AO_SCOPE_SITE,
   DA_SKILLS_EDITOR_PROMPT_ADD_TO_CHAT,
   DA_SKILLS_LAB_PROMPT_ADD_TO_CHAT,
   mergeMarketplacePluginView,
@@ -180,6 +181,7 @@ function renderSkillCard(vm, id) {
       <p class="plugin-card-desc">${vm.skillDescriptions[id] || ''}</p>
       <footer class="plugin-card-meta">
         ${isPersonal ? html`<span class="plugin-card-badge is-personal">Personal</span>` : nothing}
+        ${vm.skillScopes[id] === AO_SCOPE_SITE ? html`<span class="plugin-card-badge">Site</span>` : nothing}
         ${usedBy.map((name) => html`<span class="plugin-card-count">⚡ ${name}</span>`)}
         ${lineCount ? html`<span class="plugin-card-count is-end" title="Line count">${lineCount} lines</span>` : nothing}
       </footer>
@@ -208,6 +210,7 @@ function renderSkillRow(vm, id) {
         <div class="catalog-row-title-line">
           <span class="catalog-row-name">${displayName}</span>
           ${isPersonal ? html`<span class="plugin-card-badge is-personal">Personal</span>` : nothing}
+          ${vm.skillScopes[id] === AO_SCOPE_SITE ? html`<span class="plugin-card-badge">Site</span>` : nothing}
           ${usedBy.length ? html`
             <span class="catalog-row-meta">⚡ ${usedBy[0]}${usedBy.length > 1 ? ` +${usedBy.length - 1}` : ''}</span>
           ` : nothing}
