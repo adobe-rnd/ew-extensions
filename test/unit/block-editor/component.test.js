@@ -61,6 +61,40 @@ describe('block editor sidebar workflow', () => {
             sdk.callback(next);
             return next;
           }
+          if (request.changes.every((change) => change.type === 'insertField')) {
+            const next = structuredClone(element._session.snapshot);
+            next.revision = request.revision + 1;
+            request.changes.forEach(({
+              target, source, property, value,
+            }) => {
+              const definition = element._fieldDefinitions
+                .find((entry) => JSON.stringify(entry.templateTarget) === JSON.stringify(source));
+              const [type, ...kinds] = definition.signature.split(':');
+              const link = kinds.includes('link');
+              const added = {
+                type,
+                tagName: kinds.includes('heading') ? 'H2' : 'P',
+                value: type === 'list' ? '' : value,
+                readOnly: false,
+                ...(link ? { href: property === 'href' ? value : '' } : {}),
+                ...(type === 'list' ? { items: [{ type: 'text', value, readOnly: false }] } : {}),
+              };
+              const cell = next.blocks.find((entry) => entry.target.index === target.index)
+                .rows[target.rowIndex].cells[target.cellIndex];
+              const at = cell.fields.findIndex((entry) => entry.target.fieldIndex === target.fieldIndex);
+              if (target.position === 'append') cell.fields.push(added);
+              else cell.fields.splice(at + (target.position === 'after' ? 1 : 0), 0, added);
+              cell.fields.forEach((entry, fieldIndex) => {
+                Object.assign(entry, {
+                  target: {
+                    attribute: target.attribute, index: target.index, rowIndex: target.rowIndex, cellIndex: target.cellIndex, fieldIndex,
+                  },
+                });
+              });
+            });
+            sdk.callback(next);
+            return next;
+          }
           return { documentId: request.documentId, revision: request.revision + 1 };
         },
         uploadImage: async (request, file) => {
@@ -756,10 +790,11 @@ describe('block editor sidebar workflow', () => {
   const attributeValues = (template, name) => template.strings
     .flatMap((part, index) => (part.trimEnd().endsWith(`${name}=`) ? [template.values[index]] : []));
   const templateTable = '<table><tr><td>cards</td></tr><tr><td><h2>Heading</h2><p>Body</p></td></tr></table>';
-  const showOptional = (definitions, fields, { rows } = {}) => {
+  const showOptional = (definitions, fields, { rows, revision } = {}) => {
     const cellFields = fields.map((entry, fieldIndex) => ({ ...field, ...entry, target: { ...fieldTarget, fieldIndex } }));
+    element._reloadLibrary = async () => {};
     sdk.callback({
-      ...snapshot(),
+      ...snapshot(revision),
       blocks: [{ ...block, rows: rows || [{ cells: [{ fields: cellFields }] }] }],
     });
     element._templateTable = templateTable;
@@ -809,7 +844,10 @@ describe('block editor sidebar workflow', () => {
     expect(calls[0][1]).to.include({ documentId: 'doc', revision: 1 });
     expect(calls[0][1].changes).to.deep.equal([insertion(0, 'before', { property: 'value', value: 'Typed heading' })]);
     await element._commitLink(link, '/go');
-    expect(calls[1][1].changes).to.deep.equal([insertion(2, 'after', { property: 'href', value: '/go' })]);
+    expect(calls[1][1].changes).to.deep.equal([{
+      ...insertion(2, 'after', { property: 'href', value: '/go' }),
+      target: { ...blockTarget, rowIndex: 0, cellIndex: 0, fieldIndex: 1, position: 'after' },
+    }]);
     expect(element._session.drafts.size).to.equal(0);
     expect(element._fieldError).to.equal('');
   });
@@ -824,13 +862,53 @@ describe('block editor sidebar workflow', () => {
     expect(calls).to.have.length(0);
     expect(element._fieldError).to.equal('');
   });
-  it('writes into the field when it became present before a queued absent commit ran', async () => {
-    const [heading] = showOptional([['Heading', 'text:heading'], ['Body', 'text']], [{ tagName: 'P', value: 'Body' }]);
-    showOptional([['Heading', 'text:heading'], ['Body', 'text']], [{ tagName: 'H2', value: 'Typed' }, { tagName: 'P', value: 'Body' }]);
-    await element._commitText(heading, 'Again');
+  it('keeps a queued absent draft as a conflict when a collaborator fills its slot', async () => {
+    const optional = [['Heading', 'text:heading'], ['Body', 'text']];
+    const [heading] = showOptional(optional, [{ tagName: 'P', value: 'Body' }]);
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    element._documentOperation = gate.then(() => { element._documentOperation = null; });
+    element._session.draft(heading, 'value', 'Mine');
+    const saving = element._commitText(heading, 'Mine');
+    showOptional(optional, [{ tagName: 'H2', value: 'Remote' }, { tagName: 'P', value: 'Body' }], { revision: 2 });
+    release();
+    await saving;
     await flush();
-    expect(calls).to.have.length(1);
-    expect(calls[0][1].changes).to.deep.equal([{ type: 'setText', target: fieldTarget, value: 'Again' }]);
+    expect(calls).to.have.length(0);
+    expect(element._fieldErrorCode).to.equal('STALE_LIVE');
+    const [present] = element._fields;
+    expect(present).to.include({ value: 'Remote' });
+    expect(present.absent).to.equal(undefined);
+    expect(element._session.value(present, 'value')).to.equal('Mine');
+    expect(JSON.stringify(element._renderEditError())).to.include('>Discard changes</button>');
+    await element._commitText(present, 'Mine');
+    expect(calls).to.have.length(0);
+    element._discardDrafts();
+    expect(element._session.drafts.size).to.equal(0);
+    expect(element._session.value(element._fields[0], 'value')).to.equal('Remote');
+  });
+  it('writes queued edits of an absent slot normally after its own acknowledged insertion', async () => {
+    const [heading, , link] = showOptional(
+      [['Heading', 'text:heading'], ['Body', 'text'], ['Link', 'text:link']],
+      [{ tagName: 'P', value: 'Body' }],
+    );
+    element._session.draft(link, 'value', 'Go');
+    element._session.draft(link, 'href', '/go');
+    await Promise.all([
+      element._commitText(heading, 'Title'),
+      element._commitText(link, 'Go'),
+      element._commitLink(link, '/go'),
+    ]);
+    await element._fieldWriteQueue;
+    await flush();
+    expect(calls.map((call) => call[1].changes[0].type)).to.deep.equal(['insertField', 'insertField', 'setLink']);
+    expect(calls[1][1].changes[0].target).to.include({ fieldIndex: 1, position: 'after' });
+    expect(calls[2][1].changes[0]).to.deep.equal({ type: 'setLink', target: { ...fieldTarget, fieldIndex: 2 }, href: '/go' });
+    expect(element._fields.map((entry) => [entry.value, entry.href])).to.deep.equal([
+      ['Title', undefined], ['Body', undefined], ['Go', '/go'],
+    ]);
+    expect(element._fieldError).to.equal('');
+    expect(element._session.drafts.size).to.equal(0);
   });
   it('rejects an absent commit whose field no longer resolves in the live cell', async () => {
     const [, , link] = showOptional(

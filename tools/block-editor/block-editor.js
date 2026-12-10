@@ -232,30 +232,48 @@ export class EwBlockProperties extends LitElement {
     };
   }
 
-  _insertValue(field, property, value) {
-    if (!String(value ?? '').trim() || !this._insertTarget(field)) return null;
+  _insertValue(field, property, value, type) {
+    const session = this._session;
+    const slot = session.slotDraft(field, property);
+    if (!String(value ?? '').trim()) {
+      if (slot) session.drafts.delete(slot);
+      return null;
+    }
+    if (field.absent && !this._insertTarget(field)) return null;
+    const key = session.draft(field, property, value);
+    const draft = session.drafts.get(key);
     const connection = this._connection;
     const errorGeneration = this._fieldErrorGeneration;
+    const atSlot = () => this._fields.find((entry) => entry.slot === field.slot);
     const pending = this._fieldWriteQueue.then(async () => {
       await this._settleDocument(connection);
-      if (!this.isConnected || this._connection !== connection
+      if (!this.isConnected || this._connection !== connection || this._session !== session
         || this._fieldErrorGeneration !== errorGeneration
         || OUT_OF_SYNC_ERRORS.has(this._fieldErrorCode)) return null;
-      const current = this._fields.find((entry) => entry.itemIndex === field.itemIndex
-        && entry.rowIndex === field.rowIndex && entry.cellIndex === field.cellIndex
-        && entry.fieldIndex === field.fieldIndex);
-      if (current && !current.absent && current.target && !current.readOnly) {
-        this._commitValue(current, property, value, property === 'href' ? 'setLink' : 'setText');
+      if (session.drafts.get(key) !== draft) {
+        const current = atSlot();
+        if (draft.moved && session.drafts.get(draft.moved) === draft
+          && current?.target && !current.readOnly) this._commitValue(current, property, value, type);
         return null;
       }
-      const insert = current?.absent && this._insertTarget(current);
+      const current = atSlot();
+      const insert = current?.absent && session.slotCurrent(draft) && this._insertTarget(current);
       if (!insert) {
         this._setFieldError({ code: 'STALE_LIVE' });
+        this.requestUpdate();
         return null;
       }
-      return this._apply(this._session.capture(this._itemTable.target), {
+      const before = session.snapshot;
+      const result = await this._apply(session.capture(this._itemTable.target), {
         type: 'insertField', ...insert, property, value,
       });
+      if (result && this.isConnected && this._connection === connection
+        && session.drafts.get(key) === draft
+        && !session.acknowledgeInsert(key, before, atSlot(), property, value)) {
+        this._setFieldError({ code: 'STALE_LIVE' });
+      }
+      this.requestUpdate();
+      return result;
     });
     this._fieldWriteQueue = pending;
     return pending;
@@ -276,10 +294,8 @@ export class EwBlockProperties extends LitElement {
 
   _renderTextField(field, disabled) {
     const id = `ew-block-field-${field.key}`;
-    const current = (property) => (field.absent ? '' : this._session.value(field, property));
-    const draft = (property, next) => {
-      if (!field.absent) this._session.draft(field, property, next);
-    };
+    const current = (property) => this._session.value(field, property);
+    const draft = (property, next) => this._session.draft(field, property, next);
     let control;
     if (field.values?.length) {
       control = html`
@@ -886,7 +902,9 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   async _commitValue(field, property, value, type) {
-    if (field.absent) return this._insertValue(field, property, value);
+    if (field.absent || this._session.slotDraft(field, property)) {
+      return this._insertValue(field, property, value, type);
+    }
     if (this._disabled || !field.target || field.readOnly) return null;
     const session = this._session;
     const connection = this._connection;

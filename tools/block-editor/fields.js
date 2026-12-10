@@ -114,32 +114,63 @@ export function buildBlockFieldDefinitions(match, { multi = false, includeIgnore
   return definitions;
 }
 
+function cellSlots(content, definition) {
+  const emptyCell = content.length === 1 && isBareCell(content[0]) && !content[0].value.trim()
+    && !isBareCell({ tagName: definition.templateTagName });
+  const imageOnly = !!definition.cellSignatures?.every((signature) => signature === 'image');
+  const fields = emptyCell ? [] : matchFieldCount(content, definition.fieldCount, { subset: true, imageOnly });
+  return { emptyCell, fields };
+}
+
+function alignSlots(fields, definition) {
+  return definition.cellSignatures && fields.length < definition.fieldCount
+    ? alignFields(fields, definition.cellSignatures) : null;
+}
+
+function keepsSlots(content, definition, aligned, insert) {
+  const [type, ...kinds] = (definition.signature || definition.type).split(':');
+  const added = {
+    type,
+    value: 'value',
+    tagName: definition.templateTagName,
+    ...(kinds.includes('link') ? { href: '' } : {}),
+  };
+  const { emptyCell } = cellSlots(content, definition);
+  const next = emptyCell ? [] : [...content];
+  const neighbour = next.findIndex((entry) => entry.target?.fieldIndex === insert.fieldIndex);
+  if (insert.position === 'append' || neighbour < 0) next.push(added);
+  else next.splice(neighbour + (insert.position === 'after' ? 1 : 0), 0, added);
+  const { fields } = cellSlots(next, definition);
+  const slots = alignSlots(fields, definition) || fields;
+  return slots.indexOf(added) === definition.fieldIndex
+    && aligned.every((entry, index) => !entry || slots.indexOf(entry) === index);
+}
+
 export function resolveBlockFields(block, definitions, { itemIndex = 0 } = {}) {
   if (!block) return [];
   return definitions.map((definition) => {
     const rowIndex = definition.multi ? itemIndex : definition.rowIndex;
+    const slot = `${rowIndex}-${definition.key}`;
     const row = block.rows[rowIndex];
     const cell = row?.cells[definition.cellIndex];
     const content = cell?.fields || [];
-    const emptyCell = content.length === 1 && isBareCell(content[0]) && !content[0].value.trim()
-      && !isBareCell({ tagName: definition.templateTagName });
-    const imageOnly = !!definition.cellSignatures?.every((signature) => signature === 'image');
-    const fields = emptyCell ? [] : matchFieldCount(content, definition.fieldCount, { subset: true, imageOnly });
+    const { fields } = cellSlots(content, definition);
     const shape = (definition.multi || block.rows.length === definition.rowCount)
       && row?.cells.length === definition.cellCount;
-    const aligned = shape && definition.cellSignatures && fields.length < definition.fieldCount
-      ? alignFields(fields, definition.cellSignatures) : null;
+    const aligned = shape ? alignSlots(fields, definition) : null;
     const field = aligned ? aligned[definition.fieldIndex] : fields[definition.fieldIndex];
     if (aligned && !field) {
+      const insert = insertionPoint(aligned, definition.fieldIndex, rowIndex, definition.cellIndex);
       return {
         ...definition,
         value: '',
         ...(definition.signature?.endsWith(':link') ? { href: '' } : {}),
         readOnly: false,
         absent: true,
-        key: `${rowIndex}-${definition.key}`,
+        key: slot,
+        slot,
         target: null,
-        insert: insertionPoint(aligned, definition.fieldIndex, rowIndex, definition.cellIndex),
+        insert: insert && keepsSlots(content, definition, aligned, insert) ? insert : undefined,
         itemIndex: definition.multi ? itemIndex : undefined,
         items: [],
         error: '',
@@ -150,7 +181,8 @@ export function resolveBlockFields(block, definitions, { itemIndex = 0 } = {}) {
     return {
       ...definition,
       ...(matches ? field : { value: '', readOnly: true }),
-      key: matches && field.target ? targetKey(field.target) : `${rowIndex}-${definition.key}`,
+      key: matches && field.target ? targetKey(field.target) : slot,
+      slot,
       target: matches ? field.target : null,
       removable: matches && !isBareCell({ tagName: definition.templateTagName })
         && isRemovable(field, fields, aligned, definition.cellSignatures),
@@ -237,6 +269,18 @@ function snapshotField(snapshot, target) {
     .find((field) => targetKey(field.target) === targetKey(target));
 }
 
+const slotKey = (field, property) => (field?.slot === undefined ? null : `slot:${field.slot}:${property}`);
+
+function canIdentifyRow(before, after, target, rowIndex) {
+  if (!before?.blocks || !after?.blocks || before.documentId !== after.documentId) return false;
+  const index = before.blocks.findIndex((block) => sameTarget(block.target, target));
+  if (index < 0 || index !== after.blocks.findIndex((block) => sameTarget(block.target, target))) return false;
+  const previous = before.blocks[index];
+  const current = after.blocks[index];
+  return previous.name === current.name && previous.variant === current.variant
+    && samePosition(previous.rows, current.rows, rowIndex, rowLayout, rowContent);
+}
+
 function canIdentifyField(before, after, target, edit) {
   if (!before?.blocks || !after?.blocks || before.documentId !== after.documentId
     || after.editable === false || !sameTarget(before.selectedBlock, target)
@@ -291,7 +335,34 @@ export class EditorSession {
     };
   }
 
+  slotDraft(field, property) {
+    const key = slotKey(field, property);
+    return key && this.drafts.has(key) ? key : null;
+  }
+
+  _draftSlot(field, property, value) {
+    const key = slotKey(field, property);
+    if (!this.drafts.has(key)) {
+      if (!value) return key;
+      const target = this.snapshot?.selectedBlock;
+      const rowIndex = field.itemIndex ?? field.rowIndex;
+      this.drafts.set(key, {
+        ...this.capture(target),
+        snapshot: this.snapshot,
+        slot: field.slot,
+        rowIndex,
+        property,
+        base: '',
+      });
+    }
+    this.drafts.get(key).value = value;
+    return key;
+  }
+
   draft(field, property, value) {
+    if (this.slotDraft(field, property) || (field.absent && slotKey(field, property))) {
+      return this._draftSlot(field, property, value);
+    }
     const key = `${targetKey(field.target)}:${property}`;
     if (!this.drafts.has(key)) {
       this.drafts.set(key, {
@@ -307,7 +378,46 @@ export class EditorSession {
   }
 
   value(field, property) {
+    const slot = this.slotDraft(field, property);
+    if (slot) return this.drafts.get(slot).value;
     return this.drafts.get(`${targetKey(field.target)}:${property}`)?.value ?? field[property];
+  }
+
+  slotCurrent(draft) {
+    return !!this.snapshot && draft.documentId === this.snapshot.documentId
+      && sameTarget(this.snapshot.selectedBlock, draft.target)
+      && canIdentifyRow(draft.snapshot, this.snapshot, draft.target, draft.rowIndex);
+  }
+
+  acknowledgeInsert(key, before, field, property, value) {
+    const draft = this.drafts.get(key);
+    if (!draft || !field || field.absent || field.readOnly || !field.target || this.snapshot === before
+      || (field.type === 'text' && field[property] !== value)
+      || !sameTarget(this.snapshot?.selectedBlock, draft.target)) return false;
+    [...this.drafts].forEach(([entry, pending]) => {
+      if (pending.slot === undefined) return;
+      if (pending.slot !== draft.slot) {
+        if (sameTarget(pending.target, draft.target)
+          && canIdentifyRow(pending.snapshot, before, pending.target, pending.rowIndex)) {
+          Object.assign(pending, this.capture(draft.target), { snapshot: this.snapshot });
+        }
+        return;
+      }
+      this.drafts.delete(entry);
+      const base = entry === key ? value : field[pending.property] ?? '';
+      if (pending.value === base) return;
+      const moved = `${targetKey(field.target)}:${pending.property}`;
+      Object.assign(pending, this.capture(field.target), {
+        slot: undefined,
+        rowIndex: undefined,
+        snapshot: this.snapshot,
+        base,
+        layout: JSON.stringify(fieldLayout(field)),
+        moved,
+      });
+      this.drafts.set(moved, pending);
+    });
+    return true;
   }
 
   _rebase(draft, edit) {
@@ -351,7 +461,7 @@ export class EditorSession {
     Object.assign(draft, this.capture(draft.target), { snapshot: this.snapshot });
     if (draft.value === value) this.drafts.delete(edit.key);
     this.drafts.forEach((pending) => {
-      if (pending === draft) return;
+      if (pending === draft || pending.slot !== undefined) return;
       const ownEdit = pending.revision === edit.request.revision
         && pending.liveBlockSignature === edit.request.liveBlockSignature
         ? { target: draft.target, property, value } : undefined;

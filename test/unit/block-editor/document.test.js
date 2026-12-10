@@ -619,6 +619,60 @@ describe('block editor live HTML replacement adapter', () => {
     expect(live).to.include('<div><h1>Title</h1><p><a href="/go">Go</a></p></div>');
     expect(resolve().map((field) => [field.value, !!field.absent])).to.deep.equal([['Title', false], ['', true], ['Go', false]]);
   });
+  describe('inserting optional fields among repeated kinds', () => {
+    const state = (field) => {
+      if (!field.absent) return field.href && !field.value ? field.href : field.value;
+      return field.insert ? 'insertable' : 'disabled';
+    };
+    const cases = [
+      ['headings', '<h2>Heading</h2><h3>Subheading</h3><p><a href="/cta">CTA</a></p>', '<p><a href="/go">Go</a></p>',
+        [['Heading', 'value', 'Title'], ['Subheading', 'value', 'Sub']],
+        [
+          [['Heading', 'insertable'], ['Subheading', 'disabled'], ['CTA', 'Go']],
+          [['Heading', 'Title'], ['Subheading', 'insertable'], ['CTA', 'Go']],
+          [['Heading', 'Title'], ['Subheading', 'Sub'], ['CTA', 'Go']],
+        ]],
+      ['text', '<p>Intro</p><p>Body</p><p><a href="/cta">CTA</a></p>', '<p><a href="/go">Go</a></p>',
+        [['Intro', 'value', 'First'], ['Body', 'value', 'Second']],
+        [
+          [['Intro', 'insertable'], ['Body', 'disabled'], ['CTA', 'Go']],
+          [['Intro', 'First'], ['Body', 'insertable'], ['CTA', 'Go']],
+          [['Intro', 'First'], ['Body', 'Second'], ['CTA', 'Go']],
+        ]],
+      ['links', '<h2>Heading</h2><p><a href="/a">Primary</a></p><p><a href="/b">Secondary</a></p>', '<h2>Hi</h2>',
+        [['Primary', 'href', '/one'], ['Secondary', 'href', '/two']],
+        [
+          [['Heading', 'Hi'], ['Primary', 'insertable'], ['Secondary', 'disabled']],
+          [['Heading', 'Hi'], ['Primary', '/one'], ['Secondary', 'insertable']],
+          [['Heading', 'Hi'], ['Primary', '/one'], ['Secondary', '/two']],
+        ]],
+      ['images', '<picture><img src="/a.png"></picture><picture><img src="/b.png"></picture><p>Caption</p>', '<p>Cap</p>',
+        [['First image', 'src', './media_one.png'], ['Second image', 'src', './media_two.png']],
+        [
+          [['First image', 'insertable'], ['Second image', 'disabled'], ['Caption', 'Cap']],
+          [['First image', './media_one.png'], ['Second image', 'insertable'], ['Caption', 'Cap']],
+          [['First image', './media_one.png'], ['Second image', './media_two.png'], ['Caption', 'Cap']],
+        ]],
+    ];
+    cases.forEach(([kind, content, cell, steps, states]) => it(`keeps labels when filling repeated ${kind} in order`, async () => {
+      const template = `<table><tr><td>hero</td></tr><tr><td>${content}</td></tr></table>`;
+      const fields = document.createElement('table');
+      fields.innerHTML = `<tr><td>Fields</td></tr><tr><td>${states[0].map(([label]) => `<p>${label}</p>`).join('')}</td></tr>`;
+      const definitions = buildBlockFieldDefinitions({ template: describeBlock({ html: template }), item: { fields } });
+      const resolve = () => resolveBlockFields(latest().blocks[0], definitions);
+      live = `<main><div><div class="hero"><div><div>${cell}</div></div></div></div></main>`;
+      select();
+      expect(resolve().map((field) => [field.label, state(field)])).to.deep.equal(states[0]);
+      for (const [index, [label, property, value]] of steps.entries()) {
+        const field = resolve().find((entry) => entry.label === label);
+        await apply({
+          type: 'insertField', target: { ...latest().selectedBlock, ...field.insert }, template, source: field.templateTarget, property, value,
+        });
+        expect(resolve().map((entry) => [entry.label, state(entry)])).to.deep.equal(states[index + 1]);
+        expect(resolve().every((entry) => !entry.error)).to.equal(true);
+      }
+    }));
+  });
   it('uploads an image for an absent image slot and inserts it from the template', async () => {
     const template = '<table><tr><td>hero</td></tr><tr><td><h1>Heading</h1><picture><img src="/t.png" alt="Sample"></picture></td></tr></table>';
     live = '<main><div><div class="hero"><div><div><h1>Title</h1></div></div></div></div></main>';
