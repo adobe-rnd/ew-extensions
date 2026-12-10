@@ -166,6 +166,7 @@ export class EwBlockProperties extends LitElement {
       : this._captureField(field);
     if (!request) return;
     this._imageUploadTarget = request;
+    this._imageUploadSlot = field.slot;
     const input = event.currentTarget.closest('.ew-block-field').querySelector('input[type="file"]');
     input.value = '';
     input.click();
@@ -175,6 +176,7 @@ export class EwBlockProperties extends LitElement {
     const file = event.target.files?.[0];
     event.target.value = '';
     const request = this._imageUploadTarget;
+    const slot = this._imageUploadSlot;
     this._imageUploadTarget = null;
     if (!file) return;
     if (!request || !this._isFieldTargetCurrent(request)) {
@@ -197,12 +199,17 @@ export class EwBlockProperties extends LitElement {
         this._fieldError = 'The document or selected image changed during upload. Choose the intended image again.';
         return;
       }
-      await this._run('applyChanges', {
+      const session = this._session;
+      const before = session.snapshot;
+      const applied = await this._run('applyChanges', {
         ...request,
         changes: [request.insert
           ? { type: 'insertField', ...request.insert, property: 'src', value: uploaded.src }
           : { type: 'setImage', target: request.target, src: uploaded.src }],
       });
+      if (applied && request.insert && this.isConnected && this._connection === connection) {
+        session.acknowledgeInsertion(before, this._fields.find((entry) => entry.slot === slot), request.target);
+      }
     })();
     this._documentOperation = operation;
     try {
