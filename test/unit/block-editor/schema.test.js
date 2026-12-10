@@ -1,0 +1,208 @@
+import { expect } from '@esm-bundle/chai';
+import {
+  resolveFieldSchema, splitTokens, tokenKeys, hasToken, sameTokens, replaceTokens, isVariantGroupRow, getVariantGroups,
+} from '../../../tools/block-editor/schema.js';
+
+const settings = (overrides = {}) => ({
+  label: 'Title', type: '', help: '', placeholder: '', default: '', options: '', ...overrides,
+});
+const help = (rows, name = 'Hero', variant = '') => resolveFieldSchema(rows, name, variant).get('title')?.help;
+
+describe('block editor field settings', () => {
+  it('reads trimmed, case-insensitive headers and cells into settings keyed by label', () => {
+    const schema = resolveFieldSchema([null, 'Hero,Title', ['Hero'], {
+      ' Block ': ' Hero ', FIELD: '  Call   TO action ', 'Type ': ' TextArea ', Help: ' Help ', help: 'Ignored',
+      PlaceHolder: 0, DEFAULT: { text: 'object cells are empty' },
+    }], 'Hero', '');
+    expect([...schema]).to.deep.equal([['call to action', settings({
+      label: 'Call   TO action', type: 'textarea', help: 'Help', placeholder: '0',
+    })]]);
+  });
+
+  it('matches block names like block matching and skips rows that do not apply', () => {
+    const rows = [{ block: ' Hero-Banner , cards ', field: 'Title', help: 'Listed' }];
+    ['hero banner', 'Hero_Banner', 'Cards'].forEach((name) => expect(help(rows, name), name).to.equal('Listed'));
+    expect(help(rows, 'hero')).to.equal(undefined);
+    expect(help([{ block: ' ALL ', field: 'Title', help: 'Everywhere' }], 'Columns')).to.equal('Everywhere');
+    expect(resolveFieldSchema([
+      { blocks: 'Hero', field: 'Title' }, { block: ' , ', field: 'Title' }, { block: 'Hero', field: ' ' },
+    ], 'Hero', '').size).to.equal(0);
+    expect(resolveFieldSchema({ data: rows }, 'Hero', '').size).to.equal(0);
+    expect(resolveFieldSchema([{ block: 'all', field: 'Title' }], ' - ', '').size).to.equal(0);
+  });
+
+  it('keeps only supported types and never lets an unsupported type reset a valid one', () => {
+    expect(resolveFieldSchema([
+      { block: 'all', field: 'Title', type: 'textarea' },
+      { block: 'Hero', field: 'Title', type: 'boolean', help: 'Still applies' },
+    ], 'Hero', '').get('title')).to.deep.equal(settings({ type: 'textarea', help: 'Still applies' }));
+    expect(resolveFieldSchema([{ block: 'Hero', field: 'Title', type: 'number' }], 'Hero', '').get('title').type)
+      .to.equal('');
+  });
+
+  it('applies a variant row only when all of its tokens are present', () => {
+    const rows = [{ block: 'Hero', variant: 'Dark, Text-Start, dark', field: 'Title', help: 'Variant' }];
+    expect(help(rows, 'Hero', 'text_start, wide, DARK')).to.equal('Variant');
+    expect(help(rows, 'Hero', 'dark')).to.equal(undefined);
+    expect(help([{ block: 'Hero', variant: ' , ', field: 'Title', help: 'No tokens' }])).to.equal(undefined);
+    expect(help([{ block: 'Hero', variant: '  ', field: 'Title', help: 'Base' }], 'Hero', 'dark')).to.equal('Base');
+  });
+
+  it('ranks rows by scope and variant specificity, then sheet order', () => {
+    const cases = [
+      [[{ block: 'Hero', help: 'Named' }, { block: 'all', help: 'All' }], '', 'Named'],
+      [[{ block: 'all', variant: 'dark', help: 'All dark' }, { block: 'Hero', help: 'Named' }], 'dark', 'All dark'],
+      [[{ block: 'Hero', variant: 'dark', help: 'Named dark' }, { block: 'all', variant: 'dark', help: 'All dark' }],
+        'dark', 'Named dark'],
+      [[{ block: 'all', variant: 'dark, large', help: 'Two' }, { block: 'Hero', variant: 'dark', help: 'One' }],
+        'dark, large', 'Two'],
+      [[{ block: 'Hero', help: 'First' }, { block: 'hero', help: 'Second' }], '', 'Second'],
+      [[{ block: 'Hero', help: 'Named' }, { block: 'all, Hero', help: 'Both' }], '', 'Both'],
+    ];
+    cases.forEach(([rows, variant, expected]) => {
+      expect(help(rows.map((row) => ({ ...row, field: 'Title' })), 'Hero', variant), expected).to.equal(expected);
+    });
+  });
+
+  it('overrides column by column so blank later cells inherit earlier values', () => {
+    const schema = resolveFieldSchema([
+      { block: 'Hero', variant: 'dark', field: 'Title', default: 'Dark', placeholder: ' ' },
+      { block: 'all', field: 'Title', type: 'textarea', help: 'All', placeholder: 'All', default: 'All' },
+      { block: 'Hero', field: 'TITLE', help: 'Named', default: '' },
+    ], 'Hero', 'dark');
+    expect(schema.get('title')).to.deep.equal(settings({
+      type: 'textarea', help: 'Named', placeholder: 'All', default: 'Dark',
+    }));
+  });
+
+  it('reads the options binding and the select and radio display types', () => {
+    expect(resolveFieldSchema([
+      { block: 'all', field: 'Title', ' Options ': ' Shirt  Size ', type: 'textarea' },
+      { block: 'Hero', field: 'Title', type: ' RADIO ', options: ' ' },
+    ], 'Hero', '').get('title')).to.deep.equal(settings({ type: 'radio', options: 'Shirt  Size' }));
+    expect(resolveFieldSchema([{ block: 'Hero', field: 'Title', type: 'Select' }], 'Hero', '').get('title').type)
+      .to.equal('select');
+  });
+});
+
+describe('block editor variant tokens', () => {
+  it('splits, identifies and compares authored tokens like block names', () => {
+    expect(splitTokens(' Dark , ,Text_Start,  dark ,')).to.deep.equal(['Dark', 'Text_Start', 'dark']);
+    expect(splitTokens(undefined)).to.deep.equal([]);
+    expect(tokenKeys('Dark, LARGE , dark, Text_Start, text start')).to.deep.equal(['dark', 'large', 'text start']);
+    expect(hasToken('Dark, Text_Start', ' TEXT-start ')).to.equal(true);
+    expect(hasToken('dark-blue', 'dark')).to.equal(false);
+    expect(sameTokens('Text_Start, wide', 'wide, text-start, WIDE')).to.equal(true);
+    expect(sameTokens('dark', 'dark, wide')).to.equal(false);
+  });
+
+  it('keeps normalized-empty tokens as opaque identities that never match', () => {
+    expect(hasToken('-, dark', '-')).to.equal(false);
+    expect(sameTokens('-, top', 'top')).to.equal(false);
+    expect(sameTokens('-, top', 'top, -')).to.equal(true);
+    expect(sameTokens('-', '_')).to.equal(false);
+  });
+
+  it('replaces tokens in place, keeping the rest in authored spelling and order', () => {
+    [
+      ['dark, wide, custom', ['dark', 'light'], ['light'], 'light, wide, custom'],
+      ['a, dark, b, light, c', ['dark', 'light'], ['dark'], 'a, dark, b, c'],
+      ['x, dark, y', ['dark'], ['p', 'q'], 'x, p, q, y'],
+      ['custom, dark', ['tall'], ['tall'], 'custom, dark, tall'],
+      [undefined, ['dark'], ['tall'], 'tall'],
+      ['Dark, WIDE', ['dark', 'wide'], [], ''],
+      ['Zeta-Custom, DARK, Text_Start', ['text start'], [], 'Zeta-Custom, DARK'],
+      ['-, top, _, glow', ['top', '-'], ['bottom'], '-, bottom, _, glow'],
+      ['custom, top, tail', ['top'], ['CUSTOM'], 'custom, tail'],
+      ['a', [], [' b ', 'B', '', '-'], 'a, b'],
+      ['Dark, wide, DARK', ['wide'], [], 'Dark'],
+    ].forEach(([variant, remove, add, expected]) => {
+      expect(replaceTokens(variant, remove, add), `${variant} - ${remove} + ${add}`).to.equal(expected);
+    });
+  });
+});
+
+describe('block editor variant groups', () => {
+  const row = (overrides = {}) => ({
+    blocks: 'Hero', key: 'variant: Theme', values: 'Dark=dark|Light=light', ...overrides,
+  });
+  const theme = {
+    name: 'Theme',
+    type: 'one',
+    options: [{ value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }],
+    unusable: [],
+  };
+
+  it('reserves every key starting with variant:', () => {
+    [
+      [{ ' KEY ': '  Variant : Theme ' }, true],
+      [{ key: 'variant:' }, true],
+      [{ key: 'variants: Theme' }, false],
+      [{ key: 'my variant: Theme' }, false],
+      [{ key: 'Color' }, false],
+      ['variant: Theme', false],
+    ].forEach(([value, expected]) => expect(isVariantGroupRow(value), JSON.stringify(value)).to.equal(expected));
+  });
+
+  it('parses trimmed, case-insensitive headers for blocks listed by name, with all no wildcard', () => {
+    expect(getVariantGroups([{
+      ' Blocks ': ' Hero-Banner, cards ', KEY: ' Variant :  Theme ', Values: ' Dark = dark | Light=light ', TYPE: ' one ',
+    }], 'hero banner')).to.deep.equal([theme]);
+    expect(getVariantGroups([row({ blocks: 'all' }), row({ blocks: 'heroes' })], 'Hero')).to.deep.equal([]);
+  });
+
+  it('parses labels, types and duplicates, skipping empty and normalized-empty tokens', () => {
+    const [group] = getVariantGroups([row({ values: 'dark| =wide|A=b=c|Darker=DARK|Empty=||-', type: ' MANY ' })], 'Hero');
+    expect(group.type).to.equal('many');
+    expect(group.options).to.deep.equal([
+      { value: 'dark', label: 'dark' }, { value: 'wide', label: 'wide' }, { value: 'b=c', label: 'A' },
+    ]);
+    expect(getVariantGroups([row({ type: 'radio' })], 'Hero')[0].type).to.equal('one');
+  });
+
+  it('lets a later valid row replace a group in its first position and ignores malformed rows', () => {
+    const result = getVariantGroups([
+      null,
+      row({ values: 'Dark=dark' }),
+      row({ key: 'variant: Size', values: 'S=s' }),
+      row({ key: 'Variant:  THEME ', values: 'Dark=dark|Light=light' }),
+      row({ key: 'variant:' }),
+      row({ values: 'Empty=' }),
+    ], 'Hero');
+    expect(result.map(({ name }) => name)).to.deep.equal(['THEME', 'Size']);
+    expect(result[0].options).to.deep.equal(theme.options);
+  });
+
+  it('keeps comma and closing-parenthesis tokens display-only', () => {
+    const [group] = getVariantGroups([row({ values: 'a,b|Payload=<img onerror=alert(1)>|Open=a(b' })], 'Hero');
+    expect(group.options).to.deep.equal([{ value: 'a(b', label: 'Open' }]);
+    expect(group.unusable).to.deep.equal([
+      { value: 'a,b', label: 'a,b' }, { value: '<img onerror=alert(1)>', label: 'Payload' },
+    ]);
+  });
+});
+
+describe('block editor field settings: optional', () => {
+  const optional = (rows, variant = '') => resolveFieldSchema(rows, 'Hero', variant).get('scale');
+
+  it('reads recognized flags case-insensitively and omits the setting for anything else', () => {
+    const flags = [[' Yes ', true], ['Y', true], ['1', true], [' x ', true], [true, true], [1, true],
+      ['FALSE', false], ['no', false], [' n ', false], [0, false], [false, false]];
+    flags.forEach(([value, expected]) => expect(optional([{ ' OPTIONAL ': value, block: 'hero', field: 'Scale' }])
+      .optional, `${value}`).to.equal(expected));
+    ['', 'maybe', '2', null, ['yes']].forEach((value) => expect(optional([
+      { block: 'hero', field: 'Scale', help: 'Size', optional: value },
+    ]), `${value}`).to.deep.equal(settings({ label: 'Scale', help: 'Size' })));
+  });
+
+  it('inherits through unrecognized values, lets false clear true and keeps rule precedence', () => {
+    const rows = (...values) => values.map(([block, optionalValue, variant]) => ({
+      block, variant, field: 'Scale', optional: optionalValue,
+    }));
+    expect(optional(rows(['all', 'yes'], ['hero', ''], ['hero', 'perhaps'])).optional).to.equal(true);
+    expect(optional(rows(['all', 'yes'], ['hero', 'no'])).optional).to.equal(false);
+    expect(optional(rows(['hero', 'no'], ['hero', 'x', 'dark']), 'dark').optional).to.equal(true);
+    expect(optional(rows(['hero', 'no'], ['all', 'yes'])).optional).to.equal(false);
+    expect(optional(rows(['hero', 'no'], ['all', 'yes', 'dark']), 'dark').optional).to.equal(true);
+  });
+});
