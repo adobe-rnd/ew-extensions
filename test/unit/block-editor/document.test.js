@@ -465,18 +465,56 @@ describe('block editor live HTML replacement adapter', () => {
     expect(fields.map((field) => [field.type, field.readOnly])).to.deep.equal([['image', true], ['image', true]]);
     expect(fields[0]).to.include({ value: ASSET, linkImage: true });
   });
-  it('previews link-images from their asset URL and refuses to replace them', async () => {
-    live = `<main><div><div class="hero"><div><div><p>${linkImage('Alt')}</p></div><div><h1>Title</h1></div></div></div></div></main>`;
+  const NEW_SRC = 'https://content.da.live/org/site/.page/new.png';
+  const picture = (alt) => `<picture><source srcset="${NEW_SRC}"><source srcset="${NEW_SRC}" media="(min-width: 600px)"><img src="${NEW_SRC}"${alt === undefined ? '' : ` alt="${alt}"`}></picture>`;
+  const heroWith = (cell) => `<main><div><div class="hero"><div><div>${cell}</div><div><h1>Title</h1></div></div></div></div></main>`;
+  const replaceLinkImage = async (fieldIndex = 0) => {
+    select();
+    serveUpload();
+    const request = { ...imageRequest(), target: target({ fieldIndex }) };
+    const { src } = await actions.uploadImage(request, imageFile());
+    await apply({ type: 'setImage', target: request.target, src });
+  };
+  it('previews link-images from their asset URL', () => {
+    live = heroWith(`<p>${linkImage('Alt')}</p>`);
     select();
     const [image] = latest().blocks[0].rows[0].cells[0].fields;
     expect(image.previewSrc).to.equal(ASSET);
-    serveUpload();
-    await expectError(actions.uploadImage(imageRequest(), imageFile()), 'READ_ONLY');
+  });
+  it('replaces a paragraph link-image with the regular image markup and keeps its alt text', async () => {
+    live = heroWith(`<p>${linkImage('Race car')}</p>`);
+    await replaceLinkImage();
+    expect(live).to.include(`<div>${picture('Race car')}</div><div><h1>Title</h1></div>`);
+    expect(live).not.to.include('data-edit-as').and.not.to.include(ASSET);
+    const [image] = latest().blocks[0].rows[0].cells[0].fields;
+    expect(image).to.include({ type: 'image', value: NEW_SRC, alt: 'Race car', readOnly: false });
+    expect(image).not.to.have.property('linkImage');
+  });
+  it('keeps the paragraph around a replaced link-image that shares its cell, as DA does for images', async () => {
+    live = heroWith(`<h2>Heading</h2><p>${linkImage('Race car')}</p>`);
+    await replaceLinkImage(1);
+    expect(live).to.include(`<div><h2>Heading</h2><p>${picture('Race car')}</p></div>`);
+  });
+  it('replaces a bare link-image in place', async () => {
+    live = heroWith(linkImage());
+    await replaceLinkImage();
+    expect(live).to.include(`<div>${picture()}</div><div><h1>Title</h1></div>`);
+    expect(latest().blocks[0].rows[0].cells[0].fields[0]).to.include({ type: 'image', value: NEW_SRC });
+  });
+  it('keeps stale, mixed and read-only guards for link-image replacement', async () => {
+    live = heroWith(`<p>${linkImage('Alt')}</p>`);
+    select();
+    const captured = { ...imageRequest(), target: target() };
+    const snapshot = latest();
+    select(0, live.replace('Title', 'Changed'));
+    await expectError(actions.uploadImage(captured, imageFile()), 'STALE_LIVE');
+    await expectError(apply({ type: 'setImage', target: target(), src: NEW_SRC }, snapshot), 'STALE_LIVE');
+    live = heroWith(`<p>Caption ${linkImage('Alt')}</p>`);
+    select();
     await expectError(actions.uploadImage({ ...imageRequest(), target: target() }, imageFile()), 'READ_ONLY');
-    await expectError(apply({ type: 'setImage', target: target(), src: 'https://content.da.live/new.png' }), 'READ_ONLY');
+    await expectError(apply({ type: 'setImage', target: target(), src: NEW_SRC }), 'READ_ONLY');
     expect(calls).to.have.length(0);
-    await apply({ type: 'setText', target: target({ cellIndex: 1 }), value: 'New title' });
-    expect(live).to.include('New title').and.include(`<p>${linkImage('Alt')}</p>`);
+    expect(live).to.include(`<p>Caption ${linkImage('Alt')}</p>`);
   });
   it('uploads only the asset with authentication and applies its returned URL through guarded replacement', async () => {
     select();

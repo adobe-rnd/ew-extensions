@@ -158,7 +158,6 @@ export class EwBlockProperties extends LitElement {
   }
 
   _chooseImage(field, event) {
-    if (field.linkImage) return;
     const request = this._captureField(field);
     if (!request) return;
     this._imageUploadTarget = request;
@@ -917,15 +916,12 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
                 src=${this._imagePreviews?.get(field.previewSrc || field.value) ?? nothing}
                 alt=${field.alt || ''}>` : nothing}
               <input type="file" hidden accept=${Object.values(IMAGE_FILE_TYPES).join(',')}
-                ?disabled=${disabled || !!field.linkImage} @change=${this._uploadImage}>
+                ?disabled=${disabled} @change=${this._uploadImage}>
               <button type="button" class="nx-form-btn-secondary"
                 aria-label=${`Replace ${field.label || 'image'}`}
-                aria-describedby=${field.linkImage ? `ew-block-link-image-${field.key}` : nothing}
-                ?disabled=${disabled || !!field.linkImage} @click=${(event) => this._chooseImage(field, event)}>
+                ?disabled=${disabled} @click=${(event) => this._chooseImage(field, event)}>
                 Replace image
               </button>
-              ${field.linkImage ? html`<span class="ew-block-field-hint" id=${`ew-block-link-image-${field.key}`}>
-                Linked AEM Assets images can only be replaced in the canvas.</span>` : nothing}
             ` : control}
             ${field.error ? html`<span class="nx-input-error-msg" role="alert">${field.error}</span>` : nothing}
           </div>`;
