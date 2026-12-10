@@ -939,7 +939,9 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         || this._session !== session || session.drafts.get(key) !== draft
         || this._fieldErrorGeneration !== errorGeneration
         || OUT_OF_SYNC_ERRORS.has(this._fieldErrorCode)) return null;
-      const edit = session.edit(field, property, value);
+      const empty = (entry) => !String(entry ?? '').trim();
+      const text = empty(value) && !empty(draft.value) ? draft.value : value;
+      const edit = session.edit(field, property, text);
       if (!edit) return null;
       const current = this._fields.flatMap((entry) => [entry, ...(entry.items || [])])
         .find((entry) => entry.key === field.key && !entry.readOnly);
@@ -947,17 +949,16 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         this._setFieldError({ code: 'STALE_LIVE' });
         return null;
       }
-      const empty = (text) => !String(text ?? '').trim();
-      const remove = current.removable && empty(value) && (property === 'href'
+      const remove = current.removable && empty(text) && (property === 'href'
         ? empty(current.value) || isSameUrl(current.value, current.href)
         : empty(current.href));
       const result = await this._apply(edit.request, remove
         ? { type: 'removeField', target: edit.request.target }
-        : { type, target: edit.request.target, [property === 'href' ? 'href' : 'value']: value });
+        : { type, target: edit.request.target, [property === 'href' ? 'href' : 'value']: text });
       if (result && remove && session.drafts.get(key) === draft) {
-        session.drafts.delete(key);
+        session.acknowledgeRemoval(key, current, property);
       } else if (result && this.isConnected && this._connection === connection
-        && session.drafts.get(key) === draft && !session.acknowledge(edit, property, value)) {
+        && session.drafts.get(key) === draft && !session.acknowledge(edit, property, text)) {
         this._setFieldError({ code: 'STALE_LIVE' });
       }
       this.requestUpdate();
