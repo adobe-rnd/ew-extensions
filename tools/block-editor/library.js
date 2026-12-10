@@ -77,7 +77,12 @@ export function toLibrarySource(input, { org, site } = {}) {
     return daSource(org, site, pathname, search, null, `https://${host}.aem.live${value}`);
   }
   let url;
-  try { url = new URL(value); } catch { return direct; }
+  try { url = new URL(value); } catch {
+    try {
+      const resolved = new URL(value, window.location.href).href;
+      return { ...direct, url: resolved, contentUrl: resolved };
+    } catch { return direct; }
+  }
   if (url.protocol !== 'https:' || url.port) return direct;
   const segments = url.pathname.split('/');
   const owned = (offset, contentOrigin, fallback) => {
@@ -94,17 +99,30 @@ export function toLibrarySource(input, { org, site } = {}) {
   return daSource(hostOrg, hostSite, url.pathname, url.search, null, value);
 }
 
-export function parseVariants(source, path) {
+function resolveDaImage(image, src, path, daRoot, { org, site } = {}) {
+  const base = new URL(path);
+  const host = image.dataset.daImgHost;
+  if (CONTENT_ORIGINS.includes(`https://${host}`)) base.href = `https://${host}${base.pathname}${base.search}`;
+  const [, sourceOrg, sourceSite] = daRoot.split('/');
+  if (/^\/(?!\/)/.test(src)) {
+    image.src = new URL(src.startsWith(`${daRoot}/`) ? src : `${daRoot}${src}`, base).href;
+  } else if (src.startsWith('./media_')) {
+    const sameSite = org?.toLowerCase() === sourceOrg.toLowerCase() && site?.toLowerCase() === sourceSite.toLowerCase();
+    if (!sameSite) image.src = `https://${libraryConfig.ref.toLowerCase()}--${sourceSite}--${sourceOrg}.aem.page/${src.slice(2)}`;
+  } else image.src = new URL(src, base).href;
+}
+
+export function parseVariants(source, path, context) {
   const doc = new DOMParser().parseFromString(source, 'text/html');
   const daRoot = isDaContent(path) ? new URL(path).pathname.split('/').slice(0, 3).join('/') : null;
   doc.querySelectorAll('img').forEach((image) => {
     const src = image.getAttribute('src');
     if (src && (daRoot || src.startsWith('./'))) {
       try {
-        if (!daRoot) image.src = new URL(src.slice(2), `${new URL(path).origin}/`).href;
-        else if (/^\/(?!\/)/.test(src) && !src.startsWith(`${daRoot}/`)) image.src = new URL(`${daRoot}${src}`, path).href;
-        else image.src = new URL(src, path).href;
+        if (daRoot) resolveDaImage(image, src, path, daRoot, context);
+        else image.src = new URL(src.slice(2), `${new URL(path).origin}/`).href;
       } catch { /* relative source */ }
+      if (daRoot) image.removeAttribute('data-da-img-host');
     }
   });
   const elements = [...doc.querySelectorAll('body > div, main > div')].flatMap((section) => [...section.children]);
@@ -167,12 +185,12 @@ function plainHtml(value) {
   return url.href;
 }
 
-async function getBlockVariants(source) {
+async function getBlockVariants(source, context) {
   const { response, url, base } = await fetchLibraryResource(source.authenticated
     ? { ...source, fallback: source.fallback && plainHtml(source.fallback) }
     : { ...source, url: plainHtml(source.url) });
   if (!response.ok) throw new Error(`Unable to load block template ${url}: ${response.status}`);
-  return parseVariants(await response.text(), base);
+  return parseVariants(await response.text(), base, context);
 }
 
 async function load(org, site) {
@@ -193,7 +211,9 @@ async function load(org, site) {
   const indexes = await Promise.all(resolved.map(fetchJson));
   const blocks = indexes.flatMap(firstSheet).filter((entry) => entry.name && entry.path)
     .map((entry) => ({ ...entry, source: toLibrarySource(entry.path, context) }))
-    .map(({ source, ...entry }) => ({ ...entry, path: source.contentUrl, loadVariants: getBlockVariants(source) }));
+    .map(({ source, ...entry }) => ({
+      ...entry, path: source.contentUrl, loadVariants: getBlockVariants(source, context),
+    }));
   // All variants are shared by fields, variant picker, and row templates.
   const results = await Promise.allSettled(blocks.map((block) => block.loadVariants));
   const warnings = results.flatMap((result, index) => (result.status === 'rejected' ? [{

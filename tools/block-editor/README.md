@@ -48,7 +48,14 @@ library, they load from the DA source of that organization and site (root-relati
 paths use the current ones), so a library copied between sites needs no path
 changes. If the DA source does not exist, the extension fetches the URL directly
 instead (`https://{ref}--{site}--{org}.aem.live/...` for root-relative paths).
-Paths on other hosts are fetched directly, without credentials.
+Paths on other hosts are fetched directly, without credentials. Protocol- and
+document-relative paths (such as `//library.example.com/...` or `./cards`) resolve
+against the extension page and are fetched directly too.
+
+Template images from DA sources resolve against the DA content host stored with
+the image (`content.da.live` or `stage-content.da.live`). Media bus images
+(`./media_...`) stay unchanged when the template belongs to the current site;
+from another site they load from `https://{ref}--{site}--{org}.aem.page/`.
 
 To use a different block library index, add a `library` parameter to the
 extension URL:

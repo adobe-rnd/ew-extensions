@@ -84,6 +84,15 @@ describe('block editor library sources', () => {
     }));
   });
 
+  ['//library.example.com/library/cards', './cards', 'library/blocks.json'].forEach((input) => {
+    it(`resolves ${input} against the current page and fetches it directly`, () => withConfig({ admin: PROD, ref: 'main' }, () => {
+      const url = new URL(input, window.location.href).href;
+      expect(toLibrarySource(input, context)).to.deep.equal({
+        url, contentUrl: url, authenticated: false, fallback: null,
+      });
+    }));
+  });
+
   it('uses the stage admin and stage content for the stage environment', () => withConfig({ admin: STAGE, ref: 'main' }, () => {
     expect(toLibrarySource('/docs/library/cards', context)).to.deep.equal({
       ...mapped('/docs/library/cards.html', { admin: STAGE, contentOrigin: 'https://stage-content.da.live' }),
@@ -150,7 +159,7 @@ describe('block editor library loading', () => {
       path: '/docs/library/blocks.json',
       entry: '/docs/library/blocks/cards',
       daResponse: (url, entry) => (url.endsWith('.json')
-        ? Response.json({ data: [{ name: 'Cards', path: entry }] }) : new Response(template())),
+        ? Response.json({ data: [{ name: 'Cards', path: entry }] }) : new Response(template('./images/card.png'))),
       fetchResponse: () => { throw new Error('Unexpected direct fetch'); },
     });
     const loaded = await loadBlockLibrary('org', 'site');
@@ -162,7 +171,7 @@ describe('block editor library loading', () => {
     expect(loaded.blocks[0].path).to.equal('https://content.da.live/org/site/docs/library/blocks/cards.html');
     const [item] = await loaded.blocks[0].loadVariants;
     expect(item.dom.querySelector('img').src)
-      .to.equal('https://content.da.live/org/site/docs/library/blocks/media_1.png');
+      .to.equal('https://content.da.live/org/site/docs/library/blocks/images/card.png');
   }));
 
   it('falls back to the site aem.live content for missing root-relative sources', () => withConfig({ admin: PROD, ref: 'main' }, async () => {
@@ -219,7 +228,7 @@ describe('block editor library loading', () => {
       path: 'https://content.da.live/org/site/blocks.json',
       entry: '/docs/library/cards',
       daResponse: (url, entry) => (url.endsWith('.json')
-        ? Response.json({ data: [{ name: 'Cards', path: entry }] }) : new Response(template())),
+        ? Response.json({ data: [{ name: 'Cards', path: entry }] }) : new Response(template('./images/card.png'))),
       fetchResponse: () => { throw new Error('Unexpected direct fetch'); },
     });
     const loaded = await loadBlockLibrary('org', 'site');
@@ -227,7 +236,7 @@ describe('block editor library loading', () => {
     expect(requests.map(([, url]) => url)).to.deep.equal([
       `${STAGE}/source/org/site/blocks.json`, `${STAGE}/source/org/site/docs/library/cards.html`,
     ]);
-    expect(item.dom.querySelector('img').src).to.equal('https://stage-content.da.live/org/site/docs/library/media_1.png');
+    expect(item.dom.querySelector('img').src).to.equal('https://stage-content.da.live/org/site/docs/library/images/card.png');
   }));
 
   it('loads root-relative local paths from the local server without credentials', () => withConfig({ ref: 'local' }, async () => {
@@ -261,6 +270,22 @@ describe('block editor library loading', () => {
       ['fetch', 'https://library.example.com/library/cards'],
     ]);
     expect(item.dom.querySelector('img').src).to.equal('https://library.example.com/media_1.png');
+  }));
+
+  it('loads protocol- and document-relative indexes and templates directly', () => withConfig({ admin: PROD, ref: 'main' }, async () => {
+    const index = new URL('//library.example.com/library/blocks.json', window.location.href).href;
+    const cards = new URL('./cards', window.location.href).href;
+    setup({
+      path: '//library.example.com/library/blocks.json',
+      daResponse: () => { throw new Error('Relative sources must not use daFetch.'); },
+      fetchResponse: (url) => (url === index
+        ? Response.json({ data: [{ name: 'Cards', path: './cards' }] }) : new Response(template())),
+    });
+    const loaded = await loadBlockLibrary('org', 'site');
+    const items = await loaded.blocks[0].loadVariants;
+    expect(requests).to.deep.equal([['fetch', index], ['fetch', cards]]);
+    expect(loaded.blocks.map((block) => block.path)).to.deep.equal([cards]);
+    expect(items).to.have.length(1);
   }));
 
   it('does not authenticate other origins or DA lookalikes', () => withConfig({ admin: PROD, ref: 'main' }, async () => {
@@ -470,8 +495,8 @@ describe('block editor library template images', () => {
             <div><img src="/org/site/docs/icons/mark.png"></div></div></div></div></main>`)),
       });
       const row = await getMultiBlockTemplateRow('org', 'site', 'cards');
-      expect([...row.querySelectorAll('img')].map((image) => image.src)).to.deep.equal([
-        'https://content.da.live/org/site/docs/library/media_1.png',
+      expect([...row.querySelectorAll('img')].map((image) => image.getAttribute('src'))).to.deep.equal([
+        './media_1.png',
         'https://content.da.live/org/site/docs/library/images/nested/card.png',
         'https://content.da.live/org/site/docs/shared/icon.png',
         'https://content.da.live/org/site/docs/icons/logo.png',
@@ -479,6 +504,53 @@ describe('block editor library template images', () => {
       ]);
     }));
   }
+
+  const daTemplate = (images) => `<main><div><div class="cards"><div>${images.map((image) => `<div>${image}</div>`).join('')}</div></div></div></main>`;
+  const libraryRow = (path, html) => {
+    configureLibrary({
+      getEditorConfig: async () => ({ configs: [{ library: { data: [{ title: 'Blocks', path: '/blocks.json' }] } }] }),
+      daFetch: async (url) => (url.endsWith('.json')
+        ? Response.json({ data: [{ name: 'Cards', path }] }) : new Response(html)),
+    });
+    return getMultiBlockTemplateRow('org', 'site', 'cards');
+  };
+
+  it('resolves DA images against their stored DA content host', () => withConfig({ admin: PROD, ref: 'main' }, async () => {
+    const row = await libraryRow('/docs/library/cards', daTemplate([
+      '<img src="/docs/media/hero.png" data-da-img-host="stage-content.da.live">',
+      '<img src="./images/card.png" data-da-img-host="stage-content.da.live">',
+      '<img src="/docs/media/logo.png" data-da-img-host="content.da.live">',
+      '<img src="/docs/media/icon.png" data-da-img-host="evil.example.com">',
+    ]));
+    const images = [...row.querySelectorAll('img')];
+    expect(images.map((image) => image.getAttribute('src'))).to.deep.equal([
+      'https://stage-content.da.live/org/site/docs/media/hero.png',
+      'https://stage-content.da.live/org/site/docs/library/images/card.png',
+      'https://content.da.live/org/site/docs/media/logo.png',
+      'https://content.da.live/org/site/docs/media/icon.png',
+    ]);
+    expect(images.some((image) => image.hasAttribute('data-da-img-host'))).to.equal(false);
+  }));
+
+  it('keeps same-site DA media bus images for the current site', () => withConfig({ admin: PROD, ref: 'main' }, async () => {
+    const row = await libraryRow('https://content.da.live/Org/Site/docs/library/cards', daTemplate([
+      '<img src="./media_1.png">', '<img src="./images/card.png">',
+    ]));
+    expect([...row.querySelectorAll('img')].map((image) => image.getAttribute('src'))).to.deep.equal([
+      './media_1.png',
+      'https://content.da.live/org/site/docs/library/images/card.png',
+    ]);
+  }));
+
+  it('resolves cross-site DA media bus images against the source site AEM origin', () => withConfig({ admin: PROD, ref: 'feature' }, async () => {
+    const row = await libraryRow('https://content.da.live/acme/web/library/cards', daTemplate([
+      '<img src="./media_1.png?width=750#x">', '<img src="./images/card.png">',
+    ]));
+    expect([...row.querySelectorAll('img')].map((image) => image.getAttribute('src'))).to.deep.equal([
+      'https://feature--web--acme.aem.page/media_1.png?width=750#x',
+      'https://content.da.live/acme/web/library/images/card.png',
+    ]);
+  }));
 
   it('keeps AEM media bus images at the site root', () => {
     const [item] = parseVariants('<main><div><div class="cards"><div><div><img src="./media_1.png"></div></div></div></div></main>', 'https://main--site--org.aem.page/docs/library/cards.plain.html');
