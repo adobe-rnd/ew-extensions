@@ -224,14 +224,15 @@ describe('block editor rendered optional fields', () => {
     expect(element._session.drafts.size).to.equal(0);
   });
 
-  it('keeps link text typed while its URL removal is saved and inserts it on blur', async () => {
+  it('keeps link text typed while its removal is saved and inserts it on blur', async () => {
     await publish('<h2>Title</h2><h3>Sub</h3><p><a href="/go">Go</a></p>');
-    type(control('CTA'), '');
-    blur(control('CTA'));
-    await settle();
-    const release = holdWrites();
     type(control('CTA', 'input[type="url"]'), '');
     blur(control('CTA', 'input[type="url"]'));
+    await settle();
+    expect(live).to.include('<p><a href="">Go</a></p>');
+    const release = holdWrites();
+    type(control('CTA'), '');
+    blur(control('CTA'));
     await flush();
     type(control('CTA'), 'New');
     release();
@@ -379,11 +380,11 @@ describe('block editor rendered optional fields', () => {
     expect(element._session.drafts.size).to.equal(1);
   });
 
-  it('does not restore a link whose URL text is only focused while its URL removal is saved', async () => {
-    await publish('<h2>Title</h2><h3>Sub</h3><p><a href="/go">/go</a></p>');
+  it('does not restore a link whose display text is only focused while its removal is saved', async () => {
+    await publish('<h2>Title</h2><h3>Sub</h3><p><a href="">Go</a></p>');
     const release = holdWrites();
-    type(control('CTA', 'input[type="url"]'), '');
-    blur(control('CTA', 'input[type="url"]'));
+    type(control('CTA'), '');
+    blur(control('CTA'));
     await flush();
     control('CTA').dispatchEvent(new FocusEvent('focus'));
     release();

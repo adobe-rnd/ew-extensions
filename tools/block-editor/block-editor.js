@@ -294,8 +294,7 @@ export class EwBlockProperties extends LitElement {
   }
 
   _linkText(field, value) {
-    if (value.trim()) return value;
-    return isSameUrl(field.value, field.href) ? field.value : field.href;
+    return value.trim() ? value : field.href;
   }
 
   _renderTextField(field, disabled) {
@@ -304,11 +303,7 @@ export class EwBlockProperties extends LitElement {
     const current = (property) => this._session.value(field, property);
     const draft = (property, next) => this._session.draft(field, property, next);
     const toValue = (value) => (link ? this._linkText(field, value) : value);
-    const shown = () => {
-      const value = current('value');
-      return link && isSameUrl(value, field.href) ? '' : value;
-    };
-    const placeholder = link ? 'Uses the link URL' : nothing;
+    const placeholder = link ? 'Link text' : nothing;
     let control;
     if (field.values?.length) {
       control = html`
@@ -323,14 +318,14 @@ export class EwBlockProperties extends LitElement {
           @change=${(e) => this._commitText(field, e.detail.value)}></nx-picker>`;
     } else if (field.multiline) {
       control = html`
-        <textarea id=${id} class="nx-input ew-block-textarea" rows="4" .value=${shown()}
+        <textarea id=${id} class="nx-input ew-block-textarea" rows="4" .value=${current('value')}
           placeholder=${placeholder}
           ?readonly=${disabled || field.readOnly}
           @focus=${() => draft('value', current('value'))}
           @input=${(e) => draft('value', toValue(e.target.value))}
           @blur=${(e) => this._commitText(field, toValue(e.target.value))}></textarea>`;
     } else {
-      control = html`<input id=${id} class="nx-input" type="text" .value=${shown()}
+      control = html`<input id=${id} class="nx-input" type="text" .value=${current('value')}
         placeholder=${placeholder}
         ?readonly=${disabled || field.readOnly}
         @focus=${() => draft('value', current('value'))}
@@ -345,14 +340,15 @@ export class EwBlockProperties extends LitElement {
     return html`
       <div class="ew-block-link" role="group" aria-labelledby="${id}-label">
         <span id="${id}-label" class="ew-block-link-label">${field.label}</span>
-        <label for=${id} class="ew-block-link-sublabel">Link text</label>
-        ${control}
-        <label for="${id}-url" class="ew-block-link-sublabel">Link URL</label>
-        <input id="${id}-url" class="nx-input" type="url" .value=${current('href')}
+        <label for="${id}-url" class="ew-block-link-sublabel">URL</label>
+        <input id="${id}-url" class="nx-input" type="url" placeholder="https://…"
+          .value=${current('href')}
           ?readonly=${disabled || field.readOnly}
           @focus=${() => draft('href', current('href'))}
           @input=${(e) => draft('href', e.target.value)}
           @blur=${(e) => this._commitLink(field, e.target.value)}>
+        <label for=${id} class="ew-block-link-sublabel">Display text</label>
+        ${control}
       </div>`;
   }
 
@@ -955,9 +951,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         this._setFieldError({ code: 'STALE_LIVE' });
         return null;
       }
-      const remove = current.removable && empty(text) && (property === 'href'
-        ? empty(current.value) || isSameUrl(current.value, current.href)
-        : empty(current.href));
+      const remove = current.removable && empty(text)
+        && empty(property === 'href' ? current.value : current.href);
       const result = await this._apply(edit.request, remove
         ? { type: 'removeField', target: edit.request.target }
         : { type, target: edit.request.target, [property === 'href' ? 'href' : 'value']: text });

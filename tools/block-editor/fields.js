@@ -25,11 +25,6 @@ export function isSameUrl(text, href) {
   return textUrl.host === hrefUrl.host || (!!site && site === aemSite(hrefUrl));
 }
 
-export function followLinkText(text, href) {
-  const textUrl = absoluteUrl((text ?? '').trim());
-  return textUrl && /^\/(?!\/)/.test(href) ? new URL(href, textUrl).href : href;
-}
-
 export function urlName(href) {
   let url;
   try { url = new URL(href, 'https://example.invalid/'); } catch { return ''; }
@@ -270,13 +265,8 @@ const blockLayout = (block) => [block.name, block.variant, block.rows.map(rowLay
 const blockIdentity = (block) => [block.name, block.variant];
 
 function fieldContent(field, edit) {
-  let value = field;
-  if (edit && targetKey(field.target) === targetKey(edit.target)) {
-    value = { ...field, [edit.property]: edit.value };
-    if (edit.property === 'href' && isSameUrl(field.value, field.href)) {
-      value.value = followLinkText(field.value, edit.value);
-    }
-  }
+  const value = edit && targetKey(field.target) === targetKey(edit.target)
+    ? { ...field, [edit.property]: edit.value } : field;
   return [fieldLayout(value), value.value, value.href, value.items?.map((item) => fieldContent(item, edit))];
 }
 const cellContent = (cell, edit) => cell.fields.map((field) => fieldContent(field, edit));

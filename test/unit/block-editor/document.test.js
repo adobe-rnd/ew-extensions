@@ -269,15 +269,12 @@ describe('block editor live HTML replacement adapter', () => {
     await expectError(apply({ type: 'setLink', target: target({ fieldIndex: 1 }), href: 'javascript:alert(1)' }), 'INVALID_CHANGE');
     expect(calls).to.have.length(2);
   });
-  it('keeps bare URL link text in sync with a new href and leaves custom text unchanged', async () => {
+  it('changes only the href of a link whose text is its URL', async () => {
     const site = 'https://main--site--org.aem.page';
-    live = original.replace('<a href="/old">Link label</a>', `<a href="/racing/camry">${site}/racing/camry</a>`)
-      .replace('<h3>Second title</h3>', '<p><a href="/racing/custom">Custom label</a></p>');
+    live = original.replace('<a href="/old">Link label</a>', `<a href="/racing/camry">${site}/racing/camry</a>`);
     select();
     await apply({ type: 'setLink', target: target({ fieldIndex: 1 }), href: '/racing/gr86' });
-    expect(live).to.include(`<a href="/racing/gr86">${site}/racing/gr86</a>`);
-    await apply({ type: 'setLink', target: target({ rowIndex: 1 }), href: '/racing/other' });
-    expect(live).to.include('<a href="/racing/other">Custom label</a>');
+    expect(live).to.include(`<a href="/racing/gr86">${site}/racing/camry</a>`);
   });
   it('edits uniformly formatted fields without removing headings or inline wrappers', async () => {
     live = original.replace('<h3>Unique title</h3>',
@@ -806,7 +803,7 @@ describe('block editor live HTML replacement adapter', () => {
       type: 'insertField', target: { ...latest().selectedBlock, ...absent.insert }, template, source: absent.templateTarget, property, value,
     });
 
-    it('inserts an absent link by URL only with the URL as its text, follows URL edits and removes it when cleared', async () => {
+    it('inserts an absent link by URL only with the URL as its text, changes only its URL on edits and removes it when cleared', async () => {
       live = hero([['<picture><img src="/a.png"></picture>', '<h1>Title</h1>']]);
       select();
       await insertInto(field(0, 'CTA'), 'href', '/shop');
@@ -814,7 +811,7 @@ describe('block editor live HTML replacement adapter', () => {
       const inserted = field(0, 'CTA');
       expect(inserted).to.include({ value: '/shop', href: '/shop', removable: true });
       await apply({ type: 'setLink', target: inserted.target, href: '/new' });
-      expect(cells()[0][1]).to.equal('<h1>Title</h1><p><strong><a href="/new">/new</a></strong></p>');
+      expect(cells()[0][1]).to.equal('<h1>Title</h1><p><strong><a href="/new">/shop</a></strong></p>');
       await apply({ type: 'removeField', target: field(0, 'CTA').target });
       expect(cells()[0][1]).to.equal('<h1>Title</h1>');
       expect(field(0, 'CTA')).to.include({ absent: true, value: '', href: '' });

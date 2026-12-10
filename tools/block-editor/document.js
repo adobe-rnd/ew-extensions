@@ -1,4 +1,4 @@
-import { normalizeBlockName, isSameUrl, followLinkText } from './fields.js';
+import { normalizeBlockName } from './fields.js';
 import { getBlockTableHtml } from './library.js';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -350,11 +350,7 @@ function applyChange(table, change) {
   } else if (change.type === 'setText' && descriptor.type === 'text') {
     replaceText(textContainer(element.matches('a') ? element : element.querySelector('a') || element), change.value);
   } else if (change.type === 'setLink' && descriptor.href !== undefined) {
-    const link = element.matches('a') ? element : element.querySelector('a');
-    setHref(link, change.href);
-    if (isSameUrl(descriptor.value, descriptor.href)) {
-      replaceText(textContainer(link), followLinkText(descriptor.value, change.href));
-    }
+    setHref(element.matches('a') ? element : element.querySelector('a'), change.href);
   } else if (change.type === 'changeList' && descriptor.type === 'list') {
     const items = [...element.children];
     if (change.from === null) {
