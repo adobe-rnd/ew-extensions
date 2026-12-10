@@ -83,6 +83,13 @@ describe('block editor live HTML replacement adapter', () => {
     expect(latest().editable).to.equal(true);
     expect(latest().revision).to.equal(edited);
   });
+  it('ignores DA editor markup in the live document', () => {
+    select(0, `<main><div><div class="hero"><div><div><h2 data-prose-index="4">One<br class="ProseMirror-yjs-selection" style="color: red">two</h2><p data-prose-index="9">Hi<span class="ProseMirror-yjs-cursor">Ann</span></p></div></div></div></div></main>`);
+    const [cell] = latest().blocks[0].rows[0].cells;
+    expect(cell.richReadOnly).to.equal(false);
+    expect(cell.html).to.equal('<h2>One<br>two</h2><p>Hi</p>');
+  });
+
   it('reads library configuration through authenticated fetching, not document source', async () => {
     const config = await actions.getEditorConfig();
     expect(config.configs).to.have.length(2);
@@ -373,6 +380,56 @@ describe('block editor live HTML replacement adapter', () => {
     expect(latest().blocks[0].rows).to.have.length(2);
     expect(latest().blocks[0].rows[0].cells[0].fields[0].value).to.equal('Third');
   });
+  describe('optional-row change batches', () => {
+    const heroRows = (...rows) => rows.map((cells) => `<div>${cells.map((cell) => `<div>${cell}</div>`).join('')}</div>`).join('');
+    const heroDiv = `<main><div><p>Keep</p><div class="hero">${heroRows(['<h1>Headline</h1>'], ['align', 'left'])}</div></div></main>`;
+    const heroTable = '<main><div><p>Keep</p><table><tr><td colspan="2">hero</td></tr><tr><td colspan="2"><h1>Headline</h1></td></tr><tr><td>align</td><td>left</td></tr></table></div></main>';
+    const batch = (changes, snapshot = latest()) => actions.applyChanges({
+      documentId: snapshot.documentId, revision: snapshot.revision, liveBlockSignature: snapshot.liveBlockSignature, changes,
+    });
+    const rowValues = () => latest().blocks[0].rows.map((row) => row.cells.map((cell) => cell.fields.map((field) => field.value).join('|')));
+    const insertScale = (value, html = '<p>1</p>') => [
+      { type: 'appendBlockRow', target: latest().selectedBlock, html: `<tr><td>scale</td><td>${html}</td></tr>` },
+      { type: 'moveBlockRow', target: latest().selectedBlock, from: 2, to: 1 },
+      { type: 'setText', target: { ...latest().selectedBlock, rowIndex: 1, cellIndex: 1, fieldIndex: 0 }, value },
+    ];
+    const writes = () => calls.filter(([action]) => action === 'sendHTML');
+
+    for (const [name, html, rows] of [['source div', heroDiv, '.hero > div:not(:has(td))'], ['raw table', heroTable, 'tr']]) {
+      it(`applies an append, move and setText batch as one escaped write: ${name}`, async () => {
+        live = html;
+        select();
+        await batch(insertScale('<b>1.2</b> & up\nnext'));
+        expect(writes()).to.have.length(1);
+        expect(writes()[0][1]).to.include('&lt;b&gt;1.2&lt;/b&gt; &amp; up<br>next');
+        expect(rowValues()).to.deep.equal([['Headline'], ['scale', '<b>1.2</b> & up\nnext'], ['align', 'left']]);
+        expect(live).to.include('Keep');
+        expect(new DOMParser().parseFromString(live, 'text/html').querySelectorAll(rows)).to.have.length(rows === 'tr' ? 4 : 3);
+      });
+    }
+
+    it('writes nothing when any change in the batch is invalid', async () => {
+      live = heroDiv;
+      select();
+      const before = live;
+      const invalidMove = insertScale('2');
+      invalidMove[1] = { ...invalidMove[1], to: 99 };
+      await expectError(batch(invalidMove), 'INVALID_CHANGE');
+      await expectError(batch(insertScale('x', '<p>A <b>rich</b> value</p>')), 'READ_ONLY');
+      expect(writes()).to.have.length(0);
+      expect(live).to.equal(before);
+    });
+
+    it('deletes the actual page row index and keeps the final content row', async () => {
+      live = `<main><div><div class="hero">${heroRows(['<h1>Headline</h1>'], ['align', 'left'], ['scale', '2'])}</div></div></main>`;
+      select();
+      await apply({ type: 'deleteBlockRow', target: latest().selectedBlock, rowIndex: 2 });
+      await apply({ type: 'deleteBlockRow', target: latest().selectedBlock, rowIndex: 0 });
+      expect(rowValues()).to.deep.equal([['align', 'left']]);
+      await expectError(apply({ type: 'deleteBlockRow', target: latest().selectedBlock, rowIndex: 0 }), 'INVALID_CHANGE');
+      expect(rowValues()).to.deep.equal([['align', 'left']]);
+    });
+  });
   it('can safely target an identical block by its live ordinal', async () => {
     const doc = new DOMParser().parseFromString(live, 'text/html');
     const block = doc.querySelector('.cards');
@@ -584,5 +641,35 @@ describe('block editor live HTML replacement adapter', () => {
     release(new Response(JSON.stringify({ source: { contentUrl: 'https://content.da.live/new.png' } })));
     await expectError(disposed, 'WRONG_DOCUMENT');
     expect(calls).to.have.length(0);
+  });
+  describe('variant header writer', () => {
+    const parsed = () => new DOMParser().parseFromString(live, 'text/html');
+    const setVariant = (value) => apply({ type: 'setBlockVariant', target: latest().selectedBlock, value });
+
+    it('writes Name (a, b) on a table, keeping an opening parenthesis, and Name when cleared', async () => {
+      live = `<main><div><table><tbody><tr><td>Hero (dark)</td></tr><tr><td><p>Hero body</p></td></tr></tbody></table>
+        <table><tbody><tr><td>Other (x, y)</td></tr><tr><td><p>Other body</p></td></tr></tbody></table></div></main>`;
+      select();
+      const headers = () => [...parsed().querySelectorAll('table')].map((table) => table.rows[0].textContent);
+      await setVariant('a(b, wide');
+      expect(headers()).to.deep.equal(['Hero (a(b, wide)', 'Other (x, y)']);
+      expect(latest().blocks[0].variant).to.equal('a(b, wide');
+      await setVariant('');
+      expect(headers()).to.deep.equal(['Hero', 'Other (x, y)']);
+      expect(parsed().querySelector('table p').textContent).to.equal('Hero body');
+    });
+
+    it('writes one class per token on a div block, hyphenating multi-word tokens like EDS', async () => {
+      select();
+      const block = () => parsed().querySelector('main > div > div[class]');
+      const rows = () => [...block().children].map((row) => row.outerHTML);
+      const body = rows();
+      await setVariant('compact, Text  Start');
+      expect(block().className).to.equal('cards compact Text-Start');
+      expect(latest().blocks[0].variant).to.equal('compact, Text-Start');
+      await setVariant('');
+      expect(block().className).to.equal('cards');
+      expect(rows()).to.deep.equal(body);
+    });
   });
 });
