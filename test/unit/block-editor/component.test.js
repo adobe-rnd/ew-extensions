@@ -1016,6 +1016,20 @@ describe('block editor sidebar workflow', () => {
       }
     }));
 
+    it('does not offer field generation for a valid empty fields table', async () => {
+      multi = false;
+      window.fetch = async (url) => (url.endsWith('.json')
+        ? Response.json({ data: [{ name: 'content', path: `${window.location.origin}/fixture/content.html` }] })
+        : new Response(`<main><div><div class="content"></div>
+          <div class="library-metadata"><div><div>fields</div><div><table><tr><td>Fields</td></tr></table></div></div></div>
+        </div></main>`));
+      select(['']);
+      await element._reloadLibrary();
+      expect(element._fieldDefinitions).to.deep.equal([]);
+      expect(element._libraryError).to.equal('');
+      expect(element._generateFieldsContext).to.equal(null);
+      expect(JSON.stringify(element.render())).not.to.include('Generate fields');
+    });
     it('does not use incompatible IGNORE-only templates for fields or insertion', async () => {
       window.fetch = async (url) => {
         if (url.endsWith('.json')) {
