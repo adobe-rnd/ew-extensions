@@ -2,20 +2,141 @@ import { expect } from '@esm-bundle/chai';
 import {
   parseVariants, getBlockTableHtml, getBlockFieldTemplate, getBlockVariantOptions,
   getBlockVariantChoices, configureLibrary, loadBlockLibrary, resetBlockLibraryCache,
+  getMultiBlockTemplateRow, toLibrarySource,
 } from '../../../tools/block-editor/library.js';
 import {
-  getConfig, validateBase, isLocalHost, setAdminEnvironment, ADMIN_URLS,
+  config, getConfig, validateBase, isLocalHost, setAdminEnvironment, ADMIN_URLS,
 } from '../../../tools/block-editor/config.js';
 import { describeBlock } from '../../../tools/block-editor/document.js';
 import { buildBlockFieldDefinitions, resolveBlockFields } from '../../../tools/block-editor/fields.js';
 
-describe('block editor library authentication', () => {
-  const da = { name: 'DA', base: 'https://content.da.live/org/site', authenticated: true };
-  const aem = { name: 'AEM', base: 'https://main--site--org.aem.page', authenticated: false };
+const PROD = 'https://admin.da.live';
+const STAGE = 'https://stage-admin.da.live';
+
+async function withConfig(overrides, run) {
+  const saved = { ...config };
+  Object.assign(config, overrides);
+  try {
+    return await run();
+  } finally {
+    Object.keys(config).forEach((key) => { if (!(key in saved)) delete config[key]; });
+    Object.assign(config, saved);
+  }
+}
+
+describe('block editor library sources', () => {
+  const context = { org: 'org', site: 'site' };
+  const mapped = (path, { contentOrigin = 'https://content.da.live', org = 'org', site = 'site', admin = PROD } = {}) => ({
+    url: `${admin}/source/${org}/${site}${path}`,
+    contentUrl: `${contentOrigin}/${org}/${site}${path}`,
+    authenticated: true,
+  });
+
+  [
+    ['root-relative paths against the current site', '/docs/library/blocks.json',
+      { ...mapped('/docs/library/blocks.json'), fallback: 'https://main--site--org.aem.live/docs/library/blocks.json' }],
+    ['root-relative documents with an added .html', '/docs/library/cards',
+      { ...mapped('/docs/library/cards.html'), fallback: 'https://main--site--org.aem.live/docs/library/cards' }],
+    ['content.da.live URLs against their own site', 'https://content.da.live/acme/web/library/cards',
+      { ...mapped('/library/cards.html', { org: 'acme', site: 'web' }), fallback: 'https://content.da.live/acme/web/library/cards' }],
+    ['stage-content.da.live URLs with stage content images', 'https://stage-content.da.live/acme/web/library/blocks.json',
+      {
+        ...mapped('/library/blocks.json', { org: 'acme', site: 'web', contentOrigin: 'https://stage-content.da.live' }),
+        fallback: 'https://stage-content.da.live/acme/web/library/blocks.json',
+      }],
+    ['aem.page URLs without their ref', 'https://feature--web--acme.aem.page/library/cards',
+      { ...mapped('/library/cards.html', { org: 'acme', site: 'web' }), fallback: 'https://feature--web--acme.aem.page/library/cards' }],
+    ['aem.live .plain.html URLs as .html sources', 'https://main--web--acme.aem.live/library/cards.plain.html',
+      { ...mapped('/library/cards.html', { org: 'acme', site: 'web' }), fallback: 'https://main--web--acme.aem.live/library/cards.plain.html' }],
+    ['hlx.page URLs keeping their query', 'https://main--web--acme.hlx.page/library/blocks.json?sheet=x#top',
+      {
+        ...mapped('/library/blocks.json?sheet=x', { org: 'acme', site: 'web' }),
+        fallback: 'https://main--web--acme.hlx.page/library/blocks.json?sheet=x#top',
+      }],
+    ['hlx.live and mixed-case hosts in lowercase', 'https://Main--Web--Acme.hlx.live/library/cards',
+      { ...mapped('/library/cards.html', { org: 'acme', site: 'web' }), fallback: 'https://Main--Web--Acme.hlx.live/library/cards' }],
+    ['mixed-case DA content paths in lowercase', 'https://content.da.live/Acme/Web/library/cards.html',
+      { ...mapped('/library/cards.html', { org: 'acme', site: 'web' }), fallback: 'https://content.da.live/Acme/Web/library/cards.html' }],
+    ['admin source URLs as they are', 'https://admin.da.live/source/acme/web/library/blocks.json',
+      { ...mapped('/library/blocks.json', { org: 'acme', site: 'web' }), fallback: null }],
+  ].forEach(([label, input, expected]) => {
+    it(`maps ${label}`, () => withConfig({ admin: PROD, ref: 'main' }, () => {
+      expect(toLibrarySource(input, context)).to.deep.equal(expected);
+    }));
+  });
+
+  [
+    'https://library.example.com/library/blocks.json',
+    'https://content.da.live.example.com/org/site/blocks.json',
+    'https://other.content.da.live/org/site/blocks.json',
+    'https://content.da.live/org',
+    'https://main--site--org.aem.live.example.com/blocks.json',
+    'https://site--org.aem.live/blocks.json',
+    'https://admin.da.live/config/org/site',
+    'https://admin.da.live.example.com/source/org/site/blocks.json',
+    'http://admin.da.live/source/org/site/blocks.json',
+    'https://admin.da.live:8443/source/org/site/blocks.json',
+  ].forEach((input) => {
+    it(`fetches ${input} directly without credentials`, () => withConfig({ admin: PROD, ref: 'main' }, () => {
+      expect(toLibrarySource(input, context)).to.deep.equal({
+        url: input, contentUrl: input, authenticated: false, fallback: null,
+      });
+    }));
+  });
+
+  it('uses the stage admin and stage content for the stage environment', () => withConfig({ admin: STAGE, ref: 'main' }, () => {
+    expect(toLibrarySource('/docs/library/cards', context)).to.deep.equal({
+      ...mapped('/docs/library/cards.html', { admin: STAGE, contentOrigin: 'https://stage-content.da.live' }),
+      fallback: 'https://main--site--org.aem.live/docs/library/cards',
+    });
+    expect(toLibrarySource('https://admin.da.live/source/org/site/blocks.json', context)).to.deep.equal({
+      ...mapped('/blocks.json', { admin: STAGE, contentOrigin: 'https://stage-content.da.live' }),
+      fallback: null,
+    });
+  }));
+
+  it('falls back to the current ref for root-relative paths', () => withConfig({ admin: PROD, ref: 'feature' }, () => {
+    expect(toLibrarySource('/blocks.json', { org: 'Org', site: 'Site' }).fallback)
+      .to.equal('https://feature--site--org.aem.live/blocks.json');
+  }));
+
+  it('loads root-relative paths from the local server for the local ref', () => withConfig({ admin: PROD, ref: 'local', live: 'http://localhost:3000' }, () => {
+    expect(toLibrarySource('/docs/library/cards', context)).to.deep.equal({
+      url: 'http://localhost:3000/docs/library/cards',
+      contentUrl: 'http://localhost:3000/docs/library/cards',
+      authenticated: false,
+      fallback: null,
+    });
+  }));
+});
+
+describe('block editor library loading', () => {
   let originalFetch;
+  let requests;
+
+  const template = (image = './media_1.png') => `<main><div><div class="cards"><div><div><img src="${image}"></div></div></div></div></main>`;
+  const setup = ({
+    path, entry, daResponse, fetchResponse,
+  }) => {
+    window.fetch = async (url, options) => {
+      const authorization = new Headers(options?.headers).get('Authorization');
+      requests.push(['fetch', url]);
+      if (authorization) throw new Error('Direct fetches must not receive Authorization.');
+      return fetchResponse(url);
+    };
+    configureLibrary({
+      getEditorConfig: async () => ({ configs: [{ library: { data: [{ title: 'Blocks', path }] } }] }),
+      daFetch: async (url, options) => {
+        requests.push(['daFetch', url, options]);
+        if (new URL(url).origin !== config.admin) throw new Error(`Unexpected daFetch: ${url}`);
+        return daResponse(url, entry);
+      },
+    });
+  };
 
   beforeEach(() => {
     originalFetch = window.fetch;
+    requests = [];
     resetBlockLibraryCache();
   });
   afterEach(() => {
@@ -24,72 +145,139 @@ describe('block editor library authentication', () => {
     resetBlockLibraryCache();
   });
 
-  [
-    [da, da], [aem, aem], [da, aem], [aem, da],
-  ].forEach(([index, template]) => {
-    it(`loads ${index.name} indexes and ${template.name} templates with destination-specific authentication`, async () => {
-      const indexUrl = `${index.base}/library/blocks.json`;
-      const templatePath = `${template.base}/library/cards`;
-      const templateUrl = `${templatePath}${template === aem ? '.plain.html' : ''}`;
-      const sdkCalls = [];
-      const requests = [];
-      window.fetch = async (url, options) => {
-        const authorization = new Headers(options?.headers).get('Authorization');
-        requests.push({ url, authorization });
-        const authenticated = url === indexUrl ? index.authenticated : template.authenticated;
-        if (authenticated && authorization !== 'Bearer test-token') return new Response('', { status: 401 });
-        if (!authenticated && authorization) throw new Error('Public libraries must not receive Authorization.');
-        expect([indexUrl, templateUrl]).to.include(url);
-        return new Response(url === indexUrl
-          ? JSON.stringify({ data: [{ name: 'Cards', path: templatePath }] })
-          : '<main><div><div class="cards"><div><div>Card</div></div></div></div></main>');
-      };
-      configureLibrary({
-        getEditorConfig: async () => ({ configs: [{ library: { data: [{ title: 'Blocks', path: indexUrl }] } }] }),
-        daFetch: (url, options) => {
-          sdkCalls.push({ url, options });
-          return window.fetch(url, { ...options, headers: { Authorization: 'Bearer test-token' } });
-        },
-      });
-
-      const loaded = await loadBlockLibrary('org', 'site');
-      expect(loaded.blocks).to.have.length(1);
-      expect(loaded.warnings).to.deep.equal([]);
-      expect(requests).to.deep.equal([
-        { url: indexUrl, authorization: index.authenticated ? 'Bearer test-token' : null },
-        { url: templateUrl, authorization: template.authenticated ? 'Bearer test-token' : null },
-      ]);
-      expect(sdkCalls).to.deep.equal([
-        ...(index.authenticated ? [{ url: indexUrl, options: { noRedirect: true } }] : []),
-        ...(template.authenticated ? [{ url: templateUrl, options: { noRedirect: true } }] : []),
-      ]);
+  it('loads root-relative indexes and templates from the site DA source', () => withConfig({ admin: PROD, ref: 'main' }, async () => {
+    setup({
+      path: '/docs/library/blocks.json',
+      entry: '/docs/library/blocks/cards',
+      daResponse: (url, entry) => (url.endsWith('.json')
+        ? Response.json({ data: [{ name: 'Cards', path: entry }] }) : new Response(template())),
+      fetchResponse: () => { throw new Error('Unexpected direct fetch'); },
     });
-  });
+    const loaded = await loadBlockLibrary('org', 'site');
+    expect(requests).to.deep.equal([
+      ['daFetch', `${PROD}/source/org/site/docs/library/blocks.json`, { noRedirect: true }],
+      ['daFetch', `${PROD}/source/org/site/docs/library/blocks/cards.html`, { noRedirect: true }],
+    ]);
+    expect(loaded.ext.sources).to.deep.equal(['https://content.da.live/org/site/docs/library/blocks.json']);
+    expect(loaded.blocks[0].path).to.equal('https://content.da.live/org/site/docs/library/blocks/cards.html');
+    const [item] = await loaded.blocks[0].loadVariants;
+    expect(item.dom.querySelector('img').src)
+      .to.equal('https://content.da.live/org/site/docs/library/blocks/media_1.png');
+  }));
 
-  it('does not authenticate other origins or DA lookalikes', async () => {
-    const origins = [
+  it('falls back to the site aem.live content for missing root-relative sources', () => withConfig({ admin: PROD, ref: 'main' }, async () => {
+    setup({
+      path: '/docs/library/blocks.json',
+      entry: '/docs/library/blocks/cards',
+      daResponse: () => new Response('', { status: 404 }),
+      fetchResponse: (url) => (url.endsWith('.json')
+        ? Response.json({ data: [{ name: 'Cards', path: '/docs/library/blocks/cards' }] }) : new Response(template())),
+    });
+    const loaded = await loadBlockLibrary('org', 'site');
+    expect(requests).to.deep.equal([
+      ['daFetch', `${PROD}/source/org/site/docs/library/blocks.json`, { noRedirect: true }],
+      ['fetch', 'https://main--site--org.aem.live/docs/library/blocks.json'],
+      ['daFetch', `${PROD}/source/org/site/docs/library/blocks/cards.html`, { noRedirect: true }],
+      ['fetch', 'https://main--site--org.aem.live/docs/library/blocks/cards.plain.html'],
+    ]);
+    const [item] = await loaded.blocks[0].loadVariants;
+    expect(item.dom.querySelector('img').src).to.equal('https://main--site--org.aem.live/media_1.png');
+  }));
+
+  it('falls back to the original AEM URL for missing AEM sources', () => withConfig({ admin: PROD, ref: 'main' }, async () => {
+    setup({
+      path: 'https://main--web--acme.aem.page/library/blocks.json',
+      entry: 'https://main--web--acme.aem.page/library/cards',
+      daResponse: (url, entry) => (url.endsWith('.json')
+        ? Response.json({ data: [{ name: 'Cards', path: entry }] }) : new Response('', { status: 404 })),
+      fetchResponse: () => new Response(template()),
+    });
+    const loaded = await loadBlockLibrary('org', 'site');
+    const [item] = await loaded.blocks[0].loadVariants;
+    expect(requests).to.deep.equal([
+      ['daFetch', `${PROD}/source/acme/web/library/blocks.json`, { noRedirect: true }],
+      ['daFetch', `${PROD}/source/acme/web/library/cards.html`, { noRedirect: true }],
+      ['fetch', 'https://main--web--acme.aem.page/library/cards.plain.html'],
+    ]);
+    expect(item.dom.querySelector('img').src).to.equal('https://main--web--acme.aem.page/media_1.png');
+  }));
+
+  it('does not fall back for source errors other than 404', () => withConfig({ admin: PROD, ref: 'main' }, async () => {
+    setup({
+      path: 'https://content.da.live/org/site/blocks.json',
+      daResponse: () => new Response('', { status: 403 }),
+      fetchResponse: () => { throw new Error('Unexpected direct fetch'); },
+    });
+    let error;
+    try { await loadBlockLibrary('org', 'site'); } catch (caught) { error = caught; }
+    expect(error.message).to.include('403');
+    expect(requests).to.have.length(1);
+  }));
+
+  it('loads stage DA sources and resolves images against stage content', () => withConfig({ admin: STAGE, ref: 'main' }, async () => {
+    setup({
+      path: 'https://content.da.live/org/site/blocks.json',
+      entry: '/docs/library/cards',
+      daResponse: (url, entry) => (url.endsWith('.json')
+        ? Response.json({ data: [{ name: 'Cards', path: entry }] }) : new Response(template())),
+      fetchResponse: () => { throw new Error('Unexpected direct fetch'); },
+    });
+    const loaded = await loadBlockLibrary('org', 'site');
+    const [item] = await loaded.blocks[0].loadVariants;
+    expect(requests.map(([, url]) => url)).to.deep.equal([
+      `${STAGE}/source/org/site/blocks.json`, `${STAGE}/source/org/site/docs/library/cards.html`,
+    ]);
+    expect(item.dom.querySelector('img').src).to.equal('https://stage-content.da.live/org/site/docs/library/media_1.png');
+  }));
+
+  it('loads root-relative local paths from the local server without credentials', () => withConfig({ ref: 'local' }, async () => {
+    const base = config.live;
+    setup({
+      path: '/docs/library/blocks.json',
+      daResponse: () => { throw new Error('Local libraries must not use daFetch.'); },
+      fetchResponse: (url) => (url.endsWith('.json')
+        ? Response.json({ data: [{ name: 'Cards', path: '/docs/library/cards' }] }) : new Response(template())),
+    });
+    const loaded = await loadBlockLibrary('org', 'site');
+    const [item] = await loaded.blocks[0].loadVariants;
+    expect(requests).to.deep.equal([
+      ['fetch', `${base}/docs/library/blocks.json`], ['fetch', `${base}/docs/library/cards`],
+    ]);
+    expect(loaded.ext.sources).to.deep.equal([`${base}/docs/library/blocks.json`]);
+    expect(item.dom.querySelector('img').src).to.equal(`${new URL(base).origin}/media_1.png`);
+  }));
+
+  it('loads custom domain indexes and templates directly', () => withConfig({ admin: PROD, ref: 'main' }, async () => {
+    setup({
+      path: 'https://library.example.com/library/blocks.json',
+      daResponse: () => { throw new Error('Custom domains must not use daFetch.'); },
+      fetchResponse: (url) => (url.endsWith('.json')
+        ? Response.json({ data: [{ name: 'Cards', path: 'https://library.example.com/library/cards' }] }) : new Response(template())),
+    });
+    const loaded = await loadBlockLibrary('org', 'site');
+    const [item] = await loaded.blocks[0].loadVariants;
+    expect(requests).to.deep.equal([
+      ['fetch', 'https://library.example.com/library/blocks.json'],
+      ['fetch', 'https://library.example.com/library/cards'],
+    ]);
+    expect(item.dom.querySelector('img').src).to.equal('https://library.example.com/media_1.png');
+  }));
+
+  it('does not authenticate other origins or DA lookalikes', () => withConfig({ admin: PROD, ref: 'main' }, async () => {
+    const sources = [
       'https://content.da.live.example.com', 'https://other.content.da.live',
-      'http://content.da.live', 'https://content.da.live:8443', 'https://library.example.com',
-      'https://main--site--org.aem.live', 'https://main--site--org.hlx.page',
-      'https://main--site--org.hlx.live', window.location.origin,
-    ];
-    const sources = origins.map((origin) => `${origin}/library/blocks.json`);
-    const requests = [];
-    window.fetch = async (url, options) => {
-      requests.push(url);
-      expect(new Headers(options?.headers).has('Authorization')).to.equal(false);
-      return new Response(JSON.stringify({ data: [] }));
-    };
-    configureLibrary({
-      getEditorConfig: async () => ({
-        configs: [{ library: { data: [{ title: 'Blocks', path: sources.join(',') }] } }],
-      }),
-      daFetch: () => { throw new Error('Only the trusted DA content origin may receive Authorization.'); },
+      'https://admin.da.live.example.com/source/org/site', 'http://admin.da.live/source/org/site',
+      'https://admin.da.live:8443/source/org/site', 'https://stage-admin.da.live.example.com/source/org/site',
+      'https://library.example.com', 'https://main--site--org.aem.live.example.com', window.location.origin,
+    ].map((origin) => `${origin}/library/blocks.json`);
+    setup({
+      path: sources.join(','),
+      daResponse: () => { throw new Error('Only the configured admin origin may receive Authorization.'); },
+      fetchResponse: () => Response.json({ data: [] }),
     });
-
     await loadBlockLibrary('org', 'site');
-    expect(requests).to.deep.equal(sources);
-  });
+    expect(requests).to.deep.equal(sources.map((url) => ['fetch', url]));
+  }));
 });
 
 describe('block editor library parsing', () => {
@@ -261,6 +449,45 @@ describe('block editor library parsing', () => {
     'https://example.com/library');
     const choices = await getBlockVariantChoices([{ loadVariants: Promise.resolve(items) }], 'hero');
     expect(choices).to.deep.equal([{ value: 'left', label: 'Text Start' }]);
+  });
+});
+
+describe('block editor library template images', () => {
+  afterEach(() => {
+    configureLibrary(undefined);
+    resetBlockLibraryCache();
+  });
+
+  for (const input of ['/docs/library/cards', 'https://content.da.live/org/site/docs/library/cards', 'https://main--site--org.aem.page/docs/library/cards']) {
+    it(`resolves DA template images for ${input} against the template document`, () => withConfig({ admin: PROD }, async () => {
+      configureLibrary({
+        getEditorConfig: async () => ({ configs: [{ library: { data: [{ title: 'Blocks', path: '/blocks.json' }] } }] }),
+        daFetch: async (url) => (url.endsWith('.json')
+          ? Response.json({ data: [{ name: 'Cards', path: input }] })
+          : new Response(`<main><div><div class="cards"><div>
+            <div><img src="./media_1.png"></div><div><img src="./images/nested/card.png"></div>
+            <div><img src="../shared/icon.png"></div><div><img src="/docs/icons/logo.png"></div>
+            <div><img src="/org/site/docs/icons/mark.png"></div></div></div></div></main>`)),
+      });
+      const row = await getMultiBlockTemplateRow('org', 'site', 'cards');
+      expect([...row.querySelectorAll('img')].map((image) => image.src)).to.deep.equal([
+        'https://content.da.live/org/site/docs/library/media_1.png',
+        'https://content.da.live/org/site/docs/library/images/nested/card.png',
+        'https://content.da.live/org/site/docs/shared/icon.png',
+        'https://content.da.live/org/site/docs/icons/logo.png',
+        'https://content.da.live/org/site/docs/icons/mark.png',
+      ]);
+    }));
+  }
+
+  it('keeps AEM media bus images at the site root', () => {
+    const [item] = parseVariants('<main><div><div class="cards"><div><div><img src="./media_1.png"></div></div></div></div></main>', 'https://main--site--org.aem.page/docs/library/cards.plain.html');
+    expect(item.dom.querySelector('img').src).to.equal('https://main--site--org.aem.page/media_1.png');
+  });
+
+  it('resolves stage DA content images against the template document', () => {
+    const [item] = parseVariants('<main><div><div class="cards"><div><div><img src="../media_1.png"></div></div></div></div></main>', 'https://stage-content.da.live/org/site/docs/library/cards.html');
+    expect(item.dom.querySelector('img').src).to.equal('https://stage-content.da.live/org/site/docs/media_1.png');
   });
 });
 
