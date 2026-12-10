@@ -193,7 +193,8 @@ Keep the blocks sheet first in the index; `fields` is an additional sheet, like
 - `field` matches a Fields label, ignoring case and extra spaces. Fields that share
   a label share its settings. Labels with no matching field are ignored.
 - `type` is optional. `text` keeps the field's current control. `textarea` shows a
-  multi-line text box for a single-line text field. A field that is already
+  multi-line text box for a single-line text field. `number` only validates the
+  value as a number; it does not change the control. A field that is already
   multi-line is never narrowed to one line, and dropdowns, lists and images keep
   their controls. For a field with an option list, `select` shows a dropdown and
   `radio` shows radio buttons; this overrides the list's own `type` on the
@@ -213,8 +214,24 @@ Keep the blocks sheet first in the index; `fields` is an additional sheet, like
   Trimmed, case-insensitive `true`, `yes`, `y`, `1`, and `x` enable it; `false`,
   `no`, `n`, and `0` disable it. Blank or invalid values inherit earlier settings.
   An explicit false overrides an inherited true using the same precedence below.
+- `required` is optional. A recognized true value (as for `optional`) reports
+  `Required` when the value is empty or only whitespace; a false value clears an
+  inherited requirement.
+- `min` and `max` are optional inclusive bounds written as plain decimals (such as
+  `0`, `10`, `-5` or `0.5`; hex and exponents are ignored). For text they limit the
+  character count (whole, non-negative numbers only; each emoji counts as one). For
+  `type` = `number` they limit the value, and `Enter a number.` is shown when the
+  value is not a plain decimal. If `min` ends up above `max`, both are ignored.
+- `severity` is optional: `error` (the default) or `warning`. It has no effect on
+  its own.
 
 Column names are case-insensitive. Sheet values are always shown as plain text.
+
+| block | variant | field | type | required | min | max | severity |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| all | | Title | | true | | 60 | |
+| cards | | Links | | | | 40 | warning |
+| stats | | Count | number | true | 0 | 100 | |
 
 **Precedence.** Rows that apply to the selected block are applied in this order,
 and later rows override earlier ones:
@@ -228,9 +245,15 @@ and later rows override earlier ones:
 Rows of the same rank apply in sheet order (and in library source order when
 several indexes have a `fields` sheet), so the later row wins. A row that lists
 both `all` and the block counts as naming the block. Each row overrides only the
-columns it fills in: blank cells inherit the earlier value, and an unsupported
-`type` never replaces a supported one. A blank cell cannot clear an inherited
-value.
+columns it fills in: blank or invalid cells inherit the earlier valid value, so
+an unsupported `type` or rule value never replaces a valid one. A blank cell
+cannot clear an inherited value.
+
+**Validation.** Rules apply to editable text fields (a link's text, not its URL)
+and, for a list, to each item's text; option-backed fields are checked as text.
+A `required` list with no items, or image with no source, reports `Required` on
+its Add item or Replace image button. An empty optional value is never checked.
+Validation is advisory: it never blocks edits.
 
 For a list field, the help and default notes appear once below the list, and the
 placeholder and description apply to each item's text box, dropdown or radio
@@ -281,11 +304,37 @@ its Remove button, or the selected-block button; after Remove it moves to Add
 or the selected-block button. Intervening selection changes or deliberate focus
 movement cancel restoration.
 
+**Inline messages and summary.** Issues appear below each control as soon as a
+block is selected and update as you type. Errors set `aria-invalid`; warnings are
+prefixed with `Warning: `. A summary at the top of the form lists every issue;
+activating one opens its repeating item if needed and focuses the control.
+
 **Known limitation.** For dropdowns, the description (help, default and any
-off-list warning) is set on the outer picker element only. The picker does not
-pass it to its inner button, so screen readers may not announce it when the
-dropdown has focus; it is still shown on screen. A supported way to forward it
-depends on a future picker update.
+off-list warning) and the validation attributes are set on the
+outer picker element only. The picker does not pass them to its inner button, so
+screen readers may not announce the help text or validation state when the
+dropdown has focus; they are still shown on screen, and issues also appear in the
+summary. A supported way to forward them depends on a future picker update.
+
+**Validation event.** `<ew-block-properties>` exposes the current result on its
+`validation` property and dispatches a bubbling, composed `ew-block-validation`
+event whenever that result changes:
+
+```js
+{
+  block: 'Cards', variant: '', documentId: 'doc',
+  target: { attribute: 'source-block', index: 10 },
+  valid: false, // false only when an issue has severity 'error'
+  issues: [
+    { field: 'Title', itemIndex: 0, severity: 'error', message: 'Required' },
+    { field: 'Links', itemIndex: 0, listItemIndex: 1, severity: 'warning', message: 'Use 40 characters or fewer.' },
+  ],
+}
+```
+
+`itemIndex` and `listItemIndex` are zero-based and present only when they apply.
+Nothing is sent before the first selection; deselecting sends one cleared result
+(`block: ''`, `target: null`, `valid: true`, `issues: []`).
 
 ### Variant groups
 

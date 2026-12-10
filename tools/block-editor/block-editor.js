@@ -18,7 +18,7 @@ import {
 } from './library.js';
 import {
   labelKey, resolveFieldSchema, splitTokens, hasToken, sameTokens, replaceTokens,
-  isVariantGroupRow, getVariantGroups,
+  isVariantGroupRow, getVariantGroups, validateValue,
 } from './schema.js';
 
 const codeBase = new URL('.', import.meta.url).href.replace(/\/$/, '');
@@ -47,6 +47,12 @@ const inList = (values, value) => values.some((choice) => choice.value === value
 // A running document operation does not lock radios: the write queue serializes the choice.
 const usesRadios = (field) => (field.type === 'list'
   ? field.items.some(usesRadios) : field.optionDisplay === 'radio');
+
+const hasRules = (settings) => settings.type === 'number' || settings.required === 'true'
+  || settings.min !== undefined || settings.max !== undefined;
+// An option list supplies the values, so they are checked as text whatever the sheet type says.
+const textSettings = (control, schema) => (control.values?.length ? { ...schema, type: 'text' } : schema);
+const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
 function tryFieldDefinitions(match, options) {
   try { return buildBlockFieldDefinitions(match, options); } catch { return null; }
@@ -86,6 +92,10 @@ export class EwBlockProperties extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    this._validationSignature = undefined;
+    this._validationCleared = false;
+    // A selection belongs to the connection that observed it; wait for this connection's snapshot.
+    this._hasBlock = false;
     this.shadowRoot.adoptedStyleSheets = [formStyle, buttonsStyle, pageStyle, style];
     this._hashState = undefined;
     this._variantOptions = [];
@@ -114,6 +124,150 @@ export class EwBlockProperties extends LitElement {
     this._disabled = true;
     this._hostError = 'Connecting to editor…';
     this._connect();
+  }
+
+  updated(changed) {
+    super.updated?.(changed);
+    // Quiet before the first selection and after the one clear state that follows a deselection.
+    if (!this._hasBlock && (this._validationSignature === undefined || this._validationCleared)) return;
+    const detail = this.validation;
+    const signature = JSON.stringify(detail);
+    if (signature === this._validationSignature) return;
+    this._validationSignature = signature;
+    this._validationCleared = !this._hasBlock;
+    this.dispatchEvent(new CustomEvent('ew-block-validation', {
+      detail, bubbles: true, composed: true,
+    }));
+  }
+
+  // Structural errors and the commit guard's field definitions stay independent of this projection.
+  get _validationFields() {
+    if (this._renderValidation) return this._renderValidation.fields;
+    if (!this._hasBlock) return [];
+    return this._fields.flatMap((field) => {
+      if (!field.target || field.readOnly || field.error) return [];
+      const schema = field.schema ?? {};
+      const entry = (control, settings, listItemIndex) => ({
+        key: control.key,
+        field: field.label,
+        ...(field.itemIndex === undefined ? {} : { itemIndex: field.itemIndex }),
+        ...(listItemIndex === undefined ? {} : { listItemIndex }),
+        issues: validateValue(this._session.value(control, 'value'), settings),
+      });
+      if (field.type === 'text') {
+        const settings = textSettings(field, schema);
+        return hasRules(settings) ? [entry(field, settings)] : [];
+      }
+      if (field.type === 'list' && field.items.length) {
+        return hasRules(schema) ? field.items.flatMap((member, index) => (
+          member.type === 'text' && member.target && !member.readOnly && !member.error
+            ? [entry(member, textSettings(member, schema), index)] : []
+        )) : [];
+      }
+      // Image/list presence is not text length or list-size validation.
+      if (schema.required === 'true' && ['image', 'list'].includes(field.type)) {
+        return [entry(field, { required: 'true', severity: schema.severity })];
+      }
+      return [];
+    });
+  }
+
+  get _validationIssues() {
+    if (this._renderValidation?.issues) return this._renderValidation.issues;
+    return this._validationFields.flatMap(({ issues, ...identity }) => (
+      issues.map((issue) => ({ ...identity, ...issue }))
+    ));
+  }
+
+  get validation() {
+    const issues = this._validationIssues.map(({ key: _key, ...issue }) => issue);
+    return {
+      block: this._hasBlock ? this._name : '',
+      variant: this._hasBlock ? this._variant : '',
+      documentId: this._session?.snapshot?.documentId ?? null,
+      target: this._hasBlock && this._itemTable?.target
+        ? structuredClone(this._itemTable.target) : null,
+      valid: !issues.some(({ severity }) => severity === 'error'),
+      issues,
+    };
+  }
+
+  _fieldValidation(key, describedBy = '') {
+    const entry = this._renderValidation
+      ? this._renderValidation.byKey.get(key)
+      : this._validationFields.find((field) => field.key === key);
+    const issues = entry?.issues ?? [];
+    const id = `ew-block-field-${key}-issues`;
+    return {
+      configured: !!entry,
+      describedBy: [describedBy, issues.length && id].filter(Boolean).join(' '),
+      invalid: issues.some(({ severity }) => severity === 'error') ? 'true' : nothing,
+      notes: issues.length ? html`<ul id=${id} class="ew-block-field-issues">
+        ${issues.map(({ severity, message }) => html`
+          <li data-severity=${severity}>${severity === 'warning' ? 'Warning: ' : ''}${message}</li>`)}
+      </ul>` : nothing,
+    };
+  }
+
+  _draftValue(field, value, validate) {
+    const changed = value !== this._session.value(field, 'value');
+    this._session.draft(field, 'value', value);
+    if (validate && changed) this.requestUpdate();
+  }
+
+  _commitValidatedText(field, value, validate) {
+    if (validate) this._draftValue(field, value, true);
+    return this._commitText(field, value);
+  }
+
+  _validationCounts(issues) {
+    const errors = issues.filter(({ severity }) => severity === 'error').length;
+    return `${plural(errors, 'error')}, ${plural(issues.length - errors, 'warning')}`;
+  }
+
+  _renderValidationSummary() {
+    const issues = this._validationIssues;
+    return html`
+      ${this._validationFields.length ? html`
+        <p class="ew-block-validation-status" role="status" aria-live="polite">
+          ${this._validationCounts(issues)}
+        </p>` : nothing}
+      ${issues.length ? html`
+        <section class="ew-block-validation-summary" aria-labelledby="ew-block-validation-heading">
+          <h4 id="ew-block-validation-heading">${this._validationCounts(issues)}</h4>
+          <ul>${issues.map((issue) => {
+            const item = issue.itemIndex === undefined ? '' : ` — item ${issue.itemIndex + 1}`;
+            const member = issue.listItemIndex === undefined ? '' : ` — list item ${issue.listItemIndex + 1}`;
+            const warning = issue.severity === 'warning' ? 'Warning: ' : '';
+            return html`<li data-severity=${issue.severity}>
+              <button type="button" @click=${() => this._focusValidationIssue(issue)}>
+                ${`${issue.field}${item}${member}: ${warning}${issue.message}`}
+              </button>
+            </li>`;
+          })}</ul>
+        </section>` : nothing}`;
+  }
+
+  async _focusValidationIssue(issue) {
+    const context = () => JSON.stringify([
+      this._session?.snapshot?.documentId, this._name, this._variant,
+      this._itemTable?.target, this._session?.snapshot?.revision, this._itemTable?.rows,
+    ]);
+    const signature = context();
+    const wanted = JSON.stringify(issue);
+    const current = () => this.isConnected && signature === context()
+      && this._validationIssues.some((entry) => JSON.stringify(entry) === wanted);
+    if (!current()) return;
+    if (issue.itemIndex !== undefined) {
+      this._expandedItems = new Set([...this._expandedItems, issue.itemIndex]);
+    }
+    await this.updateComplete;
+    if (!current()) return;
+    const control = this.shadowRoot.getElementById(`ew-block-field-${issue.key}`);
+    if (control?.localName === 'nx-picker') await control.updateComplete;
+    if (!current() || !control?.isConnected || control.readOnly
+      || control.closest('[disabled], [inert], [aria-disabled="true"]')) return;
+    control.focus();
   }
 
   async _connect() {
@@ -253,8 +407,10 @@ export class EwBlockProperties extends LitElement {
 
   _renderTextField(field, disabled, shared, locked = disabled) {
     const id = `ew-block-field-${field.key}`;
-    const { describedBy, notes, placeholder } = shared
+    const { describedBy: noteIds, notes, placeholder } = shared
       ?? { ...this._renderFieldNotes(field), placeholder: field.schema?.placeholder };
+    const validation = this._fieldValidation(field.key, noteIds);
+    const { describedBy, configured } = validation;
     const current = this._session.value(field, 'value');
     const values = field.values?.length ? field.values : null;
     // A stored value that is not in the list is kept, with a warning, until an option replaces it.
@@ -276,7 +432,7 @@ export class EwBlockProperties extends LitElement {
       return html`
         <span id="${id}-label" class="ew-block-field-label">${field.label}</span>
         <div id="${id}-group" class="ew-block-radios" role="radiogroup" aria-labelledby="${id}-label"
-          aria-describedby=${description || nothing}>
+          aria-describedby=${description || nothing} aria-invalid=${validation.invalid}>
           ${values.map(({ title, value }, index) => html`
             <label class="ew-block-choice">
               <input type="radio" id=${index ? `${id}-option-${index}` : id} name="${id}-choice"
@@ -285,6 +441,7 @@ export class EwBlockProperties extends LitElement {
               ${title || value}
             </label>`)}
         </div>
+        ${validation.notes}
         ${warning}
         ${notes}
         ${url}`;
@@ -296,32 +453,36 @@ export class EwBlockProperties extends LitElement {
         <nx-picker id=${id} size="m" variant="field" placement="below-start"
           aria-label=${field.label} placeholder=${placeholder || 'Please Select'}
           aria-describedby=${description || nothing}
+          aria-invalid=${validation.invalid}
           ?inert=${disabled || field.readOnly}
           aria-disabled=${disabled || field.readOnly}
           .items=${values.map(({ title, value }) => ({ label: title, value }))}
           .value=${current}
           .labelOverride=${offList ? current : ''}
           @focusin=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
-          @change=${(e) => this._commitText(field, e.detail.value)}></nx-picker>`;
+          @change=${(e) => this._commitValidatedText(field, e.detail.value, configured)}></nx-picker>`;
     } else if (field.multiline || field.schema?.type === 'textarea') {
       control = html`
         <textarea id=${id} class="nx-input ew-block-textarea" rows="4" .value=${current}
           placeholder=${placeholder || nothing} aria-describedby=${describedBy || nothing}
+          aria-invalid=${validation.invalid}
           ?readonly=${disabled || field.readOnly}
           @focus=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
-          @input=${(e) => this._session.draft(field, 'value', e.target.value)}
-          @blur=${(e) => this._commitText(field, e.target.value)}></textarea>`;
+          @input=${(e) => this._draftValue(field, e.target.value, configured)}
+          @blur=${(e) => this._commitValidatedText(field, e.target.value, configured)}></textarea>`;
     } else {
       control = html`<input id=${id} class="nx-input" type="text" .value=${current}
         placeholder=${placeholder || nothing} aria-describedby=${describedBy || nothing}
+        aria-invalid=${validation.invalid}
         ?readonly=${disabled || field.readOnly}
         @focus=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
-        @input=${(e) => this._session.draft(field, 'value', e.target.value)}
-        @blur=${(e) => this._commitText(field, e.target.value)}>`;
+        @input=${(e) => this._draftValue(field, e.target.value, configured)}
+        @blur=${(e) => this._commitValidatedText(field, e.target.value, configured)}>`;
     }
     return html`
       <label for=${id}>${field.label}</label>
       ${control}
+      ${validation.notes}
       ${warning}
       ${notes}
       ${url}`;
@@ -329,17 +490,22 @@ export class EwBlockProperties extends LitElement {
 
   _renderListField(field, disabled, locked = disabled) {
     const { describedBy, notes } = this._renderFieldNotes(field);
+    const validation = this._fieldValidation(field.key, describedBy);
     const shared = { describedBy, notes: nothing, placeholder: field.schema?.placeholder };
     return html`
       <section class="ew-block-items" aria-label=${field.label}>
         <div class="ew-block-items-header">
           <h4 class="nx-form-field">${field.label}</h4>
           <button type="button" class="nx-action-btn-icon nx-btn-sm"
+            id=${validation.notes === nothing ? nothing : `ew-block-field-${field.key}`}
+            aria-describedby=${validation.notes === nothing ? nothing : validation.describedBy}
+            aria-invalid=${validation.invalid}
             aria-label=${`Add item to ${field.label}`} ?disabled=${disabled}
             @click=${() => this._changeList(field, null)}>
             <svg aria-hidden="true" viewBox="0 0 20 20"><use href="${ADD_ICON_SRC}#icon"></use></svg>
           </button>
         </div>
+        ${validation.notes}
         <ol class="ew-block-item-list">
           ${Array.from({ length: field.items.length + 1 }, (_, index) => html`
             <li class="ew-block-drop-zone" role="presentation" aria-hidden="true"
@@ -1257,6 +1423,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const locked = this._disabled || !field.target || field.readOnly;
     const disabled = locked || this._documentBusy;
     const image = field.type === 'image' ? this._renderFieldNotes(field) : null;
+    const validation = image ? this._fieldValidation(field.key, image.describedBy) : null;
     let control = nothing;
     if (field.type === 'text') control = this._renderTextField(field, disabled, undefined, locked);
     if (field.type === 'list') control = this._renderListField(field, disabled, locked);
@@ -1273,11 +1440,14 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
               <input type="file" hidden accept=${Object.values(IMAGE_FILE_TYPES).join(',')}
                 ?disabled=${disabled} @change=${this._uploadImage}>
               <button type="button" class="nx-form-btn-secondary"
+                id=${validation.notes === nothing ? nothing : `ew-block-field-${field.key}`}
                 aria-label=${`Replace ${field.label || 'image'}`}
-                aria-describedby=${image.describedBy || nothing}
+                aria-describedby=${validation.describedBy || nothing}
+                aria-invalid=${validation.invalid}
                 ?disabled=${disabled} @click=${(event) => this._chooseImage(field, event)}>
                 Replace image
               </button>
+              ${validation.notes}
               ${image.notes}
             ` : control}
             ${field.error ? html`<span class="nx-input-error-msg" role="alert">${field.error}</span>` : nothing}
@@ -1515,9 +1685,20 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   render() {
-    return html`${this._renderAdminSelector()}
-      ${this._imagePreviewError ? html`<p class="nx-input-error-msg" role="alert">${this._imagePreviewError}</p>` : nothing}
-      ${this._renderEditor()}`;
+    const fields = this._validationFields;
+    this._renderValidation = {
+      fields,
+      byKey: new Map(fields.map((field) => [field.key, field])),
+    };
+    try {
+      this._renderValidation.issues = this._validationIssues;
+      return html`${this._renderAdminSelector()}
+        ${this._imagePreviewError ? html`<p class="nx-input-error-msg" role="alert">${this._imagePreviewError}</p>` : nothing}
+        ${this._renderEditor()}`;
+    } finally {
+      // Drafts are nonreactive: public reads and focus guards must stay current between renders.
+      this._renderValidation = null;
+    }
   }
 
   _renderEditor() {
@@ -1537,7 +1718,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
               title="Open block library to replace the selected canvas block"
               @click=${this._openBlockLibrary}
               >${html`<span>${this._name}</span>`}${switchIcon}</button>
-          </div>${this._renderVariantPicker()}${this._renderFields()}${this._renderItems()}
+          </div>${this._renderValidationSummary()}${this._renderVariantPicker()}${this._renderFields()}${this._renderItems()}
             ${this._libraryError && !OUT_OF_SYNC_ERRORS.has(this._fieldErrorCode) ? html`
               <button type="button" class="nx-form-btn-secondary" ?inert=${this._documentBusy}
                 ?disabled=${this._refreshingLibrary} @click=${this._onRefreshLibrary}>

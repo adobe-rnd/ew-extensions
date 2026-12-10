@@ -1431,6 +1431,109 @@ describe('block editor sidebar workflow', () => {
         expect(calls).to.have.length(0);
       });
     });
+
+    describe('validation', () => {
+      const issues = ({ doc }) => [...doc.querySelectorAll('.ew-block-field-issues li')]
+        .map((item) => item.textContent.trim());
+
+      it('shows issues under ruled controls, marks only errors invalid and lists them in the summary', () => {
+        const rendered = show([{ label: 'Title' }, { label: 'Note', value: 'Too long' }, { label: 'Plain' }], [
+          entry('Title', { required: 'true', help: 'Help' }),
+          entry('Note', { max: '3', severity: 'warning' }),
+          entry('Plain', { severity: 'warning' }),
+        ]);
+        expect(rendered.map(issues)).to.deep.equal([['Required'], ['Warning: Use 3 characters or fewer.'], []]);
+        expect(rendered.map((current) => control(current).getAttribute('aria-invalid'))).to.deep.equal(['true', '', '']);
+        const id = `ew-block-field-${rendered[0].field.key}`;
+        expect(control(rendered[0]).getAttribute('aria-describedby')).to.equal(`${id}-help ${id}-issues`);
+        const summary = renderDom(element._renderValidationSummary());
+        expect(summary.querySelector('[role="status"]').textContent.trim()).to.equal('1 error, 1 warning');
+        expect([...summary.querySelectorAll('section button')].map((button) => button.textContent.trim()))
+          .to.deep.equal(['Title: Required', 'Note: Warning: Use 3 characters or fewer.']);
+      });
+
+      it('validates editable list items and required empty lists and images, skipping read-only fields', () => {
+        show([
+          { label: 'Links', type: 'list', items: [{ value: 'ok' }, { value: 'long' }, { value: 'long', readOnly: true }] },
+          { label: 'Empty', type: 'list', items: [] },
+          { label: 'Image', type: 'image', value: '' },
+          { label: 'Locked', value: '', readOnly: true },
+        ], [entry('Links', { max: '3' }), ...['Empty', 'Image', 'Locked'].map((label) => entry(label, { required: 'true' }))]);
+        const required = { severity: 'error', message: 'Required' };
+        expect(element.validation.issues).to.deep.equal([
+          {
+            field: 'Links', listItemIndex: 1, severity: 'error', message: 'Use 3 characters or fewer.',
+          },
+          { field: 'Empty', ...required },
+          { field: 'Image', ...required },
+        ]);
+      });
+
+      it('validates option-backed list items as text, like a single option field', () => {
+        show([{ label: 'Colors', type: 'list', items: [{ value: 'red' }] }], [
+          entry('Colors', { options: 'Color', type: 'number', min: '2' })]);
+        expect(element.validation).to.deep.include({ valid: true, issues: [] });
+      });
+
+      it('revalidates the draft while typing, requesting updates only for ruled fields', () => {
+        const [title, plain] = show([{ label: 'Title', value: 'Hi' }, { label: 'Plain', value: 'Hi' }], [
+          entry('Title', { required: 'true' })]);
+        let updates = 0;
+        element.requestUpdate = () => { updates += 1; };
+        const type = ({ field: current }, value) => element._draftValue(
+          current,
+          value,
+          element._fieldValidation(current.key).configured,
+        );
+        [[title, ''], [title, ''], [plain, '']].forEach(([current, value]) => type(current, value));
+        expect(updates).to.equal(1);
+        expect(element.validation.issues).to.deep.equal([{ field: 'Title', severity: 'error', message: 'Required' }]);
+      });
+
+      it('emits ew-block-validation only when the result changes, then once when the block is deselected', () => {
+        const received = [];
+        element.addEventListener('ew-block-validation', ({ detail }) => received.push(detail));
+        const update = () => element.updated(new Map());
+        const [title] = show([{ label: 'Title' }], [entry('Title', { required: 'true' })]);
+        update();
+        update();
+        ['x', 'xy'].forEach((value) => { element._session.draft(title.field, 'value', value); update(); });
+        sdk.callback({ ...snapshot(3), selectedBlock: null });
+        update();
+        update();
+        expect(received).to.deep.equal([
+          {
+            block: 'Cards', variant: '', documentId: 'doc', target: blockTarget, valid: false,
+            issues: [{ field: 'Title', severity: 'error', message: 'Required' }],
+          },
+          {
+            block: 'Cards', variant: '', documentId: 'doc', target: blockTarget, valid: true, issues: [],
+          },
+          {
+            block: '', variant: '', documentId: 'doc', target: null, valid: true, issues: [],
+          },
+        ]);
+      });
+
+      it('opens a collapsed item and focuses its control from a summary entry', async () => {
+        const rows = ['Hi', ''].map((value, rowIndex) => ({
+          cells: [{ fields: [{ ...field, value, target: { ...fieldTarget, rowIndex } }] }],
+        }));
+        sdk.callback({ ...snapshot(2), blocks: [{ ...block, rows }] });
+        element._isMulti = true;
+        element._fieldDefinitions = [{ ...element._fieldDefinitions[0], multi: true }];
+        element._fieldSchema = new Map([entry('Title', { required: 'true' })]);
+        const mount = () => element.shadowRoot
+          .replaceChildren(...document.importNode(renderDom(element.render()).body, true).childNodes);
+        Object.defineProperty(element, 'updateComplete', { get: () => Promise.resolve().then(mount) });
+        mount();
+        const [issue] = element._validationIssues;
+        const id = `ew-block-field-${issue.key}`;
+        expect([issue.itemIndex, element.shadowRoot.getElementById(id)]).to.deep.equal([1, null]);
+        await element._focusValidationIssue(issue);
+        expect(element.shadowRoot.activeElement?.id).to.equal(id);
+      });
+    });
   });
 
   describe('variant groups', () => {
