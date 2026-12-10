@@ -1,4 +1,6 @@
-import { LitElement, html, nothing } from 'da-lit';
+import {
+  LitElement, html, nothing, repeat,
+} from 'da-lit';
 import DA_SDK from 'https://da.live/nx/utils/sdk.js';
 import { setConfig } from 'https://da.live/nx2/scripts/nx.js';
 import {
@@ -167,6 +169,7 @@ export class EwBlockProperties extends LitElement {
       : this._captureField(field);
     if (!request) return;
     this._imageUploadTarget = request;
+    this._imageUploadSlot = field.slot;
     const input = event.currentTarget.closest('.ew-block-field').querySelector('input[type="file"]');
     input.value = '';
     input.click();
@@ -176,6 +179,7 @@ export class EwBlockProperties extends LitElement {
     const file = event.target.files?.[0];
     event.target.value = '';
     const request = this._imageUploadTarget;
+    const slot = this._imageUploadSlot;
     this._imageUploadTarget = null;
     if (!file) return;
     if (!request || !this._isFieldTargetCurrent(request)) {
@@ -198,12 +202,17 @@ export class EwBlockProperties extends LitElement {
         this._fieldError = 'The document or selected image changed during upload. Choose the intended image again.';
         return;
       }
-      await this._run('applyChanges', {
+      const session = this._session;
+      const before = session.snapshot;
+      const applied = await this._run('applyChanges', {
         ...request,
         changes: [request.insert
           ? { type: 'insertField', ...request.insert, property: 'src', value: uploaded.src }
           : { type: 'setImage', target: request.target, src: uploaded.src }],
       });
+      if (applied && request.insert && this.isConnected && this._connection === connection) {
+        session.acknowledgeInsertion(before, this._fields.find((entry) => entry.slot === slot), request.target);
+      }
     })();
     this._documentOperation = operation;
     try {
@@ -705,8 +714,11 @@ export class EwBlockProperties extends LitElement {
                   @keydown=${(e) => e.stopPropagation()}
                   @dragstart=${(e) => e.stopPropagation()}
                   @dragend=${(e) => e.stopPropagation()}>
-                  ${fields.filter((field) => field.itemIndex === index)
-                    .map((field) => this._renderField(field))}
+                  ${repeat(
+                    fields.filter((field) => field.itemIndex === index),
+                    (field) => field.slot,
+                    (field) => this._renderField(field),
+                  )}
                 </div>
               ` : nothing}
             </li>` : nothing}`)}
@@ -1062,7 +1074,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
           ${this._refreshingLibrary ? 'Refreshing...' : 'Refresh'}
         </button>
       ` : nothing}
-      ${this._isMulti ? nothing : this._fields.map((field) => this._renderField(field))}
+      ${this._isMulti ? nothing : repeat(this._fields, (field) => field.slot, (field) => this._renderField(field))}
       ${this._libraryError ? html`<p class="nx-input-error-msg" role="alert">${this._libraryError}</p>` : nothing}
       ${this._renderEditError()}`;
   }

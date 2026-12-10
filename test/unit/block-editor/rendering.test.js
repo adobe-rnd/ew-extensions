@@ -349,6 +349,111 @@ describe('block editor rendered optional fields', () => {
     expect(element._session.drafts.size).to.equal(0);
   });
 
+  it('keeps a later field draft on its field after an image is uploaded into an absent slot', async () => {
+    const pictured = '<table><tr><td>hero</td></tr><tr><td><p><picture><img src="/img.png"></picture></p><h2>Heading</h2><p><a href="/cta">CTA</a></p></td></tr></table>';
+    const fields = document.createElement('table');
+    fields.innerHTML = '<tr><td>Fields</td></tr><tr><td><p>Image</p><p>Heading</p><p>CTA</p></td></tr>';
+    element._fieldDefinitions = buildBlockFieldDefinitions({ template: describeBlock({ html: pictured }), item: { fields } });
+    element._templateTable = pictured;
+    await publish('<h2>Title</h2><p><a href="/go">Go</a></p>');
+    const { daFetch } = sdk.actions;
+    sdk.actions.daFetch = async (url, options) => (options?.method === 'POST'
+      ? new Response(JSON.stringify({ source: { contentUrl: 'https://content.da.live/org/site/.page/up.png' } }))
+      : new Response(new Blob(['x'], { type: 'image/png' })));
+    sdk.token = 'token';
+    try {
+      type(control('CTA'), 'Went');
+      const image = element.shadowRoot.querySelector('[data-field="Image"]');
+      image.querySelector('button').click();
+      const input = image.querySelector('input[type="file"]');
+      const files = new DataTransfer();
+      files.items.add(new File(['x'], 'up.png', { type: 'image/png' }));
+      input.files = files.files;
+      input.dispatchEvent(new Event('change'));
+      await element._documentOperation;
+      await settle();
+    } finally {
+      sdk.actions.daFetch = daFetch;
+      delete sdk.token;
+    }
+    expect(live).to.include('up.png" alt=""></picture></p><h2>Title</h2><p><a href="/go">Go</a></p>');
+    expect(control('Heading').value).to.equal('Title');
+    expect(control('CTA').value).to.equal('Went');
+    blur(control('CTA'));
+    await settle();
+    expect(live).to.include('<h2>Title</h2><p><a href="/go">Went</a></p>');
+    expect(element._fieldErrorCode).to.equal('');
+    expect(element._session.drafts.size).to.equal(0);
+  });
+
+  it('keeps an absent-field draft on its own block when another same-name block is selected', async () => {
+    const hero = (cell) => `<div class="hero"><div><div>${cell}</div></div></div>`;
+    live = `<main><div>${hero('<p><a href="/go">Go</a></p>')}${hero('<p><a href="/go">Go</a></p>')}</div></main>`;
+    await publish();
+    type(control('Heading'), 'Mine');
+    listener({ html: live, selection: { blockIndex: 1 }, editable: true });
+    await element.updateComplete;
+    expect(element._session.value(element._fields[0], 'value')).to.equal('');
+    type(control('Heading'), 'Other');
+    listener({ html: live, selection: { blockIndex: 0 }, editable: true });
+    await element.updateComplete;
+    expect(control('Heading').value).to.equal('Mine');
+  });
+
+  it('shows each block its own absent-field text when the selection switches before blur', async () => {
+    const hero = (cell) => `<div class="hero"><div><div>${cell}</div></div></div>`;
+    live = `<main><div>${hero('<p><a href="/go">Go</a></p>')}${hero('<p><a href="/go">Go</a></p>')}</div></main>`;
+    await publish();
+    type(control('Heading'), 'Mine');
+    listener({ html: live, selection: { blockIndex: 1 }, editable: true });
+    await element.updateComplete;
+    expect(control('Heading').value).to.equal('');
+    listener({ html: live, selection: { blockIndex: 0 }, editable: true });
+    await element.updateComplete;
+    expect(control('Heading').value).to.equal('Mine');
+  });
+
+  it('shows each block its own present-field text when the selection switches before blur', async () => {
+    const hero = (cell) => `<div class="hero"><div><div>${cell}</div></div></div>`;
+    live = `<main><div>${hero('<h2>Title</h2><p><a href="/go">Go</a></p>')}${hero('<h2>Title</h2><p><a href="/go">Go</a></p>')}</div></main>`;
+    await publish();
+    type(control('Heading'), 'Mine');
+    type(control('CTA', 'input[type="url"]'), '/mine');
+    listener({ html: live, selection: { blockIndex: 1 }, editable: true });
+    await element.updateComplete;
+    expect(control('Heading').value).to.equal('Title');
+    expect(control('CTA', 'input[type="url"]').value).to.equal('/go');
+    listener({ html: live, selection: { blockIndex: 0 }, editable: true });
+    await element.updateComplete;
+    expect(control('Heading').value).to.equal('Mine');
+    expect(control('CTA', 'input[type="url"]').value).to.equal('/mine');
+  });
+
+  it('keeps an inserted draft unacknowledged when a same-name block already holding the value replaces its block', async () => {
+    const hero = (cell) => `<div class="hero"><div><div>${cell}</div></div></div>`;
+    const other = hero('<h2>Title</h2><p><a href="/go">Go</a></p>');
+    live = `<main><div>${hero('<p><a href="/go">Go</a></p>')}${other}</div></main>`;
+    await publish();
+    const { sendHTML } = sdk.actions;
+    sdk.actions.sendHTML = async (...args) => {
+      sdk.actions.sendHTML = sendHTML;
+      const result = await sendHTML(...args);
+      live = `<main><div>${other}${hero('<h2>Title</h2><p><a href="/go">Go</a></p>')}</div></main>`;
+      return { ...result, html: live };
+    };
+    try {
+      type(control('Heading'), 'Title');
+      type(control('CTA'), 'Went');
+      blur(control('Heading'));
+      await settle();
+    } finally {
+      sdk.actions.sendHTML = sendHTML;
+    }
+    expect(alert().textContent).to.include('STALE_LIVE');
+    expect([...element._session.drafts.values()].map((draft) => draft.value)).to.have.members(['Title', 'Went']);
+    expect([...element._session.drafts.values()].every((draft) => draft.revision !== element._session.snapshot.revision)).to.equal(true);
+  });
+
   it('keeps next-field text bound to its block when a collaborator swaps same-name blocks during a removal', async () => {
     const hero = (cell) => `<div class="hero"><div><div>${cell}</div></div></div>`;
     const other = hero('<h2>Other</h2><p><a href="/go">Go</a></p>');

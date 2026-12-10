@@ -40,7 +40,7 @@ export default {
             },
             "scopes": {
               "/tools/block-editor/block-editor.js?lit/": {
-                "da-lit": "/node_modules/lit/index.js"
+                "da-lit": "/test/mocks/da-lit.js"
               },
               "/tools/block-editor/": {
                 "https://da.live/nx/utils/sdk.js": "/test/unit/block-editor/fixtures/utils/sdk.js",

@@ -21,3 +21,7 @@ export function css(strings, ...values) {
 export function nothing() {
   return '';
 }
+
+export function repeat(items, keyFn, template) {
+  return [...items].map((item, index) => template(item, index));
+}

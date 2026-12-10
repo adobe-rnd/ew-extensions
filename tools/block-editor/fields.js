@@ -178,7 +178,7 @@ export function resolveBlockFields(block, definitions, { itemIndex = 0 } = {}) {
   if (!block) return [];
   return definitions.map((definition) => {
     const rowIndex = definition.multi ? itemIndex : definition.rowIndex;
-    const slot = `${rowIndex}-${definition.key}`;
+    const slot = `${targetKey(block.target)}:${rowIndex}-${definition.key}`;
     const row = block.rows[rowIndex];
     const cell = row?.cells[definition.cellIndex];
     const content = cell?.fields || [];
@@ -324,13 +324,14 @@ const withoutField = (block, target) => ({
   })),
 });
 
-function canIdentifyRemoval(before, after, target) {
+function removalRows(before, after, target) {
   if (!before?.blocks || !after?.blocks || before.documentId !== after.documentId
-    || !sameTarget(after.selectedBlock, target)) return false;
+    || !sameTarget(after.selectedBlock, target)) return () => false;
   const index = before.blocks.findIndex((block) => sameTarget(block.target, target));
-  if (index < 0 || index !== after.blocks.findIndex((block) => sameTarget(block.target, target))) return false;
+  if (index < 0 || index !== after.blocks.findIndex((block) => sameTarget(block.target, target))) return () => false;
   const expected = before.blocks.map((block, i) => (i === index ? withoutField(block, target) : block));
-  return samePosition(expected, after.blocks, index, blockIdentity, blockContent);
+  if (!samePosition(expected, after.blocks, index, blockIdentity, blockContent)) return () => false;
+  return (rowIndex) => samePosition(expected[index].rows, after.blocks[index].rows, rowIndex, rowLayout, rowContent);
 }
 
 function canIdentifyField(before, after, target, edit) {
@@ -413,7 +414,7 @@ export class EditorSession {
     const entries = [...this.drafts].flatMap(([entry, pending]) => {
       const handled = special(entry, pending);
       if (handled) return handled;
-      if (!kept || pending.snapshot === this.snapshot || !sameTarget(pending.target, target)
+      if (!kept(pending.target.rowIndex) || pending.snapshot === this.snapshot || !sameTarget(pending.target, target)
         || sameBlock(pending.snapshot, this.snapshot, target) < 0) return [[entry, pending]];
       if (pending.value === pending.base) return [];
       const next = move(pending.target);
@@ -430,13 +431,13 @@ export class EditorSession {
 
   acknowledgeRemoval(key, field) {
     const { target, snapshot } = this.drafts.get(key);
-    const kept = canIdentifyRemoval(snapshot, this.snapshot, target);
+    const kept = removalRows(snapshot, this.snapshot, target);
     const inCell = (entry) => entry.rowIndex === target.rowIndex && entry.cellIndex === target.cellIndex;
     const move = (entry) => (inCell(entry) && entry.fieldIndex > target.fieldIndex
       ? { ...entry, fieldIndex: entry.fieldIndex - 1 } : entry);
     this._restructure(target, kept, move, (entry, pending) => {
       if (pending.slot !== undefined) {
-        if (kept && sameTarget(pending.target, target)
+        if (kept(pending.rowIndex) && sameTarget(pending.target, target)
           && canIdentifyRow(pending.snapshot, snapshot, pending.target, pending.rowIndex)) {
           Object.assign(pending, this.capture(pending.target), { snapshot: this.snapshot });
         }
@@ -447,7 +448,7 @@ export class EditorSession {
       if (!String(pending.value ?? '').trim() || (entry !== key && pending.value === pending.base)) return [];
       const moved = slotKey(field, pending.property);
       Object.assign(pending, this.capture(this.snapshot?.selectedBlock), {
-        snapshot: kept ? this.snapshot : pending.snapshot,
+        snapshot: kept(target.rowIndex) ? this.snapshot : pending.snapshot,
         slot: field.slot,
         rowIndex: field.itemIndex ?? field.rowIndex,
         base: '',
@@ -490,22 +491,27 @@ export class EditorSession {
 
   acknowledgeInsert(key, before, field, property, value) {
     const draft = this.drafts.get(key);
-    if (!draft || !field || field.absent || field.readOnly || !field.target || this.snapshot === before
-      || (field.type === 'text' && field[property] !== value)
-      || !sameTarget(this.snapshot?.selectedBlock, draft.target)) return false;
+    return !!draft && !(field?.type === 'text' && field[property] !== value)
+      && this.acknowledgeInsertion(before, field, draft.target, (entry) => (entry === key ? value : undefined));
+  }
+
+  acknowledgeInsertion(before, field, block, own = () => undefined) {
+    if (!field || field.absent || field.readOnly || !field.target || this.snapshot === before
+      || !sameTarget(this.snapshot?.selectedBlock, block)
+      || sameBlock(before, this.snapshot, field.target) < 0) return false;
     const { target } = field;
     const move = (entry) => (entry.rowIndex === target.rowIndex && entry.cellIndex === target.cellIndex
       && entry.fieldIndex >= target.fieldIndex ? { ...entry, fieldIndex: entry.fieldIndex + 1 } : entry);
-    this._restructure(target, sameBlock(before, this.snapshot, target) >= 0, move, (entry, pending) => {
+    this._restructure(target, () => true, move, (entry, pending) => {
       if (pending.slot === undefined) return null;
-      if (pending.slot !== draft.slot) {
-        if (sameTarget(pending.target, draft.target)
+      if (pending.slot !== field.slot) {
+        if (sameTarget(pending.target, block)
           && canIdentifyRow(pending.snapshot, before, pending.target, pending.rowIndex)) {
-          Object.assign(pending, this.capture(draft.target), { snapshot: this.snapshot });
+          Object.assign(pending, this.capture(block), { snapshot: this.snapshot });
         }
         return [[entry, pending]];
       }
-      const base = entry === key ? value : field[pending.property] ?? '';
+      const base = own(entry) ?? field[pending.property] ?? '';
       if (pending.value === base) return [];
       const moved = `${targetKey(target)}:${pending.property}`;
       Object.assign(pending, this.capture(target), {

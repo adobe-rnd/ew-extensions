@@ -635,3 +635,28 @@ describe('bare URL links', () => {
     expect(urlName('https://example.com/')).to.equal('');
   });
 });
+
+describe('optional field removal acknowledgement', () => {
+  const item = (heading, sub) => `<tr><td><h2>${heading}</h2>${sub ? '<h3>Sub</h3>' : ''}<p><a href="/go">Go</a></p></td></tr>`;
+  const state = (revision, rows) => {
+    const block = describeBlock({ html: `<table><tr><td>cards</td></tr>${rows.join('')}</table>`, index: 0 });
+    return {
+      documentId: 'doc', revision, selectedBlock: block.target, blocks: [block],
+    };
+  };
+  const cell = (snapshot, rowIndex) => snapshot.blocks[0].rows[rowIndex].cells[0].fields;
+
+  it('keeps an item draft bound when its row swaps with an identical-looking row during the removal', () => {
+    const session = new EditorSession();
+    const before = state(1, [item('A', true), item('B')]);
+    session.receive(before);
+    const [, sub, link] = cell(before, 0);
+    const removal = session.draft(sub, 'value', '');
+    session.draft(link, 'value', 'Went');
+    session.receive(state(2, [item('B'), item('A')]));
+    session.acknowledgeRemoval(removal, { slot: 'slot', rowIndex: 0 });
+    const linkKey = (fieldIndex) => `${JSON.stringify({ ...link.target, fieldIndex })}:value`;
+    expect(session.drafts.has(linkKey(1))).to.equal(false);
+    expect(session.drafts.get(linkKey(2))).to.include({ value: 'Went', snapshot: before });
+  });
+});
