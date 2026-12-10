@@ -1,5 +1,5 @@
 import {
-  DOMParser, DOMSerializer, Schema, Slice, addListNodes, baseSchema,
+  DOMParser, DOMSerializer, Schema, Slice, Plugin, addListNodes, baseSchema, toggleMark,
 } from 'https://da.live/deps/da-y-wrapper/dist/index.js';
 import {
   eyebrowText, inspectRichHtml, isBlock, safeHref,
@@ -156,3 +156,42 @@ export function acceptsDoc(doc, allowed) {
   return checked.ok && checked.key === html && checked.uses.every((use) => allowed.has(use))
     && comparable(checked.doc) === comparable(doc);
 }
+
+// Like a document editor: a mark counts as on only when the whole selection has it.
+export function markActive(state, type) {
+  const { $cursor, ranges } = state.selection;
+  if ($cursor) return !!type.isInSet(state.storedMarks || $cursor.marks());
+  const texts = [];
+  ranges.forEach(({ $from, $to }) => state.doc.nodesBetween($from.pos, $to.pos, (node, pos) => {
+    // toggleMark ignores selected text that is only whitespace, so this must too.
+    if (node.isText && /\S/.test(node.text.slice(Math.max(0, $from.pos - pos), $to.pos - pos))) texts.push(node);
+  }));
+  return texts.length > 0 && texts.every((node) => type.isInSet(node.marks));
+}
+
+export const toggleWholeMark = (type) => (state, dispatch) => (
+  toggleMark(type, null, { removeWhenPresent: markActive(state, type) })(state, dispatch));
+
+// Text typed right after a link (not inside it) does not continue its button styling.
+export function typeAfterLink(view, from, to, text) {
+  const { state } = view;
+  const $pos = state.doc.resolve(from);
+  const link = $pos.nodeBefore && marks.link.isInSet($pos.nodeBefore.marks);
+  if (state.storedMarks || from !== to || !link || link.isInSet($pos.nodeAfter?.marks ?? [])) return false;
+  const tr = state.tr.insertText(text, from, to);
+  [marks.strong, marks.em].forEach((type) => tr.removeMark(from, from + text.length, type));
+  view.dispatch(tr);
+  return true;
+}
+
+// DA stores a line break without marks (<em>a</em><br><em>b</em>), so the editor never marks one.
+export const unmarkedBreaks = new Plugin({
+  appendTransaction(transactions, old, state) {
+    if (!transactions.some((tr) => tr.docChanged)) return null;
+    const { tr } = state;
+    state.doc.descendants((node, pos) => {
+      node.marks.forEach((mark) => node.type === richSchema.nodes.hard_break && tr.removeMark(pos, pos + 1, mark));
+    });
+    return tr.docChanged ? tr : null;
+  },
+});

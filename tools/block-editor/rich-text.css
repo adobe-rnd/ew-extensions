@@ -18,6 +18,12 @@
   overflow-wrap: break-word;
 }
 
+/* Sites render em as a muted second tone, not italic. */
+.ew-rich-text-input em {
+  font-style: normal;
+  color: #6e6e6e;
+}
+
 .ew-rich-text-input:focus-visible {
   outline: 2px solid #3b63fb;
   outline-offset: 1px;

@@ -391,8 +391,15 @@ The cell is stored as plain HTML: paragraphs, `h1`–`h6`, `ul`/`ol` lists,
 `strong`, `em`, line breaks and links (`http`, `https`, `mailto`, `tel` or a
 relative link on the site). An eyebrow is stored as `<p>[[eyebrow|text]]</p>`.
 A button is a paragraph holding only a link wrapped in `strong` or `em`, or
-both (a bold italic button, in either nesting order). Bold italic text keeps the
-nesting order it was saved with.
+both. Marks are written the way DA stores them: `em` outside `strong` outside
+the link.
+
+`em` is the **Accent** tool. The editor shows it as muted text, not italic,
+because that is how the site renders it.
+
+Bold and Accent work like a document editor: a button shows as on only when the
+whole selection has the mark, and clicking it adds the mark unless the whole
+selection already has it.
 
 A cell with anything else, such as images, tables, underline, link targets, bold
 or italic nested inside the same formatting, or formatting the field does not

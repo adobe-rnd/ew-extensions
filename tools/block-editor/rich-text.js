@@ -2,11 +2,13 @@
 import { LitElement, html, nothing } from 'da-lit';
 import {
   EditorState, EditorView, Plugin, Slice, baseKeymap, keymap, liftListItem, setBlockType,
-  sinkListItem, splitListItem, toggleMark, wrapInList,
+  sinkListItem, splitListItem, wrapInList,
 } from 'https://da.live/deps/da-y-wrapper/dist/index.js';
 import { pastedHtml, safeHref } from './rich-html.js';
 import {
-  acceptsDoc, checkRichHtml, richClipboard, richSchema, serializeRich,
+  acceptsDoc, checkRichHtml, markActive, richClipboard, richSchema, serializeRich, toggleWholeMark,
+  typeAfterLink,
+  unmarkedBreaks,
 } from './rich-text-schema.js';
 
 const sheet = new CSSStyleSheet();
@@ -46,24 +48,6 @@ function cursorLink(state) {
   const node = [$from.nodeAfter, $from.nodeBefore].find((entry) => entry && markTypes.link.isInSet(entry.marks));
   const link = node && markTypes.link.isInSet(node.marks);
   return link && { link, marks: node.marks, range: markExtent($from, link) };
-}
-
-function markActive(state, type) {
-  const { $cursor, ranges } = state.selection;
-  return $cursor
-    ? !!type.isInSet(state.storedMarks || $cursor.marks())
-    : ranges.some(({ $from, $to }) => state.doc.rangeHasMark($from.pos, $to.pos, type));
-}
-
-// Text typed right after a link does not continue its button styling.
-function typeAfterLink(view, from, to, text) {
-  const { state } = view;
-  const before = state.doc.resolve(from).nodeBefore;
-  if (state.storedMarks || !before || !markTypes.link.isInSet(before.marks)) return false;
-  const tr = state.tr.insertText(text, from, to);
-  [markTypes.strong, markTypes.em].forEach((type) => tr.removeMark(from, from + text.length, type));
-  view.dispatch(tr);
-  return true;
 }
 
 const linkMark = (href, title = null) => markTypes.link.create({ href, title });
@@ -166,11 +150,12 @@ export class EwRichText extends LitElement {
           'Mod-z': () => this._history(this._undo, this._redo),
           'Mod-y': () => this._history(this._redo, this._undo),
           'Shift-Mod-z': () => this._history(this._redo, this._undo),
-          ...(this._allowed.has('strong') ? { 'Mod-b': toggleMark(markTypes.strong) } : {}),
-          ...(this._allowed.has('em') ? { 'Mod-i': toggleMark(markTypes.em) } : {}),
+          ...(this._allowed.has('strong') ? { 'Mod-b': toggleWholeMark(markTypes.strong) } : {}),
+          ...(this._allowed.has('em') ? { 'Mod-i': toggleWholeMark(markTypes.em) } : {}),
         }),
         keymap(baseKeymap),
         new Plugin({ filterTransaction: (tr) => this._accepts(tr) }),
+        unmarkedBreaks,
       ],
     });
   }
@@ -448,10 +433,10 @@ export class EwRichText extends LitElement {
             ${['body', ...styles].map((style) => html`<option value=${style} ?selected=${style === current}>${
               { body: 'Body', eyebrow: 'Eyebrow' }[style] ?? `Heading ${style.slice(1)}`}</option>`)}
           </select>` : nothing}
-        ${allowed.has('strong') ? tool('Bold', () => this._command(toggleMark(markTypes.strong)), {
+        ${allowed.has('strong') ? tool('Bold', () => this._command(toggleWholeMark(markTypes.strong)), {
           pressed: !!state && markActive(state, markTypes.strong),
         }) : nothing}
-        ${allowed.has('em') ? tool('Italic', () => this._command(toggleMark(markTypes.em)), {
+        ${allowed.has('em') ? tool('Accent', () => this._command(toggleWholeMark(markTypes.em)), {
           pressed: !!state && markActive(state, markTypes.em),
         }) : nothing}
         ${allowed.has('link') ? tool('Link', () => this._openForm('link', 'Link')) : nothing}

@@ -3,7 +3,10 @@ import {
   inspectRichHtml, pastedHtml, richCapabilities, safeHref,
 } from '../../../tools/block-editor/rich-html.js';
 import { describeBlock } from '../../../tools/block-editor/document.js';
-import { richSchema, serializeRich } from '../../../tools/block-editor/rich-text-schema.js';
+import { EditorState, TextSelection } from 'https://da.live/deps/da-y-wrapper/dist/index.js';
+import {
+  markActive, richSchema, serializeRich, toggleWholeMark, typeAfterLink, unmarkedBreaks,
+} from '../../../tools/block-editor/rich-text-schema.js';
 import { resolveFieldSchema } from '../../../tools/block-editor/schema.js';
 
 describe('rich text cell policy', () => {
@@ -94,6 +97,54 @@ describe('rich text cell policy', () => {
       nodes.bullet_list.create(null, nodes.list_item.create(null, nodes.paragraph.create(null, text('b')))),
     ]);
     expect(serializeRich(doc)).to.equal('<p><em><strong>a</strong></em><strong><a href="/go">Go</a></strong></p><ul><li>b</li></ul>');
+  });
+
+  it('adds a mark to a partly marked selection and removes it only when all of it is marked', () => {
+    const { nodes, marks } = richSchema;
+    const doc = nodes.doc.create(null, nodes.paragraph.create(null, [
+      richSchema.text('Fast'), richSchema.text(' and secure', [marks.em.create()])]));
+    const select = (state, from, to) => state.apply(state.tr.setSelection(TextSelection.create(state.doc, from, to)));
+    let state = select(EditorState.create({ doc }), 1, 16);
+    expect(markActive(state, marks.em)).to.equal(false);
+    toggleWholeMark(marks.em)(state, (tr) => { state = state.apply(tr); });
+    expect(serializeRich(state.doc)).to.equal('<p><em>Fast and secure</em></p>');
+    expect(markActive(state, marks.em)).to.equal(true);
+    toggleWholeMark(marks.em)(state, (tr) => { state = state.apply(tr); });
+    expect(serializeRich(state.doc)).to.equal('<p>Fast and secure</p>');
+  });
+
+  it('ignores a selected space when deciding whether a mark is on, as toggleMark does', () => {
+    const { nodes, marks } = richSchema;
+    const doc = nodes.doc.create(null, nodes.paragraph.create(null, [
+      richSchema.text('Fast', [marks.em.create()]), richSchema.text(' and secure')]));
+    let state = EditorState.create({ doc });
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 1, 6)));
+    expect(markActive(state, marks.em)).to.equal(true);
+    toggleWholeMark(marks.em)(state, (tr) => { state = state.apply(tr); });
+    expect(serializeRich(state.doc)).to.equal('<p>Fast and secure</p>');
+  });
+
+  it('drops button styling only for text typed after a link, not inside it', () => {
+    const { nodes, marks } = richSchema;
+    const link = [marks.link.create({ href: '/go' }), marks.strong.create()];
+    const doc = nodes.doc.create(null, nodes.paragraph.create(null, richSchema.text('Go', link)));
+    const view = { state: EditorState.create({ doc }), dispatch(tr) { this.state = this.state.apply(tr); } };
+    expect(typeAfterLink(view, 2, 2, 'X')).to.equal(false);
+    expect(typeAfterLink(view, 3, 3, '!')).to.equal(true);
+    expect(serializeRich(view.state.doc)).to.equal('<p><strong><a href="/go">Go</a></strong>!</p>');
+  });
+
+  it('keeps marks off line breaks, as DA stores them, and still removes them across one', () => {
+    const { nodes, marks } = richSchema;
+    const doc = nodes.doc.create(null, nodes.heading.create({ level: 2 }, [
+      richSchema.text('a'), nodes.hard_break.create(), richSchema.text('b')]));
+    let state = EditorState.create({ doc, plugins: [unmarkedBreaks] });
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 1, 4)));
+    const toggle = () => toggleWholeMark(marks.em)(state, (tr) => { state = state.applyTransaction(tr).state; });
+    toggle();
+    expect(serializeRich(state.doc)).to.equal('<h2><em>a</em><br><em>b</em></h2>');
+    toggle();
+    expect(serializeRich(state.doc)).to.equal('<h2>a<br>b</h2>');
   });
 
   it('describes each cell as rich text, read-only when it is outside the policy', () => {
