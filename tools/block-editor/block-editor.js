@@ -681,7 +681,7 @@ export class EwBlockProperties extends LitElement {
       };
       const definitions = buildBlockFieldDefinitions(match, { multi });
       this._fieldDefinitions = definitions;
-      if (definitions.length) this._generateFieldsContext = null;
+      if (match && 'fields' in match.item) this._generateFieldsContext = null;
     } catch (error) {
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
       this._libraryError = `Unable to load block fields: ${error.message}`;
