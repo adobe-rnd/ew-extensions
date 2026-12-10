@@ -1,0 +1,205 @@
+import { normalizeBlockName } from './fields.js';
+
+// required/min/max/severity are validation rules; they stay absent until a valid cell sets them.
+const SETTINGS = ['type', 'help', 'placeholder', 'default', 'options', 'optional', 'required', 'min', 'max', 'severity'];
+// `select` and `radio` only choose how a field with an option list is shown.
+// `number` only switches validation to numeric syntax and range; it does not change the control.
+const TYPES = new Set(['text', 'textarea', 'select', 'radio', 'number']);
+const SCALARS = new Set(['string', 'number', 'boolean']);
+const FLAGS = new Map([
+  ...['true', 'yes', 'y', '1', 'x'].map((value) => [value, true]),
+  ...['false', 'no', 'n', '0'].map((value) => [value, false]),
+]);
+const SEVERITIES = new Set(['error', 'warning']);
+// Plain signed decimals only: Number() alone would also accept hex, binary, octal and exponents.
+const DECIMAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+
+function parseDecimal(text) {
+  const number = typeof text === 'string' && DECIMAL.test(text) ? Number(text) : NaN;
+  return Number.isFinite(number) ? number : null;
+}
+
+const readNumber = (value) => parseDecimal(value)?.toString() ?? '';
+const READERS = {
+  type: (value) => (TYPES.has(value.toLowerCase()) ? value.toLowerCase() : ''),
+  optional: (value) => FLAGS.get(value.toLowerCase()) ?? '',
+  required: (value) => FLAGS.get(value.toLowerCase())?.toString() ?? '',
+  min: readNumber,
+  max: readNumber,
+  severity: (value) => (SEVERITIES.has(value.toLowerCase()) ? value.toLowerCase() : ''),
+};
+
+export const labelKey = (value) => `${value ?? ''}`.trim().toLowerCase().replace(/\s+/g, ' ');
+
+export const splitTokens = (text) => (typeof text === 'string'
+  ? text.split(',').map((token) => token.trim()).filter(Boolean) : []);
+
+const tokens = (value) => [...new Set(splitTokens(value).map(normalizeBlockName).filter(Boolean))];
+
+// A token that normalizes to empty (e.g. `-`) keeps its exact spelling as an opaque identity;
+// the leading space can never occur in a normalized name.
+const identity = (token) => normalizeBlockName(token) || ` ${token}`;
+
+export const tokenKeys = (variant) => [...new Set(splitTokens(variant).map(identity))];
+
+export function hasToken(variant, token) {
+  const key = typeof token === 'string' && normalizeBlockName(token);
+  return !!key && tokenKeys(variant).includes(key);
+}
+
+export function sameTokens(a, b) {
+  const left = new Set(tokenKeys(a));
+  const right = tokenKeys(b);
+  return left.size === right.length && right.every((key) => left.has(key));
+}
+
+/** Added tokens take the place of the first removed one, else go at the end. */
+export function replaceTokens(variant, remove = [], add = []) {
+  const removed = new Set(remove.map(normalizeBlockName));
+  const kept = new Map();
+  let anchor;
+  for (const token of splitTokens(variant)) {
+    const key = identity(token);
+    if (removed.has(key)) anchor ??= kept.size;
+    else if (!kept.has(key)) kept.set(key, token);
+  }
+  const added = new Map();
+  for (const token of add.map((value) => value.trim())) {
+    const key = normalizeBlockName(token);
+    if (key && !kept.has(key) && !added.has(key)) added.set(key, token);
+  }
+  return [...kept.values()].toSpliced(anchor ?? kept.size, 0, ...added.values()).join(', ');
+}
+
+function readCells(row) {
+  const cells = new Map();
+  for (const [header, value] of Object.entries(row)) {
+    const name = header.trim().toLowerCase();
+    if (!cells.has(name)) cells.set(name, SCALARS.has(typeof value) ? `${value}`.trim() : '');
+  }
+  return cells;
+}
+
+// rank orders the merge: unqualified `all` rows, unqualified named rows, then rows whose variant
+// tokens are all present (fewer tokens first, `all` before named at the same count).
+function toRule(row, index, name, variants) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+  const cells = readCells(row);
+  const blocks = tokens(cells.get('block'));
+  const named = blocks.includes(name) ? 1 : 0;
+  const label = cells.get('field');
+  if (!label || (!named && !blocks.includes('all'))) return null;
+  const variant = cells.get('variant');
+  const required = tokens(variant);
+  if (required.length ? !required.every((token) => variants.includes(token)) : variant) return null;
+  return { cells, index, label, rank: required.length ? [2, required.length, named] : [named, 0, 0] };
+}
+
+const compareRules = (a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.rank[2] - b.rank[2]
+  || a.index - b.index;
+
+// Later matching rules override only their non-empty, valid columns;
+// an explicit false `optional` clears an inherited true.
+export function resolveFieldSchema(rows, name, variant) {
+  const schema = new Map();
+  const block = normalizeBlockName(name);
+  if (!Array.isArray(rows) || !block) return schema;
+  const variants = tokens(variant);
+  const rules = rows.flatMap((row, index) => toRule(row, index, block, variants) ?? []).sort(compareRules);
+  for (const { cells, label } of rules) {
+    const key = labelKey(label);
+    const entry = schema.get(key) ?? schema.set(key, {
+      label, type: '', help: '', placeholder: '', default: '', options: '',
+    }).get(key);
+    for (const setting of SETTINGS) {
+      const value = (READERS[setting] ?? String)(cells.get(setting) ?? '');
+      if (value !== '') entry[setting] = value;
+    }
+  }
+  return schema;
+}
+
+// `variant: <group>` keys reserve the namespace; anything else is a regular option list.
+function groupName(key = '') {
+  const colon = key.indexOf(':');
+  return colon >= 0 && key.slice(0, colon).trimEnd().toLowerCase() === 'variant' ? key.slice(colon + 1).trim() : null;
+}
+
+const isRow = (row) => !!row && typeof row === 'object' && !Array.isArray(row);
+
+export const isVariantGroupRow = (row) => isRow(row) && groupName(readCells(row).get('key')) !== null;
+
+function toChoice(entry) {
+  const equals = entry.indexOf('=');
+  const value = entry.slice(equals + 1).trim();
+  return { value, label: (equals < 0 ? '' : entry.slice(0, equals).trim()) || value };
+}
+
+function toGroup(cells, block) {
+  const name = groupName(cells.get('key'));
+  if (!name || !tokens(cells.get('blocks')).includes(block)) return null;
+  const choices = new Map();
+  for (const choice of (cells.get('values') ?? '').split('|').map(toChoice)) {
+    const key = normalizeBlockName(choice.value);
+    if (key && !choices.has(key)) choices.set(key, choice);
+  }
+  if (!choices.size) return null;
+  // A comma or closing parenthesis cannot round-trip through `Name (a, b)`.
+  const writable = ({ value }) => !value.includes(',') && !value.includes(')');
+  const all = [...choices.values()];
+  return {
+    name,
+    type: cells.get('type')?.toLowerCase() === 'many' ? 'many' : 'one',
+    options: all.filter(writable),
+    unusable: all.filter((choice) => !writable(choice)),
+  };
+}
+
+/** `all` is no wildcard here, and a later row replaces a group. */
+export function getVariantGroups(rows, name) {
+  const block = normalizeBlockName(name);
+  if (!Array.isArray(rows) || !block) return [];
+  const groups = new Map();
+  for (const row of rows.filter(isRow)) {
+    const group = toGroup(readCells(row), block);
+    if (group) groups.set(labelKey(group.name), group);
+  }
+  return [...groups.values()];
+}
+
+const characters = (n) => `${n} character${n === 1 ? '' : 's'}`;
+
+// Text measures length in code points against whole, non-negative bounds; numbers compare values.
+const MEASURES = {
+  text: {
+    read: (text) => [...text].length,
+    bound: (n) => (Number.isInteger(n) && n >= 0 ? n : null),
+    min: (n) => `Use at least ${characters(n)}.`,
+    max: (n) => `Use ${characters(n)} or fewer.`,
+  },
+  number: {
+    read: (text) => parseDecimal(text.trim()),
+    bound: (n) => n,
+    min: (n) => `Use a number greater than or equal to ${n}.`,
+    max: (n) => `Use a number less than or equal to ${n}.`,
+  },
+};
+
+/** Bounds with min > max are ignored. Messages never include the value or its length. */
+export function validateValue(value, settings) {
+  const config = isRow(settings) ? settings : {};
+  const issue = (message) => ({ severity: config.severity === 'warning' ? 'warning' : 'error', message });
+  const text = String(value ?? '');
+  if (config.required === 'true' && !text.trim()) return [issue('Required')];
+  if (!text) return [];
+  const measure = config.type === 'number' ? MEASURES.number : MEASURES.text;
+  const size = measure.read(text);
+  if (size === null) return [issue('Enter a number.')];
+  const min = measure.bound(parseDecimal(config.min));
+  const max = measure.bound(parseDecimal(config.max));
+  if (min !== null && max !== null && min > max) return [];
+  return [
+    min !== null && size < min && issue(measure.min(min)),
+    max !== null && size > max && issue(measure.max(max)),
+  ].filter(Boolean);
+}

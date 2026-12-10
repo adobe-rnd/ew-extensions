@@ -1,5 +1,6 @@
 import { normalizeBlockName } from './fields.js';
 import { getBlockTableHtml } from './library.js';
+import { splitTokens } from './schema.js';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const parse = (html) => new DOMParser().parseFromString(html, 'text/html');
@@ -33,6 +34,9 @@ function contentFields(cell) {
     element.tagName === 'BLOCKQUOTE' ? [...element.children] : [element]
   ));
 }
+
+const dropsText = (cell) => !!cell.children.length && [cell, ...cell.querySelectorAll(':scope > blockquote')]
+  .some((node) => [...node.childNodes].some((child) => child.nodeType === Node.TEXT_NODE && child.textContent.trim()));
 
 function textContainer(element) {
   const child = element.firstElementChild;
@@ -99,9 +103,10 @@ export function describeBlock({ html, index = 0 }) {
     cells: [...row.cells].map((cell, cellIndex) => ({
       colspan: cell.colSpan,
       rowspan: cell.rowSpan,
-      fields: contentFields(cell).map((element, fieldIndex) => (
-        describeField(element, { ...target, rowIndex, cellIndex, fieldIndex })
-      )),
+      fields: contentFields(cell).map((element, fieldIndex) => ({
+        ...describeField(element, { ...target, rowIndex, cellIndex, fieldIndex }),
+        ...(dropsText(cell) ? { partial: true } : {}),
+      })),
     })),
   }));
   rows.forEach((row) => {
@@ -222,7 +227,8 @@ function writeTable(element, table, change) {
     const { name, variant } = describeBlock({ html: table.outerHTML });
     element.className = [
       normalizeBlockName(name).replaceAll(' ', '-'),
-      ...variant.split(',').map((v) => v.trim()).filter(Boolean),
+      // One class per token with inner spaces hyphenated, like EDS: `Columns (fullsize center)` → `fullsize-center`.
+      ...splitTokens(variant).map((token) => token.replace(/\s+/g, '-')),
     ].join(' ');
   }
   element.replaceChildren(...[...table.rows].slice(1).map((row) => {
