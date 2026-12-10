@@ -278,4 +278,19 @@ describe('block editor rendered optional fields', () => {
     expect(element.shadowRoot.querySelector('.nx-input-error-msg[role="alert"]').textContent).to.include('STALE_LIVE');
     expect(element._session.drafts.size).to.equal(1);
   });
+
+  it('does not restore a link whose URL text is only focused while its URL removal is saved', async () => {
+    await publish('<h2>Title</h2><h3>Sub</h3><p><a href="/go">/go</a></p>');
+    const release = holdWrites();
+    type(control('CTA', 'input[type="url"]'), '');
+    blur(control('CTA', 'input[type="url"]'));
+    await flush();
+    control('CTA').dispatchEvent(new FocusEvent('focus'));
+    release();
+    await settle();
+    expect(live).to.include('<h2>Title</h2><h3>Sub</h3></div>');
+    expect(element._fields[2].absent).to.equal(true);
+    expect(element._session.value(element._fields[2], 'value')).to.equal('');
+    expect(element._session.drafts.size).to.equal(0);
+  });
 });
