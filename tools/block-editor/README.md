@@ -80,8 +80,9 @@ the block header is excluded. Use `:scope` to anchor structural selectors.
 
 The model is the complete form: only its fields appear, in model order.
 Unlisted content is preserved. Supported components are `text`, `textarea`,
-`reference` (image replacement only), `select` (dropdown) and `radio-group`
-(radio buttons). Optional `valueType` must be `string`.
+`number` (a text input checked as a number), `reference` (image replacement
+only), `select` (dropdown) and `radio-group` (radio buttons). Optional
+`valueType` must be `number` for `number` and `string` otherwise.
 
 `select` and `radio-group` fields need exactly one source of choices: UE
 `options`, a list of `{ "name": "Label", "value": "stored" }` pairs, or
@@ -119,6 +120,16 @@ off-list warning) is set on the outer picker element only. The picker does not
 pass it to its inner button, so screen readers may not announce it when the
 dropdown has focus; it is still shown on screen. A supported way to forward it
 depends on a future picker update.
+
+Validation uses UE's keys and the inline issues, summary and `validation`
+event described under [Field settings](#field-settings). `required: true` flags
+an empty field. `validation.minLength` and `maxLength` (whole numbers) limit
+text length; on `number` fields, `validation.numberMin` and `numberMax` limit the
+value instead. `ew.severity` (`"error"`, the default, or `"warning"`) sets the
+level of the field's messages. As in the sheet, validation never blocks saving;
+unlike UE, which blocks saving a field with an error. Invalid values, or a
+minimum above the maximum, make the field invalid. `valueFormat`,
+`validation.regExp` and `customErrorMsg` are not supported yet.
 
 UE's `value` is deliberately not supported: Universal Editor writes it to the
 content when the field loads, and these defaults must stay display-only.
