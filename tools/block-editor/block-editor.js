@@ -1,4 +1,6 @@
-import { LitElement, html, nothing } from 'da-lit';
+import {
+  LitElement, html, nothing, repeat,
+} from 'da-lit';
 import DA_SDK from 'https://da.live/nx/utils/sdk.js';
 import { setConfig } from 'https://da.live/nx2/scripts/nx.js';
 import {
@@ -694,8 +696,11 @@ export class EwBlockProperties extends LitElement {
                   @keydown=${(e) => e.stopPropagation()}
                   @dragstart=${(e) => e.stopPropagation()}
                   @dragend=${(e) => e.stopPropagation()}>
-                  ${fields.filter((field) => field.itemIndex === index)
-                    .map((field) => this._renderField(field))}
+                  ${repeat(
+                    fields.filter((field) => field.itemIndex === index),
+                    (field) => field.slot,
+                    (field) => this._renderField(field),
+                  )}
                 </div>
               ` : nothing}
             </li>` : nothing}`)}
@@ -1051,7 +1056,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
           ${this._refreshingLibrary ? 'Refreshing...' : 'Refresh'}
         </button>
       ` : nothing}
-      ${this._isMulti ? nothing : this._fields.map((field) => this._renderField(field))}
+      ${this._isMulti ? nothing : repeat(this._fields, (field) => field.slot, (field) => this._renderField(field))}
       ${this._libraryError ? html`<p class="nx-input-error-msg" role="alert">${this._libraryError}</p>` : nothing}
       ${this._renderEditError()}`;
   }

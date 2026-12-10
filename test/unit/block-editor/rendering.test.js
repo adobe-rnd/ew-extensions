@@ -399,6 +399,35 @@ describe('block editor rendered optional fields', () => {
     expect(control('Heading').value).to.equal('Mine');
   });
 
+  it('shows each block its own absent-field text when the selection switches before blur', async () => {
+    const hero = (cell) => `<div class="hero"><div><div>${cell}</div></div></div>`;
+    live = `<main><div>${hero('<p><a href="/go">Go</a></p>')}${hero('<p><a href="/go">Go</a></p>')}</div></main>`;
+    await publish();
+    type(control('Heading'), 'Mine');
+    listener({ html: live, selection: { blockIndex: 1 }, editable: true });
+    await element.updateComplete;
+    expect(control('Heading').value).to.equal('');
+    listener({ html: live, selection: { blockIndex: 0 }, editable: true });
+    await element.updateComplete;
+    expect(control('Heading').value).to.equal('Mine');
+  });
+
+  it('shows each block its own present-field text when the selection switches before blur', async () => {
+    const hero = (cell) => `<div class="hero"><div><div>${cell}</div></div></div>`;
+    live = `<main><div>${hero('<h2>Title</h2><p><a href="/go">Go</a></p>')}${hero('<h2>Title</h2><p><a href="/go">Go</a></p>')}</div></main>`;
+    await publish();
+    type(control('Heading'), 'Mine');
+    type(control('CTA', 'input[type="url"]'), '/mine');
+    listener({ html: live, selection: { blockIndex: 1 }, editable: true });
+    await element.updateComplete;
+    expect(control('Heading').value).to.equal('Title');
+    expect(control('CTA', 'input[type="url"]').value).to.equal('/go');
+    listener({ html: live, selection: { blockIndex: 0 }, editable: true });
+    await element.updateComplete;
+    expect(control('Heading').value).to.equal('Mine');
+    expect(control('CTA', 'input[type="url"]').value).to.equal('/mine');
+  });
+
   it('keeps an inserted draft unacknowledged when a same-name block already holding the value replaces its block', async () => {
     const hero = (cell) => `<div class="hero"><div><div>${cell}</div></div></div>`;
     const other = hero('<h2>Title</h2><p><a href="/go">Go</a></p>');
