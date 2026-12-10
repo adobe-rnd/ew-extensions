@@ -1262,4 +1262,155 @@ describe('block editor sidebar workflow', () => {
         library.resetBlockLibraryCache();
       }
   });
+
+  describe('link fields', () => {
+    const site = 'https://main--aemeds-toyota-racing--toyota-motor-north-america.aem.page';
+    const path = '/racing/fragments/vehicles/camry-xse';
+    const escape = (value) => String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+    const renderTemplate = (template) => {
+      const bindings = [];
+      const build = (value) => {
+        if (value === nothing || value === null || value === undefined || value === false) return '';
+        if (Array.isArray(value)) return value.map(build).join('');
+        if (!value.strings) return escape(value);
+        return value.strings.reduce((out, part, index) => {
+          let next = out + part;
+          if (index >= value.values.length) return next;
+          const binding = next.lastIndexOf('<') > next.lastIndexOf('>') && next.match(/([.?@])([\w-]+)=$/);
+          if (binding) {
+            bindings.push({ kind: binding[1], name: binding[2], value: value.values[index] });
+            return `${next.slice(0, -binding[0].length)}data-binding-${bindings.length - 1}`;
+          }
+          const bare = next.lastIndexOf('<') > next.lastIndexOf('>') && next.endsWith('=');
+          next += bare ? `"${escape(value.values[index] === nothing ? '' : value.values[index])}"` : build(value.values[index]);
+          return next;
+        }, '');
+      };
+      const container = document.createElement('div');
+      container.innerHTML = build(template);
+      bindings.forEach(({ kind, name, value }, index) => {
+        const node = container.querySelector(`[data-binding-${index}]`);
+        if (kind === '.') node[name] = value;
+        else if (kind === '?') node.toggleAttribute(name, !!value);
+        else if (typeof value === 'function') node.addEventListener(name, value);
+      });
+      return container;
+    };
+    const showLink = (value, href = path) => {
+      const next = structuredClone(snapshot());
+      next.blocks[0].rows[0].cells[0].fields = [{ ...field, value, href }];
+      sdk.callback(next);
+      element._fieldDefinitions = [{
+        key: 'vehicle', label: 'Vehicle fragment', rowIndex: 0, cellIndex: 0, fieldIndex: 0,
+        type: 'text', rowCount: 1, cellCount: 1, fieldCount: 1,
+      }];
+      return renderTemplate(element._renderField(element._fields[0]));
+    };
+    const inputs = (container) => {
+      const [text, url] = ['Link text', 'Link URL'].map((label) => {
+        const node = [...container.querySelectorAll('label')].find((entry) => entry.textContent.trim() === label);
+        return container.querySelector(`#${CSS.escape(node.htmlFor)}`);
+      });
+      return { text, url };
+    };
+    const type = async (input, value) => {
+      input.dispatchEvent(new Event('focus'));
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      input.dispatchEvent(new Event('blur'));
+      await element._fieldWriteQueue;
+    };
+
+    it('groups link text and URL under the field label with sub-labels', () => {
+      const container = showLink('Camry XSE');
+      const group = container.querySelector('[role="group"]');
+      expect(group.querySelector(`#${CSS.escape(group.getAttribute('aria-labelledby'))}`).textContent.trim())
+        .to.equal('Vehicle fragment');
+      expect([...group.querySelectorAll('label')].map((label) => label.textContent.trim()))
+        .to.deep.equal(['Link text', 'Link URL']);
+      const { text, url } = inputs(container);
+      expect(text.value).to.equal('Camry XSE');
+      expect(url.value).to.equal(path);
+      expect(text.placeholder).to.equal('Uses the link URL');
+    });
+    it('shows a bare URL link text empty with a placeholder', () => {
+      const { text, url } = inputs(showLink(`${site}${path}`));
+      expect(text.value).to.equal('');
+      expect(text.placeholder).to.equal('Uses the link URL');
+      expect(url.value).to.equal(path);
+      expect(inputs(showLink(path)).text.value).to.equal('');
+    });
+    it('changes nothing when the empty link text of a bare URL is left empty', async () => {
+      await type(inputs(showLink(`${site}${path}`)).text, '');
+      await type(inputs(showLink(`${site}${path}`)).text, '   ');
+      expect(calls).to.have.length(0);
+      expect(element._session.drafts.size).to.equal(0);
+    });
+    it('uses typed link text for a bare URL', async () => {
+      await type(inputs(showLink(`${site}${path}`)).text, 'Camry XSE');
+      expect(calls[0][1].changes[0]).to.deep.equal({ type: 'setText', target: fieldTarget, value: 'Camry XSE' });
+    });
+    it('replaces cleared custom link text with the href', async () => {
+      await type(inputs(showLink('Camry XSE')).text, '');
+      expect(calls[0][1].changes[0]).to.deep.equal({ type: 'setText', target: fieldTarget, value: path });
+      expect(inputs(renderTemplate(element._renderField(element._fields[0]))).text.value).to.equal('');
+    });
+    it('keeps a bare URL link text following an edited URL', async () => {
+      const apply = sdk.actions.applyChanges;
+      sdk.actions.applyChanges = async (request) => {
+        calls.push(['applyChanges', request]);
+        const next = structuredClone(element._session.snapshot);
+        next.revision = request.revision + 1;
+        const [change] = request.changes;
+        const current = next.blocks[0].rows[0].cells[0].fields[0];
+        current.href = change.href;
+        current.value = `${site}${change.href}`;
+        sdk.callback(next);
+        return next;
+      };
+      try {
+        await type(inputs(showLink(`${site}${path}`)).url, '/racing/gr86');
+        expect(calls[0][1].changes[0]).to.deep.equal({ type: 'setLink', target: fieldTarget, href: '/racing/gr86' });
+        expect(element._fieldError).to.equal('');
+        expect(element._session.drafts.size).to.equal(0);
+        const { text, url } = inputs(renderTemplate(element._renderField(element._fields[0])));
+        expect(text.value).to.equal('');
+        expect(url.value).to.equal('/racing/gr86');
+      } finally {
+        sdk.actions.applyChanges = apply;
+      }
+    });
+    it('keeps custom link text when the URL changes', async () => {
+      await type(inputs(showLink('Camry XSE')).url, '/racing/gr86');
+      expect(calls).to.have.length(1);
+      expect(calls[0][1].changes[0]).to.deep.equal({ type: 'setLink', target: fieldTarget, href: '/racing/gr86' });
+      expect(inputs(renderTemplate(element._renderField(element._fields[0]))).text.value).to.equal('Camry XSE');
+    });
+    it('renders list items with links as link text and URL inputs', async () => {
+      const item = {
+        ...field, key: 'item', label: 'Item 1', value: `${site}${path}`, href: path,
+        target: { ...fieldTarget, itemIndex: 0 },
+      };
+      const list = { ...element._fields[0], type: 'list', label: 'Vehicles', items: [item] };
+      element._fields[0].type = 'list';
+      const container = renderTemplate(element._renderListField(list, false));
+      const { text, url } = inputs(container);
+      expect(text.value).to.equal('');
+      expect(text.placeholder).to.equal('Uses the link URL');
+      expect(url.value).to.equal(path);
+    });
+    it('names repeating items by joining their texts with bare URLs shown by their last path segment', () => {
+      const list = { ...field, type: 'list', items: [{ ...field, value: `${site}/racing/gr86/`, href: '/racing/gr86/' }, { ...field, value: 'Two' }] };
+      element._itemTable = { rows: [
+        { cells: [{ fields: [{ ...field, value: '' }, { ...field, value: `${site}${path}`, href: path }] }] },
+        { cells: [{ fields: [{ ...field, value: 'Title' }, { ...field, value: 'Description' }] }, { fields: [list] }] },
+        { cells: [{ fields: [{ ...field, value: 'Camry XSE', href: path }, { ...field, value: `${site}/`, href: '/' }] }] },
+      ] };
+      const texts = (index) => [...renderTemplate(element._renderItemPreview(index)).querySelectorAll('.ew-block-item-text')]
+        .map((node) => node.textContent);
+      expect(texts(0)).to.deep.equal(['camry-xse']);
+      expect(texts(1)).to.deep.equal(['Title', 'Description', 'gr86', 'Two']);
+      expect(texts(2)).to.deep.equal(['Camry XSE', site.slice(0, 30)]);
+    });
+  });
 });

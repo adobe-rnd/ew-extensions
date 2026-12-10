@@ -4,6 +4,39 @@ export const normalizeForSlashMenu = (value) => value?.toLowerCase().trim().repl
 export const targetKey = (target) => JSON.stringify(target);
 export const sameTarget = (a, b) => !!a && !!b && a.attribute === b.attribute && a.index === b.index;
 
+const absoluteUrl = (value) => {
+  if (!/^https?:\/\//i.test(value)) return null;
+  try { return new URL(value); } catch { return null; }
+};
+const urlPath = (url) => `${url.pathname}${url.search}${url.hash}`;
+const aemSite = (url) => url.hostname.match(/^([^.]+--[^.]+--[^.]+)\.aem\.(?:page|live)$/i)?.[1].toLowerCase();
+
+export function isSameUrl(text, href) {
+  const value = (text ?? '').trim();
+  const link = (href ?? '').trim();
+  if (!value || !link) return false;
+  if (value === link) return true;
+  const textUrl = absoluteUrl(value);
+  if (!textUrl) return false;
+  if (/^\/(?!\/)/.test(link)) return urlPath(textUrl) === link;
+  const hrefUrl = absoluteUrl(link);
+  if (!hrefUrl || urlPath(textUrl) !== urlPath(hrefUrl)) return false;
+  const site = aemSite(textUrl);
+  return textUrl.host === hrefUrl.host || (!!site && site === aemSite(hrefUrl));
+}
+
+export function followLinkText(text, href) {
+  const textUrl = absoluteUrl((text ?? '').trim());
+  return textUrl && /^\/(?!\/)/.test(href) ? new URL(href, textUrl).href : href;
+}
+
+export function urlName(href) {
+  let url;
+  try { url = new URL(href, 'https://example.invalid/'); } catch { return ''; }
+  const segment = url.pathname.split('/').filter(Boolean).pop() || '';
+  try { return decodeURIComponent(segment); } catch { return segment; }
+}
+
 export function matchFieldCount(fields, count, { subset = false, imageOnly = false } = {}) {
   const content = fields.filter((field) => field.type !== 'text' || field.value);
   const images = content.length > 0 && content.every((field) => field.type === 'image');
@@ -192,8 +225,13 @@ const rowLayout = (row) => row.cells.map(cellLayout);
 const blockLayout = (block) => [block.name, block.variant, block.rows.map(rowLayout)];
 
 function fieldContent(field, edit) {
-  const value = edit && targetKey(field.target) === targetKey(edit.target)
-    ? { ...field, [edit.property]: edit.value } : field;
+  let value = field;
+  if (edit && targetKey(field.target) === targetKey(edit.target)) {
+    value = { ...field, [edit.property]: edit.value };
+    if (edit.property === 'href' && isSameUrl(field.value, field.href)) {
+      value.value = followLinkText(field.value, edit.value);
+    }
+  }
   return [fieldLayout(value), value.value, value.href, value.items?.map((item) => fieldContent(item, edit))];
 }
 const cellContent = (cell, edit) => cell.fields.map((field) => fieldContent(field, edit));
