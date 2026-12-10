@@ -428,6 +428,29 @@ describe('block editor rendered optional fields', () => {
     expect(control('CTA', 'input[type="url"]').value).to.equal('/mine');
   });
 
+  it('commits text typed in another cell after removing the last field of a cell', async () => {
+    const pair = '<table><tr><td>hero</td></tr><tr><td><h2>Heading</h2></td><td><p>Body</p></td></tr></table>';
+    const fields = document.createElement('table');
+    fields.innerHTML = '<tr><td>Fields</td></tr><tr><td><p>Heading</p></td><td><p>Body</p></td></tr>';
+    element._fieldDefinitions = buildBlockFieldDefinitions({ template: describeBlock({ html: pair }), item: { fields } });
+    element._templateTable = pair;
+    live = '<main><div><div class="hero"><div><div><h2>Title</h2></div><div><p>Text</p></div></div></div></div></main>';
+    await publish();
+    const release = holdWrites();
+    control('Heading').focus();
+    enter(control('Heading'), '');
+    control('Body').focus();
+    release();
+    await settle();
+    expect(live).to.include('<div><div></div><div><p>Text</p></div></div>');
+    enter(control('Body'), 'Edited');
+    control('Body').blur();
+    await settle();
+    expect(live).to.include('<p>Edited</p>');
+    expect(alert()).to.equal(null);
+    expect(element._session.drafts.size).to.equal(0);
+  });
+
   it('keeps an inserted draft unacknowledged when a same-name block already holding the value replaces its block', async () => {
     const hero = (cell) => `<div class="hero"><div><div>${cell}</div></div></div>`;
     const other = hero('<h2>Title</h2><p><a href="/go">Go</a></p>');

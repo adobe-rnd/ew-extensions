@@ -296,14 +296,26 @@ const withoutField = (block, target) => ({
   })),
 });
 
+const bareCell = (cell) => cell.fields.length === 1 && cell.fields[0].type === 'text'
+  && cell.fields[0].tagName === 'TD' && !cell.fields[0].value.trim();
+
+const withoutBareCells = (block) => ({
+  ...block,
+  rows: block.rows.map((row) => ({
+    ...row,
+    cells: row.cells.map((cell) => (bareCell(cell) ? { ...cell, fields: [] } : cell)),
+  })),
+});
+
 function removalRows(before, after, target) {
   if (!before?.blocks || !after?.blocks || before.documentId !== after.documentId
     || !sameTarget(after.selectedBlock, target)) return () => false;
   const index = before.blocks.findIndex((block) => sameTarget(block.target, target));
   if (index < 0 || index !== after.blocks.findIndex((block) => sameTarget(block.target, target))) return () => false;
-  const expected = before.blocks.map((block, i) => (i === index ? withoutField(block, target) : block));
-  if (!samePosition(expected, after.blocks, index, blockIdentity, blockContent)) return () => false;
-  return (rowIndex) => samePosition(expected[index].rows, after.blocks[index].rows, rowIndex, rowLayout, rowContent);
+  const expected = before.blocks.map((block, i) => withoutBareCells(i === index ? withoutField(block, target) : block));
+  const actual = after.blocks.map(withoutBareCells);
+  if (!samePosition(expected, actual, index, blockIdentity, blockContent)) return () => false;
+  return (rowIndex) => samePosition(expected[index].rows, actual[index].rows, rowIndex, rowLayout, rowContent);
 }
 
 function canIdentifyField(before, after, target, edit) {
