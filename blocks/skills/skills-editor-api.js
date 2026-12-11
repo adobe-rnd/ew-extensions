@@ -1601,10 +1601,18 @@ async function fetchPublicGithubJson(owner, repo, path) {
  * source keeps its first (built-in-first, then registration order) entry -
  * a later duplicate never silently shadows/overwrites an earlier source's
  * manifest for the same name.
+ *
+ * `hadError` stays for backward compatibility (true if ANY source failed);
+ * `failedSources` is the per-source detail (`{ owner, repo }[]`) so a caller
+ * can tell a site admin WHICH registered source is broken instead of one
+ * undifferentiated banner - see ew-extensions issue tracking the UX gap
+ * where adding an unreachable (e.g. private) repo "succeeds" at
+ * registration time and only ever surfaces as this generic failure.
  */
 export async function fetchMarketplaceCatalog(sources = BUILT_IN_MARKETPLACE_SOURCES) {
   const entries = [];
   const seenNames = new Set();
+  const failedSources = [];
   let hadError = false;
   await Promise.all(sources.map(async ({ owner, repo }) => {
     const cacheKey = sourceKey({ owner, repo });
@@ -1616,6 +1624,7 @@ export async function fetchMarketplaceCatalog(sources = BUILT_IN_MARKETPLACE_SOU
       const marketplace = await fetchPublicGithubJson(owner, repo, '.claude-plugin/marketplace.json');
       if (marketplace == null) {
         hadError = true;
+        failedSources.push({ owner, repo });
         return;
       }
       const plugins = Array.isArray(marketplace?.plugins) ? marketplace.plugins : [];
@@ -1642,7 +1651,7 @@ export async function fetchMarketplaceCatalog(sources = BUILT_IN_MARKETPLACE_SOU
       entries.push(entry);
     });
   }));
-  return { entries, hadError };
+  return { entries, hadError, failedSources };
 }
 
 const SAFE_REL_PATH_RE = /^[\w.-]+(\/[\w.-]+)*$/;
@@ -1860,6 +1869,18 @@ export async function addMarketplaceSource(org, site, input) {
   cfg[MARKETPLACE_SOURCES_SHEET] = { ...sheet, data, total: data.length };
   const save = await saveDaConfig(org, site, cfg);
   if (!save.ok) return { ok: false, error: `Save failed (${save.status})` };
+  // Best-effort reachability check: the source is registered either way (a
+  // transient failure here shouldn't block registration), but a private repo,
+  // typo, or missing marketplace.json is immediately diagnosable instead of
+  // only surfacing later as the catalog's generic, unattributed load failure.
+  marketplaceCatalogCache.delete(key);
+  const reachable = await fetchPublicGithubJson(parsed.owner, parsed.repo, '.claude-plugin/marketplace.json');
+  if (reachable == null) {
+    return {
+      ok: true,
+      warning: `${label} was added, but its catalog could not be read. Make sure the repo is public and has a .claude-plugin/marketplace.json on its main or master branch.`,
+    };
+  }
   return { ok: true };
 }
 

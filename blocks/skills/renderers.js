@@ -1803,14 +1803,24 @@ function renderMarketplaceSources(vm) {
   const custom = vm.marketplaceSources || [];
   const busy = !!vm.marketplaceSourceBusy;
   const canManage = !!vm.canManageSources;
+  const failedKeys = new Set(
+    (vm.marketplaceFailedSources || []).map((s) => `${s.owner}/${s.repo}`.toLowerCase()),
+  );
   return html`
     <div class="marketplace-sources">
       <span class="marketplace-source-chip is-builtin" data-testid="marketplace-source-builtin">
         adobe/skills <span class="marketplace-source-badge">Built-in</span>
       </span>
-      ${custom.map((s) => html`
-        <span class="marketplace-source-chip" data-testid="marketplace-source-chip">
+      ${custom.map((s) => {
+        const failed = failedKeys.has(`${s.owner}/${s.repo}`.toLowerCase());
+        return html`
+        <span class="marketplace-source-chip ${failed ? 'is-failed' : ''}" data-testid="marketplace-source-chip">
           ${s.owner}/${s.repo}
+          ${failed ? html`
+            <span class="marketplace-source-error-badge" data-testid="marketplace-source-error-badge"
+              title="Could not load this source's catalog - check it's public and has a .claude-plugin/marketplace.json on main or master"
+            >⚠</span>
+          ` : nothing}
           ${canManage ? html`
             <button type="button" class="marketplace-source-remove"
               aria-label="Remove marketplace source ${s.owner}/${s.repo}"
@@ -1820,7 +1830,8 @@ function renderMarketplaceSources(vm) {
             >&times;</button>
           ` : nothing}
         </span>
-      `)}
+      `;
+      })}
     </div>
     ${canManage ? html`
       <form class="marketplace-source-form" @submit=${(e) => { e.preventDefault(); vm.onAddMarketplaceSource(); }}>
@@ -1839,6 +1850,7 @@ function renderMarketplaceSources(vm) {
       </form>
       <p class="marketplace-source-warning" data-testid="marketplace-source-warning">
         Only add sources you trust: skills and MCP servers a source lists can be installed into users’ sessions for this site.
+        Public GitHub repos only — private repos cannot be read here.
       </p>
     ` : html`
       <p class="marketplace-source-admin-note" data-testid="marketplace-source-admin-note">
@@ -1876,8 +1888,11 @@ export function renderMarketplaceCatalog(vm) {
       ${renderViewToggle(vm)}
     </div>
     ${vm.marketplaceCatalogError ? html`
-      <div class="empty">
-        Could not load the marketplace catalog.
+      <div class="empty" data-testid="marketplace-catalog-error">
+        ${(vm.marketplaceFailedSources || []).length
+          ? html`Could not load: ${(vm.marketplaceFailedSources || []).map((s) => `${s.owner}/${s.repo}`).join(', ')}.
+            Check each is public and has a .claude-plugin/marketplace.json on main or master.`
+          : 'Could not load the marketplace catalog.'}
         <button type="button" class="plugin-card-action" @click=${() => vm.onRetryMarketplace()}>Retry</button>
       </div>
     ` : nothing}
