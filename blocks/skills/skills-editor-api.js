@@ -212,8 +212,10 @@ function singleToMultiSheet(json) {
 
 export async function loadConfigForWrite(org, site) {
   const loaded = await fetchDaConfigSheets(org, site, { force: true });
-  if (loaded.missing) return { ok: false, error: CONFIG_MISSING_MSG };
-  if (!loaded.ok) return { ok: false, error: loaded.error || `Could not load config (${loaded.status})` };
+  if (loaded.missing) return { ok: false, missing: true, status: 404, error: CONFIG_MISSING_MSG };
+  if (!loaded.ok) {
+    return { ok: false, status: loaded.status, error: loaded.error || `Could not load config (${loaded.status})` };
+  }
   const { json } = loaded;
   if (json && typeof json === 'object' && json[':type'] === 'sheet') {
     const multi = singleToMultiSheet(json);
