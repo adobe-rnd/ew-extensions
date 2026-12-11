@@ -94,7 +94,7 @@ describe('NxSkillsEditor._reload — CMA harness detection', () => {
   afterEach(() => {
     window.fetch = realFetch;
     window.adobeIMS = realAdobeIMS;
-    setSkillsBackend({ cma: false });
+    setSkillsBackend({ harness: 'coworker' });
     initAuth(null);
   });
 
@@ -146,7 +146,6 @@ describe('NxSkillsEditor._reload — CMA harness detection', () => {
 
   for (const [label, flags] of [
     ['no flag anywhere', []],
-    ['ew.coworker=false', [{ key: 'ew.coworker', value: 'false' }]],
     ['a stale ew.altHarness flag', [{ key: 'ew.altHarness', value: 'cma-key' }]],
   ]) {
     it(`uses the bridge, never AO, with ${label}`, async () => {
@@ -160,6 +159,18 @@ describe('NxSkillsEditor._reload — CMA harness detection', () => {
       expect(calls.some((c) => c.u.includes(AO))).to.be.false;
     });
   }
+
+  it('ew.coworker=false is the legacy da-agent escape hatch: no bridge, no AO, DA skills only', async () => {
+    const calls = stubFetch({ orgFlags: [], siteFlags: [{ key: 'ew.coworker', value: 'false' }] });
+    const el = makeEditor('ew-legacy-escape', 'site-legacy');
+
+    await el._reload();
+
+    expect(el._skillsHarness).to.equal('legacy');
+    expect(el._mcpCma).to.equal(false);
+    expect(calls.some((c) => c.u.includes(BRIDGE))).to.be.false;
+    expect(calls.some((c) => c.u.includes(AO))).to.be.false;
+  });
 
   it('switching to a cached site points actions at the new site before its reload finishes', async () => {
     stubFetch();
@@ -278,6 +289,171 @@ describe('NxSkillsEditor._reload — CMA harness detection', () => {
     expect(calls.some((c) => c.u.includes('claudebridge'))).to.be.false;
   });
 
+});
+
+/**
+ * #532 / global escape hatch: ew.coworker=false routes to legacy da-agent (DA
+ * skills only, no AO/bridge call ever); 'true' is Coworker (AO); anything
+ * else is CMA (bridge). Delete/upload route by harness.
+ */
+describe('NxSkillsEditor — skills harness routing (ew.coworker=false escape hatch)', () => {
+  const realFetch = window.fetch;
+  const realAdobeIMS = window.adobeIMS;
+  const AO = 'agent-orchestrator';
+  const BRIDGE = 'claudebridge';
+
+  // Distinct names per delete test: markSkillDeleted() hides a name module-wide for 15 s.
+  const catalog = (name) => ({
+    skills: [{
+      id: 'skill-uuid-1', name, scope: 'owner', description: 'd', display_name: 'CW', lineCount: 1,
+    }],
+  });
+
+  function stubFetch({ flag, catalogName = 'cw-skill', skillsRows = [{ key: 'da-skill', content: '# DA', status: 'approved' }] } = {}) {
+    const calls = [];
+    window.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      const method = opts.method || 'GET';
+      calls.push({ u, method });
+      const flags = flag ? [{ key: 'ew.coworker', value: flag }] : [];
+      if (/\/config\/[^/]+\/[^/]+\/$/.test(u) && method === 'GET') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            ':type': 'multi-sheet',
+            ':names': ['flags', 'skills'],
+            flags: { data: flags },
+            skills: { data: skillsRows },
+          }),
+          text: async () => '',
+        };
+      }
+      if (/\/config\/[^/]+\/$/.test(u)) {
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({}), text: async () => '' };
+      }
+      if (u.includes('/list/')) return { ok: true, status: 200, json: async () => [] };
+      if (u.includes('/.da/skills/')) {
+        return { ok: method !== 'HEAD', status: method === 'HEAD' ? 404 : 200, headers: new Headers(), text: async () => '# DA' };
+      }
+      if (u.includes('/api/v1/overrides/user') && method === 'GET') {
+        return { ok: true, status: 200, json: async () => ({ settings: { skills: { sources: [{ name: 'cw-skill' }] } } }) };
+      }
+      if (u.includes('/api/v1/skills')) return { ok: true, status: 200, json: async () => catalog(catalogName) };
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({}), text: async () => '' };
+    };
+    return calls;
+  }
+
+  function stubIms() {
+    window.adobeIMS = {
+      getAccessToken: () => ({ token: 'test-ims-token' }),
+      getProfile: async () => ({
+        userId: 'user-123',
+        projectedProductContext: [{ prodCtx: { owningEntity: 'ORGID123@AdobeOrg', serviceCode: 'dma_tartan' } }],
+      }),
+    };
+  }
+
+  function makeEditor(org, site) {
+    const el = document.createElement('nx-skills-editor');
+    el._hash = { value: { org, site } };
+    el._confirm = async () => true;
+    el._setStatus = (msg, type) => { el._lastStatus = { msg, type }; };
+    return el;
+  }
+
+  const remote = (calls) => calls.filter((c) => c.u.includes(AO) || c.u.includes(BRIDGE));
+
+  beforeEach(() => {
+    initAuth('test-ims-token');
+    stubIms();
+  });
+
+  afterEach(() => {
+    window.fetch = realFetch;
+    window.adobeIMS = realAdobeIMS;
+    setSkillsBackend({ harness: 'coworker' });
+    initAuth(null);
+  });
+
+  it('legacy (ew.coworker=false): lists DA skills only, no AO or bridge call', async () => {
+    const calls = stubFetch({ flag: 'false' });
+    const el = makeEditor('h-org', 'legacy-1');
+    await el._reload();
+    expect(el._skillsHarness).to.equal('legacy');
+    expect(Object.keys(el._skills)).to.deep.equal(['da-skill']);
+    expect(remote(calls)).to.have.length(0);
+  });
+
+  it('coworker (ew.coworker=true): lists the AO catalog, never the bridge', async () => {
+    const calls = stubFetch({ flag: 'true' });
+    const el = makeEditor('h-org', 'coworker-1');
+    await el._reload();
+    expect(el._skillsHarness).to.equal('coworker');
+    expect(Object.keys(el._skills)).to.deep.equal(['cw-skill']);
+    expect(calls.some((c) => c.u.includes(AO))).to.be.true;
+    expect(calls.some((c) => c.u.includes(BRIDGE))).to.be.false;
+  });
+
+  it('cma (unset, the default): lists the bridge catalog, never AO', async () => {
+    const calls = stubFetch({});
+    const el = makeEditor('h-org', 'cma-1');
+    await el._reload();
+    expect(el._skillsHarness).to.equal('cma');
+    expect(Object.keys(el._skills)).to.deep.equal(['cw-skill']);
+    expect(calls.some((c) => c.u.includes(BRIDGE))).to.be.true;
+    expect(calls.some((c) => c.u.includes(AO))).to.be.false;
+  });
+
+  it('legacy delete (card) removes the DA file + config row, no AO/bridge call', async () => {
+    const calls = stubFetch({ flag: 'false' });
+    const el = makeEditor('h-org', 'legacy-del');
+    await el._reload();
+    await el._onDeleteSkillById('da-skill');
+    expect(calls.some((c) => c.method === 'DELETE' && c.u.endsWith('/.da/skills/da-skill.md'))).to.be.true;
+    expect(calls.some((c) => c.method === 'POST' && /\/config\/h-org\/legacy-del\/$/.test(c.u))).to.be.true;
+    expect(remote(calls)).to.have.length(0);
+  });
+
+  it('legacy delete (form) goes to DA, not AO overrides', async () => {
+    const calls = stubFetch({ flag: 'false' });
+    const el = makeEditor('h-org', 'legacy-del-form');
+    await el._reload();
+    el._formSkillId = 'da-skill';
+    await el._onDeleteSkill();
+    expect(calls.some((c) => c.method === 'DELETE' && c.u.endsWith('/.da/skills/da-skill.md'))).to.be.true;
+    expect(remote(calls)).to.have.length(0);
+  });
+
+  it('coworker delete of a personal skill rewrites AO overrides', async () => {
+    const calls = stubFetch({ flag: 'true' });
+    const el = makeEditor('h-org', 'coworker-del');
+    await el._reload();
+    el._formSkillId = 'cw-skill';
+    await el._onDeleteSkill();
+    expect(calls.some((c) => c.method === 'PUT' && c.u.includes(`${AO}`) && c.u.includes('/api/v1/overrides/user/settings/skills'))).to.be.true;
+    expect(calls.some((c) => c.method === 'DELETE' && c.u.includes('/.da/skills/'))).to.be.false;
+  });
+
+  it('cma delete goes to the bridge', async () => {
+    const calls = stubFetch({ catalogName: 'cma-skill' });
+    const el = makeEditor('h-org', 'cma-del');
+    await el._reload();
+    await el._onDeleteSkillById('cma-skill');
+    expect(calls.some((c) => c.method === 'DELETE' && c.u.includes(BRIDGE) && c.u.includes('/api/v1/skills/skill-uuid-1'))).to.be.true;
+  });
+
+  it('legacy upload creates a DA skill instead of an AO personal skill', async () => {
+    const calls = stubFetch({ flag: 'false', skillsRows: [] });
+    const el = makeEditor('h-org', 'legacy-up');
+    await el._reload();
+    const file = new File(['---\nname: new-skill\ndescription: d\n---\n# Body'], 'SKILL.md', { type: 'text/markdown' });
+    await el._onSkillFileSelected(file);
+    expect(calls.some((c) => c.method === 'PUT' && c.u.endsWith('/.da/skills/new-skill.md'))).to.be.true;
+    expect(remote(calls)).to.have.length(0);
+  });
 });
 
 /**
@@ -419,12 +595,12 @@ describe('NxSkillsEditor — Marketplace tab (list + detail)', () => {
   afterEach(() => {
     window.fetch = realFetch;
     window.adobeIMS = realAdobeIMS;
-    setSkillsBackend({ cma: false });
+    setSkillsBackend({ harness: 'coworker' });
     initAuth(null);
   });
 
   it('loads the catalog + installed plugins, gates manage on config-write, opens the detail', async () => {
-    setSkillsBackend({ cma: true });
+    setSkillsBackend({ harness: 'cma' });
     stubMarketplaceFetch({
       write: true,
       installed: [{
@@ -459,7 +635,7 @@ describe('NxSkillsEditor — Marketplace tab (list + detail)', () => {
   });
 
   it('fails the manage gate closed when config-write is not granted', async () => {
-    setSkillsBackend({ cma: true });
+    setSkillsBackend({ harness: 'cma' });
     stubMarketplaceFetch({ write: false });
     const el = makeEditor('ew-mkt2', 'site-mkt2');
     await el._ensurePluginsLoaded();

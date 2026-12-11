@@ -19,7 +19,11 @@ import {
   AO_SCOPE_SITE,
   loadSiteSkillBody,
   isSkillsBackendCma,
-  resolveCmaHarness,
+  getSkillsHarness,
+  resolveHarness,
+  HARNESS_CMA,
+  HARNESS_COWORKER,
+  HARNESS_LEGACY,
   fetchMcpServersFromBridge,
   AO_SCOPE_PERSONAL,
   upsertSkillInConfig,
@@ -89,7 +93,7 @@ import {
   renderChatDrawer,
   renderListCol,
 } from './renderers.js';
-import { ensureSkillFrontmatter } from './utils/skill-frontmatter.js';
+import { ensureSkillFrontmatter, parseFrontmatter } from './utils/skill-frontmatter.js';
 import {
   createReadOnlyViewer, createEditor, replaceDoc, destroyEditor,
 } from './utils/codemirror-loader.js';
@@ -121,6 +125,7 @@ class NxSkillsEditor extends LitElement {
     _skills: { state: true },
     _skillStatuses: { state: true },
     _skillScopes: { state: true },
+    _skillsHarness: { state: true },
     _siteSkillDaIds: { state: true },
     _skillDescriptions: { state: true },
     _skillDisplayNames: { state: true },
@@ -216,10 +221,7 @@ class NxSkillsEditor extends LitElement {
 
   _isApplyingHistory = false;
 
-  // Marketplace/plugins (bridge-only, Claude marketplace concept) require the
-  // site to resolve to the CMA bridge harness (resolveCmaHarness: anything but
-  // ew.coworker === 'true'). Computed in _reload() alongside the other ew.*
-  // flags.
+  // Marketplace/plugins are bridge-only: true only on the CMA harness (set in _reload()).
   _marketplaceAvailable = false;
 
   _agentsLoadInFlight = false;
@@ -253,6 +255,7 @@ class NxSkillsEditor extends LitElement {
     this._skills = {};
     this._skillStatuses = {};
     this._skillScopes = {};
+    this._skillsHarness = HARNESS_LEGACY;
     this._siteSkillDaIds = {};
     this._skillDescriptions = {};
     this._skillDisplayNames = {};
@@ -598,7 +601,10 @@ class NxSkillsEditor extends LitElement {
       this._builtinMcpServers = Array.isArray(snap.builtinMcpServers) ? snap.builtinMcpServers : [];
       this._mcpCma = typeof snap.mcpCma === 'boolean' ? snap.mcpCma : null;
       // The cached UI is live until _reload finishes: route its actions to this site's backend.
-      if (this._mcpCma !== null) setSkillsBackend({ cma: this._mcpCma });
+      // Cache stores only CMA vs not; _reload() resolves the real harness before any AO call.
+      if (this._mcpCma !== null) {
+        setSkillsBackend({ harness: this._mcpCma ? HARNESS_CMA : HARNESS_COWORKER });
+      }
       this._configuredMcpServers = snap.configuredMcpServers || {};
       this._configuredMcpServerHeaders = snap.configuredMcpServerHeaders || {};
       this._toolOverrides = snap.toolOverrides || {};
@@ -685,11 +691,12 @@ class NxSkillsEditor extends LitElement {
       // Flags live in the `flags` sheet, keyed `ew.*`, read merged across
       // ORG + SITE config (site overrides org), same as da-nx's getEWFlags -
       // a flag set only at the org level would otherwise be missed here
-      // while the chat still sees it. Same harness rule as da-nx: CMA unless
-      // ew.coworker === 'true'. It drives skills, MCPs and plugins/marketplace.
+      // while the chat still sees it.
       const ewFlags = await fetchEwFlags(this._org, this._site, configResult);
-      const cma = await resolveCmaHarness(ewFlags);
-      setSkillsBackend({ cma });
+      const harness = await resolveHarness(ewFlags);
+      setSkillsBackend({ harness });
+      this._skillsHarness = harness;
+      const cma = harness === HARNESS_CMA;
       this._marketplaceAvailable = cma;
 
       const permKey = `${this._org}/${this._site}`;
@@ -1192,6 +1199,10 @@ class NxSkillsEditor extends LitElement {
   }
 
   async _onSkillFileSelected(file) {
+    if (getSkillsHarness() === HARNESS_LEGACY) {
+      await this._createDaSkillFromFile(file);
+      return;
+    }
     this._isSaveBusy = true;
     const result = await uploadSkillFileToAo(file);
     this._isSaveBusy = false;
@@ -1204,6 +1215,21 @@ class NxSkillsEditor extends LitElement {
     this._isEditorOpen = false;
     await this._reload();
     this._setStatus('Skill uploaded');
+  }
+
+  // Legacy da-agent: an uploaded SKILL.md goes through the DA create path
+  // (same as the sheet/config skills manager), not AO personal skills.
+  async _createDaSkillFromFile(file) {
+    let body = '';
+    try { body = await file.text(); } catch { /* handled below */ }
+    const name = String(parseFrontmatter(body)?.fields?.name || '').trim()
+      || String(file?.name || '').replace(/\.md$/i, '');
+    this._clearForm();
+    this._isFormEdit = false;
+    this._formSkillId = name;
+    this._formSkillBody = body;
+    this._catalogTab = 'skills';
+    await this._onSaveSkill();
   }
 
   _openNewMcpEditor() {
@@ -1348,10 +1374,9 @@ class NxSkillsEditor extends LitElement {
     if (!await this._confirm('skill', id)) return;
     this._isSaveBusy = true;
 
-    // On the CMA/bridge path skills live in Managed Agents, not the
-    // .da config sheet — route to the same bridge delete the catalog card uses.
-    // AO-direct/da-agent config-sheet path below is unchanged.
-    if (isSkillsBackendCma()) {
+    // CMA: Managed Agents via the bridge. Coworker personal skills: AO
+    // overrides. Everything else (legacy da-agent, sheet-backed): DA.
+    if (this._isRemoteSkill(id)) {
       const result = await removePersonalSkillSource(id, this._skillIds[id]);
       this._isSaveBusy = false;
       if (!result.ok) {
@@ -1369,27 +1394,9 @@ class NxSkillsEditor extends LitElement {
       return;
     }
 
-    // Read existing content before deleting, so we can rollback if needed.
-    const { text: rollbackBody } = await readSkillMdFile(this._org, this._site, id);
-
-    const fileResult = await deleteSkillMdFile(this._org, this._site, id);
-    if (!fileResult.ok) {
-      this._setStatus('Failed to delete skill file', STATUS_TYPE.ERR);
-      this._isSaveBusy = false;
-      return;
-    }
-
-    const configResult = await deleteSkillFromConfig(this._org, this._site, id);
+    const ok = await this._deleteDaSkill(id);
     this._isSaveBusy = false;
-
-    if (!configResult.ok) {
-      // Rollback: re-create the .md file we just deleted
-      if (rollbackBody) {
-        writeSkillMdFile(this._org, this._site, id, rollbackBody).catch(() => {});
-      }
-      this._setStatus(configResult.error || 'Failed to delete skill from config', STATUS_TYPE.ERR);
-      return;
-    }
+    if (!ok) return;
 
     this._viewingSkillId = null;
     this._clearForm();
@@ -1397,10 +1404,50 @@ class NxSkillsEditor extends LitElement {
     await this._reload();
   }
 
+  _isRemoteSkill(id) {
+    const harness = getSkillsHarness();
+    if (harness === HARNESS_CMA) return true;
+    return harness === HARNESS_COWORKER && this._skillScopes[id] === AO_SCOPE_PERSONAL;
+  }
+
+  // Deletes .da/skills/<id>.md then the config row; restores the file if the row delete fails.
+  async _deleteDaSkill(id) {
+    const { text: rollbackBody } = await readSkillMdFile(this._org, this._site, id);
+
+    const fileResult = await deleteSkillMdFile(this._org, this._site, id);
+    if (!fileResult.ok) {
+      this._setStatus('Failed to delete skill file', STATUS_TYPE.ERR);
+      return false;
+    }
+
+    const configResult = await deleteSkillFromConfig(this._org, this._site, id);
+    if (!configResult.ok) {
+      if (rollbackBody) {
+        writeSkillMdFile(this._org, this._site, id, rollbackBody).catch(() => {});
+      }
+      this._setStatus(configResult.error || 'Failed to delete skill from config', STATUS_TYPE.ERR);
+      return false;
+    }
+    return true;
+  }
+
   async _onDeleteSkillById(id) {
-    if (this._skillScopes[id] !== AO_SCOPE_PERSONAL) return;
+    const legacy = getSkillsHarness() === HARNESS_LEGACY;
+    if (!legacy && this._skillScopes[id] !== AO_SCOPE_PERSONAL) return;
     if (!await this._confirm('skill', id)) return;
     this._isSaveBusy = true;
+
+    if (legacy) {
+      const ok = await this._deleteDaSkill(id);
+      this._isSaveBusy = false;
+      if (!ok) return;
+      this._viewingSkillId = null;
+      this._clearForm();
+      this._isEditorOpen = false;
+      await this._reload();
+      this._setStatus('Skill deleted');
+      return;
+    }
 
     const result = await removePersonalSkillSource(id, this._skillIds[id]);
     this._isSaveBusy = false;
@@ -2293,6 +2340,7 @@ class NxSkillsEditor extends LitElement {
     return {
       // ── state ──────────────────────────────────────────────────────────────
       canWrite: this._canWrite,
+      skillsHarness: this._skillsHarness,
       catalogTab: this._catalogTab,
       catalogFilter: this._catalogFilter,
       isChatOpen: this._isChatOpen,

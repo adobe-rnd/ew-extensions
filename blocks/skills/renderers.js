@@ -244,7 +244,8 @@ function renderSkillDetail(vm) {
     || extractTitle(body)
     || '';
   const isPersonal = vm.skillScopes[id] === AO_SCOPE_PERSONAL;
-  const readOnly = !isPersonal;
+  // Legacy da-agent skills are DA files, deletable by anyone with write access.
+  const readOnly = vm.skillsHarness === 'legacy' ? !vm.canWrite : !isPersonal;
 
   return html`
     <div class="skill-detail">
