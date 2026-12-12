@@ -15,6 +15,9 @@ import {
   removePersonalSkillSource,
   markSkillDeleted,
   setSkillsBackend,
+  setSkillsSite,
+  AO_SCOPE_SITE,
+  loadSiteSkillBody,
   isSkillsBackendCma,
   resolveCmaHarness,
   fetchMcpServersFromBridge,
@@ -67,7 +70,10 @@ import {
   FRESH_FORM_STATE,
   HIDDEN_TABS,
   LEGACY_NAV_ITEM_TYPES,
+  MCP_SCOPE_SITE,
   NAV_VIEW,
+  SITE_MCP_READ_ONLY,
+  SITE_SKILL_READ_ONLY,
   STATUS,
   STATUS_TYPE,
   TAB_AGENTS,
@@ -115,6 +121,7 @@ class NxSkillsEditor extends LitElement {
     _skills: { state: true },
     _skillStatuses: { state: true },
     _skillScopes: { state: true },
+    _siteSkillDaIds: { state: true },
     _skillDescriptions: { state: true },
     _skillDisplayNames: { state: true },
     _skillLineCounts: { state: true },
@@ -210,8 +217,8 @@ class NxSkillsEditor extends LitElement {
   _isApplyingHistory = false;
 
   // Marketplace/plugins (bridge-only, Claude marketplace concept) require the
-  // site to resolve to the CMA bridge harness (resolveCmaHarness: ew.coworker
-  // === 'cma' + entitlement). Computed in _reload() alongside the other ew.*
+  // site to resolve to the CMA bridge harness (resolveCmaHarness: anything but
+  // ew.coworker === 'true'). Computed in _reload() alongside the other ew.*
   // flags.
   _marketplaceAvailable = false;
 
@@ -246,6 +253,7 @@ class NxSkillsEditor extends LitElement {
     this._skills = {};
     this._skillStatuses = {};
     this._skillScopes = {};
+    this._siteSkillDaIds = {};
     this._skillDescriptions = {};
     this._skillDisplayNames = {};
     this._skillLineCounts = {};
@@ -430,6 +438,8 @@ class NxSkillsEditor extends LitElement {
     const key = `${this._org}/${this._site}`;
     if (key !== this._loadedKey) {
       this._loadedKey = key;
+      // Before the cached UI is restored, so actions on it can't carry the previous site.
+      setSkillsSite(this._org, this._site);
       this._memory = null;
       this._builtinMcpServers = [];
       this._mcpCma = null;
@@ -548,6 +558,7 @@ class NxSkillsEditor extends LitElement {
       skillDisplayNames: this._skillDisplayNames,
       skillLineCounts: this._skillLineCounts,
       skillIds: this._skillIds,
+      siteSkillDaIds: this._siteSkillDaIds,
       prompts: this._prompts,
       agentRows: this._agentRows,
       mcpRows: this._mcpRows,
@@ -580,11 +591,14 @@ class NxSkillsEditor extends LitElement {
       this._skillDisplayNames = snap.skillDisplayNames || {};
       this._skillLineCounts = snap.skillLineCounts || {};
       this._skillIds = snap.skillIds || {};
+      this._siteSkillDaIds = snap.siteSkillDaIds || {};
       this._prompts = Array.isArray(snap.prompts) ? snap.prompts : [];
       this._agentRows = Array.isArray(snap.agentRows) ? snap.agentRows : [];
       this._mcpRows = Array.isArray(snap.mcpRows) ? snap.mcpRows : [];
       this._builtinMcpServers = Array.isArray(snap.builtinMcpServers) ? snap.builtinMcpServers : [];
       this._mcpCma = typeof snap.mcpCma === 'boolean' ? snap.mcpCma : null;
+      // The cached UI is live until _reload finishes: route its actions to this site's backend.
+      if (this._mcpCma !== null) setSkillsBackend({ cma: this._mcpCma });
       this._configuredMcpServers = snap.configuredMcpServers || {};
       this._configuredMcpServerHeaders = snap.configuredMcpServerHeaders || {};
       this._toolOverrides = snap.toolOverrides || {};
@@ -658,6 +672,7 @@ class NxSkillsEditor extends LitElement {
 
   async _reload(options = {}) {
     if (!this._org || !this._site) return;
+    setSkillsSite(this._org, this._site);
     const {
       silent = false,
       showRefreshIndicator = false,
@@ -670,15 +685,11 @@ class NxSkillsEditor extends LitElement {
       // Flags live in the `flags` sheet, keyed `ew.*`, read merged across
       // ORG + SITE config (site overrides org), same as da-nx's getEWFlags -
       // a flag set only at the org level would otherwise be missed here
-      // while the chat still sees it. The harness rule matches da-nx's
-      // loadChat(): `ew.coworker === 'cma'` AND the IMS entitlement pre-check.
-      // It drives everything bridge-side: skills, MCPs, plugins/marketplace
-      // and the drawer chat component.
+      // while the chat still sees it. Same harness rule as da-nx: CMA unless
+      // ew.coworker === 'true'. It drives skills, MCPs and plugins/marketplace.
       const ewFlags = await fetchEwFlags(this._org, this._site, configResult);
       const cma = await resolveCmaHarness(ewFlags);
       setSkillsBackend({ cma });
-      // ew.coworker=cma already means Coworker-on-bridge, so CMA resolution is
-      // the marketplace gate on its own.
       this._marketplaceAvailable = cma;
 
       const permKey = `${this._org}/${this._site}`;
@@ -710,6 +721,7 @@ class NxSkillsEditor extends LitElement {
         this._skillDisplayNames = skillsResult.displayNames || {};
         this._skillLineCounts = skillsResult.lineCounts || {};
         this._skillIds = skillsResult.skillIds || {};
+        this._siteSkillDaIds = skillsResult.siteSkillDaIds || {};
         this._prompts = configResult.json?.prompts?.data || [];
         this._agentRows = configResult.agentRows || [];
         this._mcpRows = configResult.mcpRows || [];
@@ -880,6 +892,11 @@ class NxSkillsEditor extends LitElement {
       this._chatUtils ??= await import(url);
       const chat = await this._chatUtils.loadChat({ context: { org: this._org, site: this._site } });
       if (this._chatKey !== key) return;
+      // null: chat is switched off for this site (ew.disableChat).
+      if (!chat) {
+        this._chatEl = null;
+        return;
+      }
       if (this.chatAgentId) chat.setAttribute('agent-id', this.chatAgentId);
       this._chatEl = chat;
     } catch {
@@ -1258,14 +1275,12 @@ class NxSkillsEditor extends LitElement {
     this._isSaveBusy = true;
     this._statusMsg = '';
 
-    // CMA/bridge edit: persist as a new Managed Agents skill version, not the
-    // .da config sheet. Create-new on CMA goes through the upload flow.
-    if (this._isFormEdit && isSkillsBackendCma()) {
-      const result = await updateSkillOnAo(
-        this._skillIds[id],
-        body,
-        this._skillDisplayNames?.[id] || id,
-      );
+    // CMA: an edit is a new Managed Agents version, a create is an upload
+    // (e.g. a chat suggestion), never the .da config sheet.
+    if (isSkillsBackendCma()) {
+      const result = this._isFormEdit
+        ? await updateSkillOnAo(this._skillIds[id], body, this._skillDisplayNames?.[id] || id)
+        : await uploadSkillFileToAo(new File([body], 'SKILL.md', { type: 'text/markdown' }));
       if (!result.ok) {
         this._setStatus(result.error || 'Failed to save skill', STATUS_TYPE.ERR);
         this._isSaveBusy = false;
@@ -1283,6 +1298,9 @@ class NxSkillsEditor extends LitElement {
       return;
     }
 
+    // Edits: keep the previous body so a refused sheet write can't leave them split.
+    const previous = this._isFormEdit ? (await readSkillMdFile(this._org, this._site, id)).text : '';
+
     // Write the .md file first — if it fails we don't touch the config sheet.
     const fileResult = await writeSkillMdFile(this._org, this._site, id, body);
     if (!fileResult.ok) {
@@ -1293,9 +1311,10 @@ class NxSkillsEditor extends LitElement {
 
     const configResult = await upsertSkillInConfig(this._org, this._site, id, body, { status });
     if (!configResult.ok) {
-      // Rollback: the .md file was written but config failed — delete the orphan
-      // for new skills. Edits are safe to leave (file overwrote an existing body).
-      if (!this._isFormEdit) {
+      // Rollback so the file and the sheet don't disagree.
+      if (previous) {
+        writeSkillMdFile(this._org, this._site, id, previous).catch(() => {});
+      } else {
         deleteSkillMdFile(this._org, this._site, id).catch(() => {});
       }
       this._setStatus(configResult.error || 'Failed to save skill config', STATUS_TYPE.ERR);
@@ -1315,40 +1334,17 @@ class NxSkillsEditor extends LitElement {
     await this._reload();
   }
 
-  async _onChangeSkillStatus(skillId, newStatus) {
-    if (!skillId) return;
-    this._isSaveBusy = true;
-
-    const body = this._skills[skillId] || '';
-    if (!body.trim()) {
-      this._setStatus('Skill body is empty', STATUS_TYPE.ERR);
-      this._isSaveBusy = false;
-      return;
-    }
-
-    const { markdown: withFm } = ensureSkillFrontmatter(body, skillId, newStatus);
-    const fileResult = await writeSkillMdFile(this._org, this._site, skillId, withFm);
-    if (!fileResult.ok) {
-      this._setStatus('Failed to write skill file', STATUS_TYPE.ERR);
-      this._isSaveBusy = false;
-      return;
-    }
-
-    const configResult = await upsertSkillInConfig(this._org, this._site, skillId, withFm, { status: newStatus });
-    if (!configResult.ok) {
-      this._setStatus(configResult.error || 'Failed to update skill config', STATUS_TYPE.ERR);
-      this._isSaveBusy = false;
-      return;
-    }
-
-    this._setStatus(newStatus === STATUS.DRAFT ? 'Moved to draft' : 'Approved');
-    this._isSaveBusy = false;
-    await this._reload();
+  _isSiteSkill(id) {
+    return this._skillScopes[id] === AO_SCOPE_SITE;
   }
 
   async _onDeleteSkill() {
     const id = this._formSkillId.trim();
     if (!id) return;
+    if (this._isSiteSkill(id)) {
+      this._setStatus(SITE_SKILL_READ_ONLY, STATUS_TYPE.WARN);
+      return;
+    }
     if (!await this._confirm('skill', id)) return;
     this._isSaveBusy = true;
 
@@ -1456,9 +1452,15 @@ class NxSkillsEditor extends LitElement {
     this._ensureSkillBody(skillId);
   }
 
+  // Site skills come from DA (folder, then sheet); everything else from the bridge/AO.
+  _fetchSkillBody(id) {
+    if (this._isSiteSkill(id)) return loadSiteSkillBody(this._org, this._site, this._siteSkillDaIds[id]);
+    return fetchSkillFileResultFromAo(id, 'SKILL.md', this._skillIds[id]);
+  }
+
   async _ensureSkillBody(id) {
     if (!id || this._skills[id]) return;
-    const result = await fetchSkillFileResultFromAo(id, 'SKILL.md', this._skillIds[id]);
+    const result = await this._fetchSkillBody(id);
     const body = result?.content || '';
     if (body && this._viewingSkillId === id) {
       this._skills = { ...this._skills, [id]: body };
@@ -1480,7 +1482,7 @@ class NxSkillsEditor extends LitElement {
     let body = this._skills[id] || '';
     let loadError = false;
     if (!body) {
-      const result = await fetchSkillFileResultFromAo(id, 'SKILL.md', this._skillIds[id]);
+      const result = await this._fetchSkillBody(id);
       body = result.content || '';
       loadError = result.error;
       if (body) this._skills = { ...this._skills, [id]: body };
@@ -1652,6 +1654,11 @@ class NxSkillsEditor extends LitElement {
   }
 
   async _onEditSkill(skillId) {
+    if (this._isSiteSkill(skillId)) {
+      this._onViewSkill(skillId);
+      this._setStatus(SITE_SKILL_READ_ONLY, STATUS_TYPE.WARN);
+      return;
+    }
     this._editorTriggerSelector = this._captureTriggerSelector();
     const tab = this._catalogTab !== 'agents' ? 'skills' : 'agents';
     this._catalogTab = tab;
@@ -1881,6 +1888,10 @@ class NxSkillsEditor extends LitElement {
   async _onDeleteMcpDirect(row) {
     const key = String(row?.key || '').trim();
     if (!key) return;
+    if (this._isSiteMcpRow(row)) {
+      this._setStatus(SITE_MCP_READ_ONLY, STATUS_TYPE.WARN);
+      return;
+    }
     if (!await this._confirm('MCP server', key)) return;
     this._isSaveBusy = true;
     const result = await deleteMcpServer(this._org, this._site, key);
@@ -2050,7 +2061,19 @@ class NxSkillsEditor extends LitElement {
     this._viewingMcpServerId = null;
   }
 
+  // On CMA, the site's DA mcp-servers rows are read-only: changes there go to the bridge.
+  _isSiteMcpRow(row) {
+    if (this._mcpCma !== true || !row) return false;
+    if (row.scope === MCP_SCOPE_SITE) return true;
+    // A DA row reached without the list's tag (e.g. restored navigation).
+    return !row.scope && (this._mcpRows || []).some((r) => r.key === row.key);
+  }
+
   _onEditMcp(row) {
+    if (this._isSiteMcpRow(row)) {
+      this._setStatus(SITE_MCP_READ_ONLY, STATUS_TYPE.WARN);
+      return;
+    }
     this._editorTriggerSelector = this._captureTriggerSelector();
     // If this MCP already has dirty edits, restore them.
     const saved = this._dirtyForms.mcps;
@@ -2075,6 +2098,10 @@ class NxSkillsEditor extends LitElement {
 
   async _onToggleMcpEnabled(row) {
     if (!row?.key || skillRowStatus(row) !== STATUS.APPROVED) return;
+    if (this._isSiteMcpRow(row)) {
+      this._setStatus(SITE_MCP_READ_ONLY, STATUS_TYPE.WARN);
+      return;
+    }
     const key = String(row.key);
     const token = `mcp:${key}`;
     const nextEnabled = !skillRowEnabled(row);
@@ -2379,7 +2406,6 @@ class NxSkillsEditor extends LitElement {
       onMcpCardKeydown: (e, fn) => this._onMcpCardKeydown(e, fn),
       onViewSkill: (id) => this._onViewSkill(id),
       onEditSkill: (id) => this._onEditSkill(id),
-      onChangeSkillStatus: (id, status) => this._onChangeSkillStatus(id, status),
       onOpenSkillMdModal: () => this._openSkillMdModal(),
       onCloseSkillMdModal: () => this._closeSkillMdModal(),
       onDeleteSkillById: (id) => this._onDeleteSkillById(id),

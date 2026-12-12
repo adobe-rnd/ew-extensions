@@ -22,12 +22,14 @@ import {
   TAB_MEMORY,
   TAB_PROMPTS,
   TAB_SKILLS,
+  MCP_SCOPE_SITE,
 } from './constants.js';
 import { resolveEgovEmbedUrl } from './utils/egov-embed.js';
 import {
   isSensitiveHeaderName,
   skillRowStatus,
   AO_SCOPE_PERSONAL,
+  AO_SCOPE_SITE,
   DA_SKILLS_EDITOR_PROMPT_ADD_TO_CHAT,
   DA_SKILLS_LAB_PROMPT_ADD_TO_CHAT,
   mergeMarketplacePluginView,
@@ -180,6 +182,7 @@ function renderSkillCard(vm, id) {
       <p class="plugin-card-desc">${vm.skillDescriptions[id] || ''}</p>
       <footer class="plugin-card-meta">
         ${isPersonal ? html`<span class="plugin-card-badge is-personal">Personal</span>` : nothing}
+        ${vm.skillScopes[id] === AO_SCOPE_SITE ? html`<span class="plugin-card-badge">Site</span>` : nothing}
         ${usedBy.map((name) => html`<span class="plugin-card-count">⚡ ${name}</span>`)}
         ${lineCount ? html`<span class="plugin-card-count is-end" title="Line count">${lineCount} lines</span>` : nothing}
       </footer>
@@ -208,6 +211,7 @@ function renderSkillRow(vm, id) {
         <div class="catalog-row-title-line">
           <span class="catalog-row-name">${displayName}</span>
           ${isPersonal ? html`<span class="plugin-card-badge is-personal">Personal</span>` : nothing}
+          ${vm.skillScopes[id] === AO_SCOPE_SITE ? html`<span class="plugin-card-badge">Site</span>` : nothing}
           ${usedBy.length ? html`
             <span class="catalog-row-meta">⚡ ${usedBy[0]}${usedBy.length > 1 ? ` +${usedBy.length - 1}` : ''}</span>
           ` : nothing}
@@ -1372,10 +1376,11 @@ function mcpShared(vm, s, isBuiltin) {
   if (!isBuiltin) {
     if (s.scope === 'user') scopeLabel = 'Personal';
     else if (s.scope === 'org') scopeLabel = 'Org';
+    else if (s.scope === MCP_SCOPE_SITE) scopeLabel = 'Site';
     else scopeLabel = 'Custom';
   }
-  // Agent/preset built-ins are fixed; overrides and config rows are removable.
-  const canDelete = !isBuiltin;
+  // Built-ins and the site's DA servers on CMA are fixed; overrides and config rows are removable.
+  const canDelete = !isBuiltin && s.scope !== MCP_SCOPE_SITE;
   const isSelected = viewTools
     ? vm.viewingMcpServerId === key && !vm.editingMcpKey
     : vm.isEditorOpen && (vm.editingMcpKey === key || vm.viewingMcpServerId === key);
@@ -1490,7 +1495,11 @@ export function renderMcpsCatalog(vm) {
       }))
     : [];
 
-  let custom = [...overrideRows, ...vm.mcpRows].filter((row) => filterPasses(skillRowStatus(row)));
+  // On CMA the DA sheet rows are the site's servers: listed, but read-only.
+  const sheetRows = hasBridge
+    ? vm.mcpRows.map((row) => ({ ...row, scope: MCP_SCOPE_SITE }))
+    : vm.mcpRows;
+  let custom = [...overrideRows, ...sheetRows].filter((row) => filterPasses(skillRowStatus(row)));
   if (searchQuery) {
     custom = custom.filter((row) => {
       const key = (row.key || '').toLowerCase();

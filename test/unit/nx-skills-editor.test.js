@@ -12,15 +12,13 @@
 import { expect } from '@esm-bundle/chai';
 import '../../blocks/skills/nx-skills-editor.js';
 import { renderChatDrawer, renderMarketplacePluginDetail, renderMcpsCatalog } from '../../blocks/skills/renderers.js';
-import { setSkillsBackend } from '../../blocks/skills/skills-editor-api.js';
+import { setSkillsBackend, setSkillsSite, getSkillsSite } from '../../blocks/skills/skills-editor-api.js';
 import { initAuth } from '../../blocks/skills/utils/da-fetch.js';
 
 /**
- * Component-level guard for CMA harness detection: `ew.coworker === 'cma'` (org
- * or site level) + IMS entitlement must flip the editor to the bridge - skills,
- * the AEM MCP server and the drawer chat - matching da-nx's loadChat(). The
- * old `ew.altHarness` activation-key flag is gone (#192); it must NOT select
- * the bridge anymore.
+ * Component-level guard for harness detection: every site uses the CMA bridge
+ * (skills, the AEM MCP server) unless `ew.coworker === 'true'` (Coworker on
+ * AO), matching da-nx. da-agent is retired; there is no entitlement gate.
  *
  * Drives the real `_reload()` with fetch + IMS stubbed, asserting that the
  * editor flips to the bridge and populates BOTH skills and the AEM MCP server.
@@ -120,46 +118,164 @@ describe('NxSkillsEditor._reload — CMA harness detection', () => {
     expect(calls.some((c) => c.u.includes('/api/v1/mcp-servers'))).to.be.true;
   });
 
-  it('stays on the AO path when ew.coworker=cma is set but the org is not entitled', async () => {
+  const BRIDGE = 'claudebridge';
+  const AO = 'agent-orchestrator';
+
+  it('uses the bridge even when the org is not entitled (da-agent is retired)', async () => {
     stubIms({ entitled: false });
     const calls = stubFetch({ orgFlags: [], siteFlags: [{ key: 'ew.coworker', value: 'cma' }] });
     const el = makeEditor('ew-not-entitled', 'site-1b');
 
     await el._reload();
 
-    expect(el._builtinMcpServers).to.deep.equal([]);
-    expect(calls.some((c) => c.u.includes('/api/v1/mcp-servers'))).to.be.false;
+    expect(el._mcpCma).to.equal(true);
+    expect(calls.some((c) => c.u.includes(BRIDGE))).to.be.true;
+    expect(calls.some((c) => c.u.includes(AO))).to.be.false;
   });
 
-  it('ew.coworker=true (Coworker, not CMA) does NOT select the bridge', async () => {
+  it('ew.coworker=true selects Coworker (AO), never the bridge', async () => {
     const calls = stubFetch({ orgFlags: [], siteFlags: [{ key: 'ew.coworker', value: 'true' }] });
     const el = makeEditor('ew-coworker-true', 'site-1c');
 
     await el._reload();
 
-    expect(calls.some((c) => c.u.includes('/api/v1/mcp-servers'))).to.be.false;
-  });
-
-  it('a legacy ew.altHarness value does NOT select the bridge (#192 - the flag is gone)', async () => {
-    const calls = stubFetch({ orgFlags: [{ key: 'ew.altHarness', value: 'cma-key' }], siteFlags: [] });
-    const el = makeEditor('ew-legacy-flagged', 'site-1d');
-
-    await el._reload();
-
-    expect(el._builtinMcpServers).to.deep.equal([]);
-    expect(calls.some((c) => c.u.includes('/api/v1/mcp-servers'))).to.be.false;
-  });
-
-  it('stays on the AO/da-agent path (no bridge calls) when no CMA flag anywhere', async () => {
-    const calls = stubFetch({ orgFlags: [], siteFlags: [] });
-    const el = makeEditor('ew-unflagged', 'site-2');
-
-    await el._reload();
-
-    // No bridge traffic and no bridge-sourced MCP servers on the AO path.
-    expect(el._builtinMcpServers).to.deep.equal([]);
     expect(el._mcpCma).to.equal(false);
-    expect(calls.some((c) => c.u.includes('/api/v1/mcp-servers'))).to.be.false;
+    expect(calls.some((c) => c.u.includes(AO))).to.be.true;
+    expect(calls.some((c) => c.u.includes(BRIDGE))).to.be.false;
+  });
+
+  for (const [label, flags] of [
+    ['no flag anywhere', []],
+    ['ew.coworker=false', [{ key: 'ew.coworker', value: 'false' }]],
+    ['a stale ew.altHarness flag', [{ key: 'ew.altHarness', value: 'cma-key' }]],
+  ]) {
+    it(`uses the bridge, never AO, with ${label}`, async () => {
+      const calls = stubFetch({ orgFlags: [], siteFlags: flags });
+      const el = makeEditor('ew-default', `site-${label.length}`);
+
+      await el._reload();
+
+      expect(el._mcpCma).to.equal(true);
+      expect(calls.some((c) => c.u.includes(BRIDGE))).to.be.true;
+      expect(calls.some((c) => c.u.includes(AO))).to.be.false;
+    });
+  }
+
+  it('switching to a cached site points actions at the new site before its reload finishes', async () => {
+    stubFetch();
+    const el = makeEditor('ew-switch', 'site-a');
+    await el.updated(new Map());
+    expect(getSkillsSite()).to.equal('ew-switch/site-a');
+
+    // Site B was visited before (snapshot), and its config fetch hangs.
+    sessionStorage.setItem('da-skills-editor-data:ew-switch/site-b', JSON.stringify({ skills: {}, mcpCma: true }));
+    window.fetch = () => new Promise(() => {});
+    el._hash = { value: { org: 'ew-switch', site: 'site-b' } };
+    el.updated(new Map());
+    await Promise.resolve();
+    expect(getSkillsSite()).to.equal('ew-switch/site-b');
+    sessionStorage.removeItem('da-skills-editor-data:ew-switch/site-b');
+    setSkillsSite(null, null);
+  });
+
+  it('CMA: creating a skill from the form (e.g. a chat suggestion) uploads it to the bridge, never DA', async () => {
+    const calls = stubFetch({ orgFlags: [], siteFlags: [] });
+    const el = makeEditor('ew-cma-create', 'site-create');
+    await el._reload();
+    el._setStatus = (msg, type) => { el._lastStatus = { msg, type }; };
+    el._formSkillId = 'brand-voice';
+    el._formSkillBody = '---\nname: brand-voice\ndescription: d\n---\n# Brand voice';
+    el._isFormEdit = false;
+    const before = calls.length;
+    await el._onSaveSkill('draft');
+    const after = calls.slice(before);
+    expect(after.some((c) => c.method === 'POST' && c.u.includes(BRIDGE) && c.u.includes('/api/v1/skills'))).to.be.true;
+    expect(after.some((c) => c.u.includes('/source/') && c.method === 'PUT')).to.be.false;
+    expect(after.some((c) => c.u.includes('/config/') && c.method === 'POST')).to.be.false;
+  });
+
+  it('CMA: the site\'s DA MCP servers are read-only (edit and delete stop with a message)', async () => {
+    const calls = stubFetch({ orgFlags: [], siteFlags: [] });
+    const el = makeEditor('ew-cma-mcp', 'site-mcp');
+    await el._reload();
+    el._setStatus = (msg, type) => { el._lastStatus = { msg, type }; };
+    el._confirm = async () => true;
+    el._mcpRows = [{ key: 'site-srv', url: 'https://site.example/mcp' }];
+    const before = calls.length;
+    el._onEditMcp({ key: 'site-srv', url: 'https://site.example/mcp', scope: 'site' });
+    await el._onDeleteMcpDirect({ key: 'site-srv', scope: 'site' });
+    el._onEditMcp({ key: 'site-srv', url: 'https://site.example/mcp' });
+    expect(el._editingMcpKey).to.not.equal('site-srv');
+    expect(calls.slice(before).some((c) => c.method === 'PUT' || c.method === 'POST' || c.method === 'DELETE')).to.be.false;
+    expect(el._lastStatus.msg).to.match(/Site MCP servers/);
+  });
+
+  it('Coworker site: a refused sheet write on an edit puts the previous SKILL.md back', async () => {
+    stubFetch({ orgFlags: [], siteFlags: [{ key: 'ew.coworker', value: 'true' }] });
+    // Unique org: a retried test must not reuse the cached config of the first attempt.
+    const el = makeEditor(`ew-cw-edit-${Date.now()}`, 'site-edit');
+    await el._reload();
+    el._setStatus = (msg, type) => { el._lastStatus = { msg, type }; };
+    const puts = [];
+    window.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      const method = opts.method || 'GET';
+      if (u.endsWith('/.da/skills/brand.md') && method === 'GET') return { ok: true, status: 200, text: async () => '# Old body' };
+      if (u.endsWith('/.da/skills/brand.md') && method === 'PUT') {
+        puts.push(await opts.body.get('data').text());
+        return { ok: true, status: 200 };
+      }
+      // Unrecognizable config: the guarded sheet write refuses it.
+      if (u.includes('/config/')) return { ok: true, status: 200, headers: new Headers(), json: async () => ({}), text: async () => '{}' };
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({}), text: async () => '' };
+    };
+    el._formSkillId = 'brand';
+    el._formSkillBody = '---\nname: brand\ndescription: d\n---\n# New body';
+    el._isFormEdit = true;
+    await el._onSaveSkill('approved');
+    // The restore write is fire-and-forget: wait for it.
+    for (let i = 0; i < 50 && puts.length < 2; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => { setTimeout(resolve, 10); });
+    }
+    expect(puts).to.have.length(2);
+    expect(puts[0]).to.include('# New body');
+    expect(puts[1]).to.equal('# Old body');
+    expect(el._lastStatus.type).to.equal('err');
+  });
+
+  it('site skills are read-only: delete and edit never reach the bridge', async () => {
+    const calls = stubFetch();
+    const el = makeEditor('ew-site-ro', 'site-ro');
+    el._setStatus = (msg, type) => { el._lastStatus = { msg, type }; };
+    el._confirm = async () => true;
+    el._captureTriggerSelector = () => null;
+    el._skillScopes = { 'site:brand': 'site' };
+    el._skills = { 'site:brand': '# Brand' };
+    el._formSkillId = 'site:brand';
+    const before = calls.length;
+    await el._onDeleteSkill();
+    await el._onEditSkill('site:brand');
+    expect(calls.slice(before).some((c) => c.method === 'DELETE' || c.method === 'PUT')).to.be.false;
+    expect(el._lastStatus.msg).to.match(/Site skills/);
+    expect(el._viewingSkillId).to.equal('site:brand');
+  });
+
+  it('a folder-based site skill with no body in the list loads its SKILL.md from DA, not the bridge', async () => {
+    const calls = stubFetch();
+    const el = makeEditor('ew-site-body', 'site-body');
+    el._skillScopes = { 'site:seo': 'site' };
+    el._siteSkillDaIds = { 'site:seo': 'seo' };
+    el._skills = {};
+    el._viewingSkillId = 'site:seo';
+    window.fetch = async (url, opts = {}) => {
+      calls.push({ u: String(url), method: opts.method || 'GET' });
+      if (String(url).includes('/.da/skills/seo/skill.md')) return { ok: true, status: 200, text: async () => '# SEO from folder' };
+      return { ok: false, status: 404, headers: new Headers(), json: async () => ({}), text: async () => '' };
+    };
+    await el._ensureSkillBody('site:seo');
+    expect(el._skills['site:seo']).to.equal('# SEO from folder');
+    expect(calls.some((c) => c.u.includes('claudebridge'))).to.be.false;
   });
 
 });
@@ -188,6 +304,17 @@ describe('NxSkillsEditor — chat via da-nx loadChat()', () => {
     el.chatAgentId = 'skills-engineer';
     return el;
   }
+
+  it('mounts nothing when loadChat() returns null (chat switched off for the site)', async () => {
+    const offUrl = `data:text/javascript,${encodeURIComponent('export async function loadChat() { return null; }')}`;
+    const el = document.createElement('nx-skills-editor');
+    el._hash = { value: { org: 'org-off', site: 'site-off' } };
+    el.chatUtilsUrl = offUrl;
+    el._setStatus = (msg, type) => { el._lastStatus = { msg, type }; };
+    await el._ensureChatLoaded();
+    expect(el._chatEl).to.equal(null);
+    expect(el._lastStatus).to.be.undefined;
+  });
 
   it('mounts the element loadChat() returns, with the org/site context and agent id', async () => {
     const el = makeEditor('org-a', 'site-a');
@@ -463,6 +590,16 @@ describe('renderMcpsCatalog — presets vs bridge list', () => {
     const empty = flatten(renderMcpsCatalog(vm({ mcpCma: true, builtinMcpServers: [] })));
     expect(empty).to.include('Connected (0)');
     expect(empty).to.not.include('da-tools');
+  });
+
+  it('CMA: the site\'s DA sheet servers are listed as "Site", with no delete button', () => {
+    const row = { key: 'site-srv', url: 'https://site.example/mcp' };
+    const out = flatten(renderMcpsCatalog(vm({ mcpCma: true, mcpRows: [row] })));
+    expect(out).to.include('site-srv');
+    expect(out).to.include('Site');
+    expect(out).to.not.include('mcp-delete-btn');
+    const legacy = flatten(renderMcpsCatalog(vm({ mcpCma: false, mcpRows: [row] })));
+    expect(legacy).to.include('mcp-delete-btn');
   });
 
   it('not CMA: renders the da-agent presets', () => {
