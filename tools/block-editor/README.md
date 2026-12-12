@@ -104,6 +104,9 @@ Inline formatting and links do not need additional labels. For blockquotes,
 label the text blocks inside the quote rather than the wrapper. Empty spacer
 paragraphs around image-only content do not need labels.
 
+Images inserted from AEM Assets as link-images (a link to the asset URL edited
+as an image, with its alt text in the link title) count as images.
+
 Use **IGNORE** as a label to hide a field while keeping its position. For example,
 in a key/value row containing `Color` and `Green`, label the key cell `IGNORE`
 and the value cell `Color`. Do not remove the hidden field's position from the
@@ -166,6 +169,13 @@ to another block updates the sidebar, and moving outside all blocks clears it.
 Image uploads are stored with a unique filename in the document's media folder,
 so replacing an image does not overwrite an asset used elsewhere. Existing alt
 text and enclosing links are preserved. AEM Assets browsing is not supported.
+
+AEM Assets and Dynamic Media images stored as link-images show a preview from
+their asset URL. **Replace image** on a linked AEM Assets image uploads the
+chosen file and replaces the link with a regular image, keeping its alt text, so
+the image is no longer delivered from AEM Assets; a short note under the button
+says so. Choosing an AEM asset from the
+sidebar is not supported yet.
 
 There is no separate sidebar save step. Changes enter the live editor and follow
 its normal autosave; a successful sidebar update is not a separate confirmation

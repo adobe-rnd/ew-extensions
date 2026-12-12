@@ -919,9 +919,11 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
                 ?disabled=${disabled} @change=${this._uploadImage}>
               <button type="button" class="nx-form-btn-secondary"
                 aria-label=${`Replace ${field.label || 'image'}`}
+                aria-describedby=${field.linkImage ? `ew-block-field-${field.key}-note` : nothing}
                 ?disabled=${disabled} @click=${(event) => this._chooseImage(field, event)}>
                 Replace image
               </button>
+              ${field.linkImage ? html`<p id=${`ew-block-field-${field.key}-note`} class="ew-block-field-note">Uploads a copy. It won't be delivered from AEM Assets.</p>` : nothing}
             ` : control}
             ${field.error ? html`<span class="nx-input-error-msg" role="alert">${field.error}</span>` : nothing}
           </div>`;
