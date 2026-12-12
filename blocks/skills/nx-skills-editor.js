@@ -124,6 +124,7 @@ class NxSkillsEditor extends LitElement {
     _plugins: { state: true },
     _marketplaceCatalog: { state: true },
     _marketplaceCatalogError: { state: true },
+    _marketplaceFailedSources: { state: true },
     _marketplaceSources: { state: true },
     _marketplaceSourceInput: { state: true },
     _marketplaceSourceBusy: { state: true },
@@ -255,6 +256,7 @@ class NxSkillsEditor extends LitElement {
     this._plugins = [];
     this._marketplaceCatalog = [];
     this._marketplaceCatalogError = false;
+    this._marketplaceFailedSources = [];
     this._marketplaceSources = [];
     this._marketplaceSourceInput = '';
     this._marketplaceSourceBusy = false;
@@ -783,6 +785,7 @@ class NxSkillsEditor extends LitElement {
         this._plugins = installed;
         this._marketplaceCatalog = catalog.entries;
         this._marketplaceCatalogError = catalog.hadError;
+        this._marketplaceFailedSources = catalog.failedSources || [];
         this._saveDataSnapshot();
       }
     } catch {
@@ -1979,6 +1982,7 @@ class NxSkillsEditor extends LitElement {
       this._marketplaceSources = sources;
       this._marketplaceCatalog = catalog.entries;
       this._marketplaceCatalogError = catalog.hadError;
+      this._marketplaceFailedSources = catalog.failedSources || [];
     } catch {
       if (`${this._org}/${this._site}` === loadKey) this._marketplaceCatalogError = true;
     }
@@ -2000,7 +2004,11 @@ class NxSkillsEditor extends LitElement {
       return;
     }
     this._marketplaceSourceInput = '';
-    this._setStatus(`${input} added to Marketplace`);
+    if (result.warning) {
+      this._setStatus(result.warning, STATUS_TYPE.WARN);
+    } else {
+      this._setStatus(`${input} added to Marketplace`);
+    }
     await this._reloadMarketplace();
   }
 
@@ -2293,6 +2301,7 @@ class NxSkillsEditor extends LitElement {
       plugins: this._plugins,
       marketplaceCatalog: this._marketplaceCatalog,
       marketplaceCatalogError: this._marketplaceCatalogError,
+      marketplaceFailedSources: this._marketplaceFailedSources,
       marketplaceSources: this._marketplaceSources,
       marketplaceSourceInput: this._marketplaceSourceInput,
       marketplaceSourceBusy: this._marketplaceSourceBusy,

@@ -385,6 +385,17 @@
 
 .marketplace-source-chip.is-builtin { color: var(--s2-gray-700); }
 
+.marketplace-source-chip.is-failed {
+  background: light-dark(var(--s2-red-100, #fde8e8), var(--s2-red-200, #4d1f1f));
+  color: light-dark(var(--s2-red-900), var(--s2-red-200));
+}
+
+.marketplace-source-error-badge {
+  cursor: help;
+  font-size: var(--s2-body-size-s);
+  line-height: 1;
+}
+
 .marketplace-source-badge {
   font-weight: 600;
   letter-spacing: 0.03em;

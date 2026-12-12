@@ -762,6 +762,21 @@ describe('AO / bridge backend switch', () => {
       expect(entries).to.deep.equal([]);
     });
 
+    it('fetchMarketplaceCatalog reports WHICH source(s) failed via failedSources, not just a boolean', async () => {
+      __resetMarketplaceCatalogCacheForTests();
+      trackFetch((url) => {
+        if (String(url).includes('acme/good')) {
+          return { ok: true, json: async () => ({ plugins: [{ name: 'ok-plugin' }] }) };
+        }
+        return { ok: false, status: 404 };
+      });
+      const { failedSources } = await fetchMarketplaceCatalog([
+        { owner: 'acme', repo: 'good' },
+        { owner: 'acme', repo: 'private-or-missing' },
+      ]);
+      expect(failedSources).to.deep.equal([{ owner: 'acme', repo: 'private-or-missing' }]);
+    });
+
     it('fetchMarketplaceCatalog falls back to the master branch when main 404s', async () => {
       __resetMarketplaceCatalogCacheForTests();
       const urls = [];
@@ -924,6 +939,20 @@ describe('AO / bridge backend switch', () => {
       const saved = JSON.parse(postCall.opts.body.get('config'));
       expect(saved['marketplace-sources'].data).to.deep.equal([{ source: 'acme/plugins' }]);
       expect(saved.flags.data).to.deep.equal([{ key: 'ew.coworker', value: 'cma' }]);
+    });
+
+    it('addMarketplaceSource still registers but returns a warning when the repo is unreachable (private/missing/typo)', async () => {
+      __resetMarketplaceCatalogCacheForTests();
+      trackFetch((url, opts) => {
+        if (String(url).includes('raw.githubusercontent.com')) return { ok: false, status: 404 };
+        return okCfg({
+          total: 1, limit: 1, offset: 0, data: [{ key: 'ew.coworker', value: 'cma' }], ':sheetname': 'flags', ':type': 'sheet',
+        }, true);
+      });
+      const result = await addMarketplaceSource('org-mkt', 'site-add-unreachable', 'acme/private-repo');
+      expect(result.ok).to.be.true; // registration itself still succeeds
+      expect(result.warning).to.match(/could not be read/i);
+      expect(result.warning).to.include('acme/private-repo');
     });
 
     it('removeMarketplaceSource rejects a caller without config-write (no config write performed)', async () => {
