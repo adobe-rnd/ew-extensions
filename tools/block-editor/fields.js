@@ -4,6 +4,34 @@ export const normalizeForSlashMenu = (value) => value?.toLowerCase().trim().repl
 export const targetKey = (target) => JSON.stringify(target);
 export const sameTarget = (a, b) => !!a && !!b && a.attribute === b.attribute && a.index === b.index;
 
+const absoluteUrl = (value) => {
+  if (!/^https?:\/\//i.test(value)) return null;
+  try { return new URL(value); } catch { return null; }
+};
+const urlPath = (url) => `${url.pathname}${url.search}${url.hash}`;
+const aemSite = (url) => url.hostname.match(/^([^.]+--[^.]+--[^.]+)\.aem\.(?:page|live)$/i)?.[1].toLowerCase();
+
+export function isSameUrl(text, href) {
+  const value = (text ?? '').trim();
+  const link = (href ?? '').trim();
+  if (!value || !link) return false;
+  if (value === link) return true;
+  const textUrl = absoluteUrl(value);
+  if (!textUrl) return false;
+  if (/^\/(?!\/)/.test(link)) return urlPath(textUrl) === link;
+  const hrefUrl = absoluteUrl(link);
+  if (!hrefUrl || urlPath(textUrl) !== urlPath(hrefUrl)) return false;
+  const site = aemSite(textUrl);
+  return textUrl.host === hrefUrl.host || (!!site && site === aemSite(hrefUrl));
+}
+
+export function urlName(href) {
+  let url;
+  try { url = new URL(href, 'https://example.invalid/'); } catch { return ''; }
+  const segment = url.pathname.split('/').filter(Boolean).pop() || '';
+  try { return decodeURIComponent(segment); } catch { return segment; }
+}
+
 export function matchFieldCount(fields, count) {
   if (fields.length === count) return fields;
   const content = fields.filter((field) => field.type !== 'text' || field.value);

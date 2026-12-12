@@ -9,6 +9,7 @@ import { createImagePreviews } from './image-preview.js';
 import {
   normalizeBlockName, buildBlockFieldDefinitions, resolveBlockFields,
   processBlockOptions, normalizeForSlashMenu, sameTarget, blockFieldStructure, EditorSession,
+  isSameUrl, urlName,
 } from './fields.js';
 import {
   configureLibrary, loadBlockLibrary, loadBlockOptions, resetBlockLibraryCache,
@@ -216,8 +217,15 @@ export class EwBlockProperties extends LitElement {
     this._apply(target, { type: 'changeList', target: field.target, from, to: to ?? null });
   }
 
+  _linkText(field, value) {
+    return value.trim() ? value : this._session.value(field, 'href');
+  }
+
   _renderTextField(field, disabled) {
     const id = `ew-block-field-${field.key}`;
+    const link = field.href !== undefined;
+    const toValue = (value) => (link ? this._linkText(field, value) : value);
+    const placeholder = link ? 'Link text' : nothing;
     let control;
     if (field.values?.length) {
       control = html`
@@ -233,28 +241,37 @@ export class EwBlockProperties extends LitElement {
     } else if (field.multiline) {
       control = html`
         <textarea id=${id} class="nx-input ew-block-textarea" rows="4" .value=${this._session.value(field, 'value')}
+          placeholder=${placeholder}
           ?readonly=${disabled || field.readOnly}
           @focus=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
           @input=${(e) => this._session.draft(field, 'value', e.target.value)}
-          @blur=${(e) => this._commitText(field, e.target.value)}></textarea>`;
+          @blur=${(e) => this._commitText(field, toValue(e.target.value))}></textarea>`;
     } else {
       control = html`<input id=${id} class="nx-input" type="text" .value=${this._session.value(field, 'value')}
+        placeholder=${placeholder}
         ?readonly=${disabled || field.readOnly}
         @focus=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
         @input=${(e) => this._session.draft(field, 'value', e.target.value)}
-        @blur=${(e) => this._commitText(field, e.target.value)}>`;
+        @blur=${(e) => this._commitText(field, toValue(e.target.value))}>`;
+    }
+    if (!link) {
+      return html`
+      <label for=${id}>${field.label}</label>
+      ${control}`;
     }
     return html`
-      <label for=${id}>${field.label}</label>
-      ${control}
-      ${field.href !== undefined ? html`
-        <label for="${id}-url">URL</label>
-        <input id="${id}-url" class="nx-input" type="url" .value=${this._session.value(field, 'href')}
+      <div class="ew-block-link" role="group" aria-labelledby="${id}-label">
+        <span id="${id}-label" class="ew-block-link-label">${field.label}</span>
+        <label for="${id}-url" class="ew-block-link-sublabel">URL</label>
+        <input id="${id}-url" class="nx-input" type="url" placeholder="https://…"
+          .value=${this._session.value(field, 'href')}
           ?readonly=${disabled || field.readOnly}
           @focus=${() => this._session.draft(field, 'href', this._session.value(field, 'href'))}
           @input=${(e) => this._session.draft(field, 'href', e.target.value)}
           @blur=${(e) => this._commitLink(field, e.target.value)}>
-      ` : nothing}`;
+        <label for=${id} class="ew-block-link-sublabel">Display text</label>
+        ${control}
+      </div>`;
   }
 
   _renderListField(field, disabled) {
@@ -521,8 +538,9 @@ export class EwBlockProperties extends LitElement {
 
   _renderItemPreview(index) {
     const content = [];
-    const addText = (text) => {
-      const value = text.replace(/\s+/g, ' ').trim();
+    const addText = (field) => {
+      const value = (isSameUrl(field.value, field.href) ? urlName(field.href) || field.value : field.value)
+        .replace(/\s+/g, ' ').trim();
       if (value) {
         content.push(html`<span class="ew-block-item-text">${Array.from(value).slice(0, MAX_ITEM_TEXT_LENGTH).join('')}</span>`);
       }
@@ -535,8 +553,8 @@ export class EwBlockProperties extends LitElement {
     };
     this._itemTable.rows[index].cells.flatMap((cell) => cell.fields).forEach((field) => {
       if (field.type === 'image') addImage(field);
-      else if (field.type === 'list') field.items.forEach((item) => addText(item.value));
-      else addText(field.value);
+      else if (field.type === 'list') field.items.forEach(addText);
+      else addText(field);
     });
     return content.length ? content.map((item, itemIndex) => html`
       ${itemIndex ? html`<span class="ew-block-item-separator" aria-hidden="true"></span>` : nothing}
