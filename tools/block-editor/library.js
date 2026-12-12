@@ -1,4 +1,4 @@
-import { config as libraryConfig } from './config.js';
+import { config as libraryConfig, ADMIN_URLS } from './config.js';
 import {
   normalizeBlockName, normalizeVariant, isMultiBlockConfigured,
   buildBlockFieldDefinitions, resolveBlockFields, blockFieldStructure,
@@ -42,11 +42,87 @@ export function getBlockTableHtml(block) {
   return table;
 }
 
-export function parseVariants(source, path) {
+const CONTENT_ORIGINS = ['https://content.da.live', 'https://stage-content.da.live'];
+const AEM_HOST = /^([^.]+)\.(?:aem|hlx)\.(?:page|live)$/;
+
+const isDaContent = (url) => {
+  try { return CONTENT_ORIGINS.includes(new URL(url).origin); } catch { return false; }
+};
+
+const isAdmin = (url) => {
+  try { return new URL(url).origin === libraryConfig.admin; } catch { return false; }
+};
+
+function daSource(org, site, path, search, contentOrigin, fallback) {
+  const owner = `${org.toLowerCase()}/${site.toLowerCase()}`;
+  let file = path.replace(/\.plain\.html$/i, '.html');
+  if (!/\.[^/]+$/.test(file)) file += '.html';
+  const origin = contentOrigin
+    || (libraryConfig.admin === ADMIN_URLS.stage ? CONTENT_ORIGINS[1] : CONTENT_ORIGINS[0]);
+  return {
+    url: `${libraryConfig.admin}/source/${owner}${file}${search}`,
+    contentUrl: `${origin}/${owner}${file}${search}`,
+    authenticated: true,
+    fallback,
+  };
+}
+
+export function toLibrarySource(input, { org, site } = {}) {
+  const value = input.trim();
+  const direct = { url: value, contentUrl: value, authenticated: false, fallback: null };
+  if (value.startsWith('/') && !value.startsWith('//')) {
+    if (libraryConfig.ref === 'local') return { ...direct, url: `${libraryConfig.live}${value}`, contentUrl: `${libraryConfig.live}${value}` };
+    const { pathname, search } = new URL(value, 'https://localhost');
+    const host = `${libraryConfig.ref}--${site}--${org}`.toLowerCase();
+    return daSource(org, site, pathname, search, null, `https://${host}.aem.live${value}`);
+  }
+  let url;
+  try { url = new URL(value); } catch {
+    try {
+      const resolved = new URL(value, window.location.href).href;
+      return { ...direct, url: resolved, contentUrl: resolved };
+    } catch { return direct; }
+  }
+  if (url.protocol !== 'https:' || url.port) return direct;
+  const segments = url.pathname.split('/');
+  const owned = (offset, contentOrigin, fallback) => {
+    const [owner, repo, ...rest] = segments.slice(offset);
+    return owner && repo ? daSource(owner, repo, `/${rest.join('/')}`, url.search, contentOrigin, fallback) : direct;
+  };
+  if (CONTENT_ORIGINS.includes(url.origin)) return owned(1, url.origin, value);
+  if ([libraryConfig.admin, ...Object.values(ADMIN_URLS)].includes(url.origin) && segments[1] === 'source') {
+    return owned(2, null, null);
+  }
+  const [, branch] = url.hostname.match(AEM_HOST) || [];
+  const [ref, hostSite, hostOrg, ...extra] = branch?.split('--') || [];
+  if (!ref || !hostSite || !hostOrg || extra.length) return direct;
+  return daSource(hostOrg, hostSite, url.pathname, url.search, null, value);
+}
+
+function resolveDaImage(image, src, path, daRoot, { org, site } = {}) {
+  const base = new URL(path);
+  const host = image.dataset.daImgHost;
+  if (CONTENT_ORIGINS.includes(`https://${host}`)) base.href = `https://${host}${base.pathname}${base.search}`;
+  const [, sourceOrg, sourceSite] = daRoot.split('/');
+  if (/^\/(?!\/)/.test(src)) {
+    image.src = new URL(src.startsWith(`${daRoot}/`) ? src : `${daRoot}${src}`, base).href;
+  } else if (src.startsWith('./media_')) {
+    const sameSite = org?.toLowerCase() === sourceOrg.toLowerCase() && site?.toLowerCase() === sourceSite.toLowerCase();
+    if (!sameSite) image.src = `https://${libraryConfig.ref.toLowerCase()}--${sourceSite}--${sourceOrg}.aem.page/${src.slice(2)}`;
+  } else image.src = new URL(src, base).href;
+}
+
+export function parseVariants(source, path, context) {
   const doc = new DOMParser().parseFromString(source, 'text/html');
+  const daRoot = isDaContent(path) ? new URL(path).pathname.split('/').slice(0, 3).join('/') : null;
   doc.querySelectorAll('img').forEach((image) => {
-    if (image.getAttribute('src')?.startsWith('./')) {
-      try { image.src = new URL(image.getAttribute('src').slice(2), `${new URL(path).origin}/`).href; } catch { /* relative source */ }
+    const src = image.getAttribute('src');
+    if (src && (daRoot || src.startsWith('./'))) {
+      try {
+        if (daRoot) resolveDaImage(image, src, path, daRoot, context);
+        else image.src = new URL(src.slice(2), `${new URL(path).origin}/`).href;
+      } catch { /* relative source */ }
+      if (daRoot) image.removeAttribute('data-da-img-host');
     }
   });
   const elements = [...doc.querySelectorAll('body > div, main > div')].flatMap((section) => [...section.children]);
@@ -87,26 +163,41 @@ export function parseVariants(source, path) {
   });
 }
 
-function fetchLibraryResource(url) {
-  // DA content needs authentication; public AEM hosts do not allow Authorization in CORS.
-  return new URL(url, window.location.href).origin === 'https://content.da.live'
-    ? dependencies.daFetch(url, { noRedirect: true })
-    : fetch(url);
+async function fetchLibraryResource(source) {
+  if (!source.authenticated || !isAdmin(source.url)) {
+    return { response: await fetch(source.url), url: source.url, base: source.contentUrl };
+  }
+  const response = await dependencies.daFetch(source.url, { noRedirect: true });
+  if (response.status !== 404 || !source.fallback) return { response, url: source.url, base: source.contentUrl };
+  return {
+    response: await fetch(source.fallback), url: source.fallback, base: source.fallback, fellBack: true,
+  };
 }
 
-async function fetchJson(url) {
-  const response = await fetchLibraryResource(url);
+async function fetchJson(source) {
+  const { response, url, fellBack } = await fetchLibraryResource(source);
   if (!response.ok) throw new Error(`Unable to fetch ${url}: ${response.status}`);
-  return response.json();
+  return { index: await response.json(), document: fellBack ? source.fallback : source.contentUrl };
 }
 
-async function getBlockVariants(path) {
-  const hosted = ['hlx.page', 'hlx.live', 'aem.page', 'aem.live'].some((suffix) => {
-    try { return new URL(path).hostname.endsWith(suffix); } catch { return false; }
-  });
-  const response = await fetchLibraryResource(`${path}${hosted ? '.plain.html' : ''}`);
-  if (!response.ok) throw new Error(`Unable to load block template ${path}: ${response.status}`);
-  return parseVariants(await response.text(), path);
+function plainHtml(value) {
+  const url = new URL(value);
+  if (!/\.(?:aem|hlx)\.(?:page|live)$/.test(url.hostname)) return value;
+  url.pathname = `${url.pathname.replace(/(?:\.plain)?\.html$/i, '')}.plain.html`;
+  return url.href;
+}
+
+async function getBlockVariants(source, context) {
+  const {
+    response, url, base, fellBack,
+  } = await fetchLibraryResource(source.authenticated
+    ? { ...source, fallback: source.fallback && plainHtml(source.fallback) }
+    : { ...source, url: plainHtml(source.url) });
+  if (!response.ok) throw new Error(`Unable to load block template ${url}: ${response.status}`);
+  return {
+    variants: parseVariants(await response.text(), base, context),
+    document: fellBack ? source.fallback : source.contentUrl,
+  };
 }
 
 async function load(org, site) {
@@ -120,30 +211,35 @@ async function load(org, site) {
     const row = rows.find((entry) => entry.title?.trim().toLowerCase() === 'blocks'
       && (!entry.ref || entry.ref === 'main' || libraryConfig.ref === 'local' || entry.ref === libraryConfig.ref));
     if (!row) return { ext: null, blocks: [], options: [], editor: [] };
-    sources = (row.path || '').split(',').map((path) => {
-      const value = path.trim();
-      if (!value.startsWith('/')) return value;
-      return libraryConfig.ref === 'local' ? `${libraryConfig.live}${value}` : `https://${libraryConfig.ref}--${site}--${org}.aem.live${value}`;
-    }).filter(Boolean);
+    sources = (row.path || '').split(',').map((path) => path.trim()).filter(Boolean);
   }
-  const indexes = await Promise.all(sources.map(fetchJson));
-  const blocks = indexes.flatMap(firstSheet).filter((entry) => entry.name && entry.path)
-    .map((entry) => ({ ...entry, loadVariants: getBlockVariants(entry.path) }));
+  const context = { org, site };
+  const resolved = sources.map((path) => toLibrarySource(path, context));
+  const loadedIndexes = await Promise.all(resolved.map(fetchJson));
+  const indexes = loadedIndexes.map(({ index }) => index);
+  const entries = indexes.flatMap(firstSheet).filter((entry) => entry.name && entry.path);
+  const entrySources = entries.map((entry) => toLibrarySource(entry.path, context));
+  const blocks = entries.map((entry, index) => ({ ...entry, path: entrySources[index].contentUrl }));
   // All variants are shared by fields, variant picker, and row templates.
-  const results = await Promise.allSettled(blocks.map((block) => block.loadVariants));
+  const results = await Promise.allSettled(entrySources.map((source) => getBlockVariants(source, context)));
   const warnings = results.flatMap((result, index) => (result.status === 'rejected' ? [{
     name: blocks[index].name,
     path: blocks[index].path,
     message: result.reason instanceof Error ? result.reason.message : String(result.reason),
   }] : []));
-  const availableBlocks = blocks.filter((block, index) => results[index].status === 'fulfilled');
+  const availableBlocks = blocks.flatMap((block, index) => (
+    results[index].status === 'fulfilled' ? [{
+      ...block,
+      path: results[index].value.document,
+      loadVariants: Promise.resolve(results[index].value.variants),
+    }] : []));
   // eslint-disable-next-line no-console -- Recoverable template failures are console-only.
   if (warnings.length) console.warn('Some block templates could not be loaded:', warnings);
   if (blocks.length && !availableBlocks.length) {
     throw new Error(`No block templates could be loaded. ${warnings.map((warning) => warning.message).join('; ')}`);
   }
   return {
-    ext: { sources },
+    ext: { sources: loadedIndexes.map(({ document }) => document) },
     blocks: availableBlocks,
     warnings,
     options: indexes.flatMap((index) => index.options?.data || []),
