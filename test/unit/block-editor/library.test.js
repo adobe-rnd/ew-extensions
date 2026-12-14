@@ -108,6 +108,7 @@ describe('block editor library stylesheets', () => {
 
   [
     [loadStylesheet, 'styles/preview.css', 'p { color: red; }', 401, (sheet) => sheet.cssRules[0].cssText],
+    [loadSiteSettings, 'tools/block-editor/settings.json', '{"links":[]}', 500, JSON.stringify],
   ].forEach(([load, path, body, failStatus, read]) => {
     it(`${load.name} fetches once per URL, with DA authentication on DA content, and keeps a failure until reset`, async () => {
       const href = `https://content.da.live/org/site/${path}`;
@@ -128,6 +129,19 @@ describe('block editor library stylesheets', () => {
       expect([first === second, read(first)]).to.deep.equal([true, body]);
       expect(calls).to.deep.equal([[href, { noRedirect: true }], [href, { noRedirect: true }]]);
     });
+  });
+
+  it('reads a 404 or a settings request the browser blocks as no file, but keeps other errors', async () => {
+    const href = 'https://content.da.live/org/site/tools/block-editor/settings.json';
+    configureLibrary({ daFetch: async () => new Response('', { status: 404 }) });
+    expect(await loadSiteSettings(href)).to.equal(undefined);
+    resetBlockLibraryCache();
+    let error = new TypeError('Failed to fetch');
+    configureLibrary({ daFetch: async () => { throw error; } });
+    expect(await loadSiteSettings(href)).to.equal(undefined);
+    resetBlockLibraryCache();
+    error = new Error('Signed out');
+    expect(await loadSiteSettings(href).then(() => '', (failed) => failed.message)).to.equal('Signed out');
   });
 
   it('leaves no unhandled rejection when nobody waits for a failed stylesheet', async () => {
