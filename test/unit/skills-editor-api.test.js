@@ -14,6 +14,7 @@ import {
   loadSkillsFromAo,
   loadSiteSkillBody,
   isCmaEntitled,
+  hasImsOrg,
   resolveHarness,
   getSkillsHarness,
   isSkillsBackendCma,
@@ -1270,6 +1271,24 @@ describe('CMA harness resolution (ew.coworker=cma + entitlement)', () => {
     expect(await resolveHarness({ 'ew.coworker': 'CMA' })).to.equal('cma');
     expect(await resolveHarness({})).to.equal('cma');
     expect(await resolveHarness()).to.equal('cma');
+  });
+
+  it('resolveHarness: legacy instead of CMA when the user has no IMS org (the bridge needs x-tenant-id)', async () => {
+    withIms(async () => ({ projectedProductContext: [] }));
+    expect(await resolveHarness({})).to.equal('legacy');
+    expect(await resolveHarness({ 'ew.coworker': 'cma' })).to.equal('legacy');
+    expect(await resolveHarness({ 'ew.coworker': 'true' })).to.equal('coworker');
+  });
+
+  it('hasImsOrg: any org counts, whatever its service code; no org, no profile or an IMS error is false', async () => {
+    withIms(async () => profile('workfront'));
+    expect(await hasImsOrg()).to.equal(true);
+    withIms(async () => ({ projectedProductContext: [{ prodCtx: { serviceCode: 'acp' } }] }));
+    expect(await hasImsOrg()).to.equal(false);
+    withIms(async () => { throw new Error('ims down'); });
+    expect(await hasImsOrg()).to.equal(false);
+    window.adobeIMS = undefined;
+    expect(await hasImsOrg()).to.equal(false);
   });
 });
 

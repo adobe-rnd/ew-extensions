@@ -634,15 +634,26 @@ export async function isCmaEntitled() {
   }
 }
 
+// The bridge requires x-tenant-id (the org getImsOrgId() picks). Same as da-nx hasImsOrg.
+export async function hasImsOrg() {
+  try {
+    const profile = await window.adobeIMS?.getProfile();
+    return Boolean(getImsOrgId(profile?.projectedProductContext));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Same rule as da-nx resolveHarness: 'true' Coworker, 'false' legacy da-agent
- * (temporary, remove after the migration), else CMA. The bridge enforces access.
+ * (temporary, remove after the migration), else CMA, unless the user has no
+ * IMS org (the bridge rejects requests without x-tenant-id): legacy.
  */
 export async function resolveHarness(flags = {}) {
   const value = flags[EW_COWORKER_FLAG];
   if (value === 'true') return HARNESS_COWORKER;
   if (value === 'false') return HARNESS_LEGACY;
-  return HARNESS_CMA;
+  return (await hasImsOrg()) ? HARNESS_CMA : HARNESS_LEGACY;
 }
 
 const LEGACY_REMOTE_ERROR = 'Not available on da-agent sites';
