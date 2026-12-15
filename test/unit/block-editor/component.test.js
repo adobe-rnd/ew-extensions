@@ -1383,6 +1383,132 @@ describe('block editor sidebar workflow', () => {
       library.resetBlockLibraryCache();
     }
   });
+  // B-02: Duplicate item copies the item's stored row below it, rendered with real Lit so the button is wired.
+  describe('duplicating an item', () => {
+    let lit;
+    before(async () => { lit = await import('https://da.live/deps/lit/dist/index.js'); });
+    const toLit = (value) => {
+      if (Array.isArray(value)) return value.map(toLit);
+      if (value === nothing) return lit.nothing;
+      if (value?.strings && Array.isArray(value.values)) return lit.html(value.strings, ...value.values.map(toLit));
+      return value;
+    };
+    const paint = () => lit.render(toLit(element._renderItems()), element.shadowRoot, { host: element });
+    const show = (values, revision = 1) => {
+      const rows = values.map((value, rowIndex) => ({
+        cells: [{ fields: [{ ...field, value, target: { ...fieldTarget, rowIndex } }] }],
+      }));
+      sdk.callback({ ...snapshot(revision), blocks: [{ ...block, rows }] });
+      element._isMulti = true;
+      paint();
+    };
+    const duplicateButtons = () => [...element.shadowRoot.querySelectorAll('button')]
+      .filter((button) => button.getAttribute('aria-label')?.startsWith('Duplicate item'));
+    const items = () => [...element.shadowRoot.querySelectorAll('.ew-block-multi-item')];
+    const writes = () => calls.map(([, request]) => request.changes);
+
+    beforeEach(() => {
+      Object.defineProperty(element, 'updateComplete', {
+        configurable: true, get: () => Promise.resolve().then(paint),
+      });
+      element._actions = {
+        ...sdk.actions,
+        // The live write inerts the sidebar, which drops focus to the page; the reply adds the copied row.
+        applyChanges: async (request) => {
+          calls.push(['applyChanges', request]);
+          element.shadowRoot.activeElement?.blur();
+          show(['One', 'One', 'Two'], 2);
+          return { documentId: request.documentId, revision: 2 };
+        },
+      };
+    });
+
+    it('offers a named, keyboard-reachable button per item only on multi-item blocks', () => {
+      show(['One', 'Two']);
+      expect(duplicateButtons().map((button) => [button.type, button.tabIndex, button.getAttribute('aria-label')]))
+        .to.deep.equal([['button', 0, 'Duplicate item 1'], ['button', 0, 'Duplicate item 2']]);
+      element._isMulti = false;
+      paint();
+      expect(duplicateButtons()).to.deep.equal([]);
+      expect(JSON.stringify(renderNow(element))).not.to.include('Duplicate item');
+    });
+
+    it('sends one duplicate change, then expands and focuses the new item below the source', async () => {
+      show(['One', 'Two']);
+      element._expandedItems = new Set([1]);
+      duplicateButtons()[0].focus();
+      duplicateButtons()[0].click();
+      await element._documentOperation;
+      await flush();
+      expect(writes()).to.deep.equal([[{ type: 'duplicateBlockRow', target: blockTarget, rowIndex: 0 }]]);
+      expect([...element._expandedItems].sort()).to.deep.equal([1, 2]);
+      expect(element.shadowRoot.activeElement).to.equal(items()[1]);
+      expect(items()[1].getAttribute('aria-label')).to.equal('Item 2');
+    });
+
+    it('asks for an unsaved draft in the item to be saved or discarded first', async () => {
+      show(['One', 'Two']);
+      element._session.draft({ ...field, value: 'Two', target: { ...fieldTarget, rowIndex: 1 } }, 'value', 'Edited');
+      element._session.draft({ ...field, value: 'One', target: fieldTarget }, 'value', 'One');
+      await element._onDuplicateItem(1);
+      expect(writes()).to.deep.equal([]);
+      expect(element._fieldError).to.equal('UNSAVED_DRAFT: Save or discard your changes to item 2 before duplicating it.');
+      expect(JSON.stringify(renderNow(element))).to.include('>Discard changes</button>');
+    });
+
+    it('refuses while a later item has an unsaved draft that the copy would shift onto another item', async () => {
+      show(['One', 'Two']);
+      element._session.draft({ ...field, value: 'Two', target: { ...fieldTarget, rowIndex: 1 } }, 'value', 'Edited');
+      await element._onDuplicateItem(0);
+      expect(writes()).to.deep.equal([]);
+      expect(element._fieldError).to.equal('UNSAVED_DRAFT: Save or discard your changes to item 2 before duplicating item 1.');
+    });
+
+    it('duplicates past a draft on an earlier item, and drops unchanged drafts on later items', async () => {
+      show(['One', 'Two', 'Three']);
+      element._session.draft({ ...field, value: 'One', target: fieldTarget }, 'value', 'Edited');
+      element._session.draft({ ...field, value: 'Three', target: { ...fieldTarget, rowIndex: 2 } }, 'value', 'Three');
+      await element._onDuplicateItem(1);
+      expect(writes()).to.deep.equal([[{ type: 'duplicateBlockRow', target: blockTarget, rowIndex: 1 }]]);
+      expect([...element._session.drafts.values()].map(({ target, value }) => [target.rowIndex, value]))
+        .to.deep.equal([[0, 'Edited']]);
+    });
+
+    it('keeps a draft above the copy saveable when the reply is its snapshot plus the copy, and no other', async () => {
+      const rowsOf = (values) => values.map((value, rowIndex) => ({
+        cells: [{ fields: [{ ...field, value, target: { ...fieldTarget, rowIndex } }] }],
+      }));
+      const conflictAfter = async (values) => {
+        show(['One', 'Two']);
+        element._session.drafts.clear();
+        element._session.draft({ ...field, value: 'One', target: fieldTarget }, 'value', 'Edited');
+        element._actions.applyChanges = async (request) => {
+          calls.push(['applyChanges', request]);
+          const reply = { ...snapshot(2), blocks: [{ ...block, rows: rowsOf(values) }] };
+          sdk.callback(reply);
+          return { documentId: request.documentId, revision: 2, reply };
+        };
+        await element._onDuplicateItem(1);
+        return element._session.edit({ ...field, value: 'One', target: fieldTarget }, 'value', 'Edited').conflict;
+      };
+      expect(await conflictAfter(['One', 'Two', 'Two']), 'only the copy was added').to.equal(false);
+      expect(await conflictAfter(['One', 'Two', 'Changed']), 'the reply is not a copy').to.equal(true);
+      expect(await conflictAfter(['Other', 'Two', 'Two']), 'a collaborator changed the draft row').to.equal(true);
+    });
+
+    it('keeps focus and expansion alone when the write fails', async () => {
+      show(['One', 'Two']);
+      element._actions.applyChanges = async (request) => {
+        calls.push(['applyChanges', request]);
+        throw Object.assign(new Error('Changed'), { code: 'NOT_LOSSLESS' });
+      };
+      await element._onDuplicateItem(0);
+      expect([...element._expandedItems]).to.deep.equal([]);
+      expect(element._fieldErrorCode).to.equal('NOT_LOSSLESS');
+      expect(element.shadowRoot.activeElement).to.equal(null);
+    });
+  });
+
   describe('template selection and reload', () => {
     const picture = '<picture><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></picture>';
     const video = '<p><a href="https://example.com/v.mp4">Video</a></p>';
