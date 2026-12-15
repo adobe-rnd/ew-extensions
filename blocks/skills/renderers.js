@@ -25,7 +25,7 @@ import {
   MCP_SCOPE_SITE,
 } from './constants.js';
 import { resolveEgovEmbedUrl } from './utils/egov-embed.js';
-import { MCP_SERVER_KEY_PATTERN, mcpServerKeyError } from './utils/mcp-server-key.js';
+import { MCP_SERVER_KEY_MAX_LENGTH, MCP_SERVER_KEY_PATTERN, mcpServerKeyError } from './utils/mcp-server-key.js';
 import {
   isSensitiveHeaderName,
   skillRowStatus,
@@ -821,7 +821,7 @@ export function renderMcpForm(vm) {
   const headers = vm.mcpHeaders || [];
   const hasSecret = headers.some((h) => isSensitiveHeaderName(h.name) && String(h.value || '').trim());
   const keyError = mcpServerKeyError(vm.mcpKey);
-  // An existing server's name is read-only, so the only fix is to re-add it.
+  // Existing names are read-only, so the only fix is to re-add the server.
   const keyErrorText = keyError && vm.editingMcpKey
     ? `${keyError} Delete this server and add it again with a valid name.`
     : keyError;
@@ -838,9 +838,8 @@ export function renderMcpForm(vm) {
           ?readonly=${Boolean(vm.editingMcpKey)}
           @input=${(e) => vm.setMcpKey(e.target.value)}
         >
-        ${keyError
-    ? html`<p id="mcp-server-id-hint" class="form-hint form-hint-error" role="alert">${keyErrorText}</p>`
-    : html`<p id="mcp-server-id-hint" class="form-hint">Letters, numbers, hyphens and underscores only. Do not paste secrets or API keys here.</p>`}
+        <p id="mcp-server-id-hint" class=${keyError ? 'form-hint form-hint-error' : 'form-hint'} aria-live="polite">${keyErrorText
+    || `Letters, numbers, hyphens and underscores only (up to ${MCP_SERVER_KEY_MAX_LENGTH}). Do not paste secrets or API keys here.`}</p>
       </div>
       <div class="form-field">
         <label class="form-label" for="mcp-server-url">Source URL <span class="form-required" aria-hidden="true">*</span></label>
