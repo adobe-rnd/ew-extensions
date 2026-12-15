@@ -25,6 +25,7 @@ import {
   MCP_SCOPE_SITE,
 } from './constants.js';
 import { resolveEgovEmbedUrl } from './utils/egov-embed.js';
+import { MCP_SERVER_KEY_PATTERN, mcpServerKeyError } from './utils/mcp-server-key.js';
 import {
   isSensitiveHeaderName,
   skillRowStatus,
@@ -819,17 +820,27 @@ const MCP_UNSUPPORTED_HINT = 'Not configurable yet.';
 export function renderMcpForm(vm) {
   const headers = vm.mcpHeaders || [];
   const hasSecret = headers.some((h) => isSensitiveHeaderName(h.name) && String(h.value || '').trim());
+  const keyError = mcpServerKeyError(vm.mcpKey);
+  // An existing server's name is read-only, so the only fix is to re-add it.
+  const keyErrorText = keyError && vm.editingMcpKey
+    ? `${keyError} Delete this server and add it again with a valid name.`
+    : keyError;
   return html`
     <form class="form mcp-form" @submit=${(e) => e.preventDefault()}>
       <div class="form-field">
         <label class="form-label" for="mcp-server-id">Server name <span class="form-required" aria-hidden="true">*</span></label>
         <input id="mcp-server-id" type="text" placeholder="e.g. github, slack" aria-label="MCP server id"
           required
+          pattern=${MCP_SERVER_KEY_PATTERN}
+          aria-invalid=${keyError ? 'true' : 'false'}
+          aria-describedby="mcp-server-id-hint"
           .value=${vm.mcpKey}
           ?readonly=${Boolean(vm.editingMcpKey)}
           @input=${(e) => vm.setMcpKey(e.target.value)}
         >
-        <p class="form-hint">Identifier only. Do not paste secrets or API keys here.</p>
+        ${keyError
+    ? html`<p id="mcp-server-id-hint" class="form-hint form-hint-error" role="alert">${keyErrorText}</p>`
+    : html`<p id="mcp-server-id-hint" class="form-hint">Letters, numbers, hyphens and underscores only. Do not paste secrets or API keys here.</p>`}
       </div>
       <div class="form-field">
         <label class="form-label" for="mcp-server-url">Source URL <span class="form-required" aria-hidden="true">*</span></label>
@@ -1166,7 +1177,8 @@ export function renderEditorFooter(vm, tab) {
           @click=${() => vm.onCloseEditor()}
         >Cancel</button>
         <button type="button" data-variant="accent"
-          ?disabled=${vm.isSaveBusy || !vm.mcpKey.trim() || !vm.mcpUrl.trim()}
+          ?disabled=${vm.isSaveBusy || !vm.mcpKey.trim() || !vm.mcpUrl.trim()
+            || Boolean(mcpServerKeyError(vm.mcpKey))}
           @click=${vm.onRegisterMcp}
         >${vm.editingMcpKey ? 'Save' : 'Add'}</button>
         ${vm.editingMcpKey ? html`

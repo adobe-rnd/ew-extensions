@@ -11,6 +11,7 @@ import { parseSheetBoolean, normaliseRowKey, isSafeId, isSafeSubPath } from './u
 import { parseFrontmatter } from './utils/skill-frontmatter.js';
 import { EW_COWORKER_FLAG } from './constants.js';
 import { readSkillFolderMd } from './utils/skill-folder-api.js';
+import { mcpServerKeyError } from './utils/mcp-server-key.js';
 
 // ─── agent origin ───────────────────────────────────────────────────────────
 
@@ -1476,6 +1477,8 @@ export async function registerMcpServer(
   const serverKey = String(key || '').trim();
   const serverUrl = String(url || '').trim();
   if (!serverKey || !serverUrl) return { ok: false, error: 'Key and URL required' };
+  const keyError = mcpServerKeyError(serverKey);
+  if (keyError) return { ok: false, error: keyError };
   const safeHeaders = (Array.isArray(headers) ? headers : [])
     .map((h) => ({
       name: String(h?.name || '').trim(),

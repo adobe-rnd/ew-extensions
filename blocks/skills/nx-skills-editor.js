@@ -1,6 +1,7 @@
 import { LitElement, html, nothing } from 'da-lit';
 import { loadStyle, HashController } from './utils/utils.js';
 import { toSafeId } from './utils/sheet-utils.js';
+import { mcpServerKeyError } from './utils/mcp-server-key.js';
 import './shared/tabs/tabs.js';
 import './shared/card/card.js';
 import './shared/popover/popover.js';
@@ -1897,6 +1898,11 @@ class NxSkillsEditor extends LitElement {
     // persist it.
     if (!String(this._mcpKey || '').trim()) {
       this._setStatus('MCP server name is required', STATUS_TYPE.ERR);
+      return;
+    }
+    const keyError = mcpServerKeyError(this._mcpKey);
+    if (keyError) {
+      this._setStatus(keyError, STATUS_TYPE.ERR);
       return;
     }
     const trimmedUrl = String(this._mcpUrl || '').trim();
