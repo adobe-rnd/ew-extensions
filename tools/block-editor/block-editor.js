@@ -26,8 +26,8 @@ import {
   tryFieldDefinitions,
 } from './library.js';
 import {
-  labelKey, resolveFieldSchema, splitTokens, hasToken, sameTokens, replaceTokens,
-  isVariantGroupRow, getVariantGroups, getTokenFields, validateValue, projectShowWhen,
+  labelKey, resolveFieldSchema, splitTokens, tokenKeys, hasToken, sameTokens, replaceTokens,
+  isVariantGroupRow, getVariantGroups, getTokenFields, validateValue, projectShowWhen, groupBy,
 } from './schema.js';
 
 const codeBase = new URL('.', import.meta.url).href.replace(/\/$/, '');
@@ -77,6 +77,8 @@ const sameView = (a, b) => !!a && !!b && a.connection === b.connection
   && a.documentId === b.documentId && sameTarget(a.block, b.block);
 
 export class EwBlockProperties extends LitElement {
+  _sectionStates = new Map();
+
   static properties = {
     _name: { state: true },
     _disabled: { state: true },
@@ -349,6 +351,12 @@ export class EwBlockProperties extends LitElement {
     if (control?.localName === 'nx-picker') await control.updateComplete;
     if (!current() || !control?.isConnected || control.readOnly
       || control.closest('[disabled], [inert], [aria-disabled="true"]')) return;
+    const section = control.closest('.ew-block-field-section');
+    if (section) {
+      this._captureSections();
+      this._sectionStates.set(section.dataset.sectionKey, true);
+      this._reconcileSections();
+    }
     control.focus();
   }
 
@@ -1068,8 +1076,7 @@ export class EwBlockProperties extends LitElement {
                   @keydown=${(e) => e.stopPropagation()}
                   @dragstart=${(e) => e.stopPropagation()}
                   @dragend=${(e) => e.stopPropagation()}>
-                  ${fields.filter((field) => field.itemIndex === index)
-                    .map((field) => this._renderField(field, configured))}
+                  ${this._renderFieldList(fields.filter((field) => field.itemIndex === index), configured)}
                 </div>
               ` : nothing}
             </li>` : nothing}`)}
@@ -1343,6 +1350,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   willUpdate(changed) {
     super.willUpdate?.(changed);
     this._validation = this._readValidation();
+    this._captureSections();
     this._focusIntent = null;
     const view = this._viewContext();
     const control = this.shadowRoot?.activeElement;
@@ -1353,6 +1361,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   // When the hidden control took focus with it (focus is nowhere else), focus the Block button.
   updated(changed) {
     super.updated?.(changed);
+    this._reconcileSections();
     this._announceValidation();
     const intent = this._focusIntent;
     this._renderedView = this._viewContext();
@@ -1959,6 +1968,51 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
           </div>`;
   }
 
+  _captureSections() {
+    const changes = new Map();
+    for (const section of this.shadowRoot.querySelectorAll('.ew-block-field-section')) {
+      const key = section.dataset.sectionKey;
+      if (section.open !== (this._sectionStates.get(key) ?? true)) changes.set(key, section.open);
+    }
+    changes.forEach((open, key) => this._sectionStates.set(key, open));
+  }
+
+  _reconcileSections() {
+    for (const section of this.shadowRoot.querySelectorAll('.ew-block-field-section')) {
+      const open = this._sectionStates.get(section.dataset.sectionKey) ?? true;
+      if (section.open !== open) section.open = open;
+    }
+  }
+
+  _onSectionToggle(event) {
+    if (!this.shadowRoot.contains(event.currentTarget)) return;
+    this._captureSections();
+    this._reconcileSections();
+  }
+
+  _renderFieldList(fields, configured) {
+    if (!fields.some((field) => field.schema?.section)) {
+      return fields.map((field) => this._renderField(field, configured));
+    }
+    const sections = groupBy(
+      fields.filter((field) => field.schema?.section),
+      (field) => labelKey(field.schema.section),
+    );
+    return fields.map((field) => {
+      if (!field.schema?.section) return this._renderField(field, configured);
+      const name = labelKey(field.schema.section);
+      const members = sections.get(name);
+      sections.delete(name);
+      if (!members?.some((member) => !member.hidden)) return nothing;
+      const key = JSON.stringify([normalizeBlockName(this._name), tokenKeys(this._variant).sort(), name]);
+      return html`
+        <details class="ew-block-field-section" data-section-key=${key} open @toggle=${this._onSectionToggle}>
+          <summary>${field.schema.section.trim()}</summary>
+          ${members.map((member) => this._renderField(member, configured))}
+        </details>`;
+    });
+  }
+
   _renderEditError(inert = false) {
     if (!this._fieldError) return nothing;
     return html`
@@ -1986,7 +2040,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         </button>
       ` : nothing}
       ${map ? this._renderOptionalFields(map, fields, configured) : nothing}
-      ${this._isMulti || map ? nothing : fields.map((field) => this._renderField(field, configured))}
+      ${this._isMulti || map ? nothing : this._renderFieldList(fields, configured)}
       ${this._libraryError ? html`<p class="nx-input-error-msg" role="alert">${this._libraryError}</p>` : nothing}
       ${this._renderEditError(this._documentBusy)}`;
   }
