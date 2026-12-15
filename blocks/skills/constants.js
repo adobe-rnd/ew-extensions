@@ -8,13 +8,9 @@ const TAB_MEMORY = 'memory';
 const TAB_CONTEXT = 'context'; // UI label: "Experience Context"; embeds the Experience Governance MFE
 
 // Site-config `flags` key selecting the chat harness (org+site merged, site
-// wins) - the single flag da-nx reads (ewFlags.js#resolveHarness):
-//   'cma'  -> CMA bridge harness, if IMS-entitled (skills-editor-api.js#isCmaEntitled)
-//   'true' -> Coworker on Agent Orchestrator
-//   unset  -> legacy da-agent
-// `ew.coworker === 'cma'` + entitlement routes skills/MCPs/plugins and the
-// drawer chat to the bridge instead of AO/da-agent. A routing signal only,
-// not a security boundary: the bridge re-verifies entitlement server-side.
+// wins), same rule as da-nx ewFlags.js#resolveHarness: 'true' -> Coworker on
+// Agent Orchestrator; anything else, or unset -> CMA bridge. da-agent is retired.
+// A routing signal only: the bridge enforces access server-side.
 const EW_COWORKER_FLAG = 'ew.coworker';
 
 /** Per-tab metadata rendered by the catalog tab strip. */
@@ -179,6 +175,11 @@ const EGOV_MFE = {
   },
 };
 
+// On CMA, the site's DA skills and mcp-servers rows are read-only in this editor.
+const MCP_SCOPE_SITE = 'site';
+const SITE_SKILL_READ_ONLY = "Site skills come from the site's DA config and can't be changed here.";
+const SITE_MCP_READ_ONLY = "Site MCP servers come from the site's DA config and can't be changed here.";
+
 export {
   AGENT_USAGE_ICON,
   BUILTIN_AGENTS,
@@ -197,7 +198,10 @@ export {
   FRESH_FORM_STATE,
   KNOWN_CATEGORY_CLASSES,
   LEGACY_NAV_ITEM_TYPES,
+  MCP_SCOPE_SITE,
   NAV_VIEW,
+  SITE_MCP_READ_ONLY,
+  SITE_SKILL_READ_ONLY,
   STATUS,
   STATUS_TYPE,
   TAB_ACTIONS,

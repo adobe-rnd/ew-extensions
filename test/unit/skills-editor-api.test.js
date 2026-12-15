@@ -10,8 +10,13 @@ import {
   parseActionsHasWrite,
   fetchSkillsPermission,
   setSkillsBackend,
+  setSkillsSite,
+  loadSkillsFromAo,
+  loadSiteSkillBody,
   isCmaEntitled,
-  resolveCmaHarness,
+  resolveHarness,
+  getSkillsHarness,
+  isSkillsBackendCma,
   CMA_REQUIRED_SERVICE_CODES,
   fetchEwFlags,
   fetchSkillsFromAo,
@@ -362,8 +367,112 @@ describe('AO / bridge backend switch', () => {
   afterEach(() => {
     window.fetch = realFetch;
     window.adobeIMS = realAdobeIMS;
-    setSkillsBackend({ cma: false });
+    setSkillsBackend({ harness: 'coworker' });
+    setSkillsSite(null, null);
     initAuth(null);
+  });
+
+  describe('x-site (claudebridge #528)', () => {
+    const okSkills = () => ({ ok: true, json: async () => BRIDGE_SKILLS_RESPONSE });
+
+    it('sends x-site on bridge calls when the site is set', async () => {
+      setSkillsBackend({ harness: 'cma' });
+      setSkillsSite('exp-workspace', 'bb-ex1');
+      const calls = trackFetch(okSkills);
+      await fetchSkillsFromAo();
+      expect(calls[0].opts.headers['x-site']).to.equal('exp-workspace/bb-ex1');
+    });
+
+    it('sends x-site on MCP bridge calls too', async () => {
+      setSkillsBackend({ harness: 'cma' });
+      setSkillsSite('exp-workspace', 'bb-ex1');
+      const calls = trackFetch(() => ({ ok: true, json: async () => ({ agent: [], org: [], user: [] }) }));
+      await fetchMcpServersFromBridge();
+      expect(calls[0].opts.headers['x-site']).to.equal('exp-workspace/bb-ex1');
+    });
+
+    it('omits x-site when no site is set', async () => {
+      setSkillsBackend({ harness: 'cma' });
+      const calls = trackFetch(okSkills);
+      await fetchSkillsFromAo();
+      expect(calls[0].opts.headers).to.not.have.property('x-site');
+    });
+
+    it('keeps the site of the call even if the site changes while it is in flight', async () => {
+      setSkillsBackend({ harness: 'cma' });
+      setSkillsSite('exp-workspace', 'site-a');
+      const calls = trackFetch(okSkills);
+      const pending = fetchSkillsFromAo();
+      setSkillsSite('exp-workspace', 'site-b');
+      await pending;
+      expect(calls[0].opts.headers['x-site']).to.equal('exp-workspace/site-a');
+    });
+
+    it('lists site skills read-only, without a Managed Agents id, and keeps same-named skills apart', async () => {
+      setSkillsBackend({ harness: 'cma' });
+      setSkillsSite('exp-workspace', 'bb-ex1');
+      trackFetch(() => ({
+        ok: true,
+        json: async () => ({
+          skills: [
+            { id: 'brand', name: 'brand', scope: 'site', description: 'site brand' },
+            { id: 'sk-uuid-1', name: 'brand', scope: 'owner', description: 'my brand' },
+            { id: 'seo', name: 'seo', scope: 'site', description: 'site seo' },
+          ],
+        }),
+      }));
+      const loaded = { ok: true, json: { skills: { data: [{ key: 'seo', content: '# SEO' }] } } };
+      const r = await loadSkillsFromAo('exp-workspace', 'bb-ex1', loaded);
+      expect(r.scopes).to.deep.equal({ brand: 'owner', 'site:brand': 'site', 'site:seo': 'site' });
+      expect(r.skillIds).to.deep.equal({ brand: 'sk-uuid-1' });
+      expect(r.siteSkillDaIds).to.deep.equal({ 'site:brand': 'brand', 'site:seo': 'seo' });
+      expect(r.displayNames['site:brand']).to.equal('brand');
+      expect(r.map['site:seo']).to.equal('# SEO');
+    });
+
+    it('a real skill named "<x>-site" never collides with the site entry for <x>', async () => {
+      setSkillsBackend({ harness: 'cma' });
+      trackFetch(() => ({
+        ok: true,
+        json: async () => ({
+          skills: [
+            { id: 'sk-1', name: 'brand-site', scope: 'owner' },
+            { id: 'brand', name: 'brand', scope: 'site' },
+          ],
+        }),
+      }));
+      const r = await loadSkillsFromAo('o', 's', { ok: true, json: {} });
+      expect(r.scopes).to.deep.equal({ 'brand-site': 'owner', 'site:brand': 'site' });
+    });
+
+    it('loadSiteSkillBody reads the DA folder first, then the sheet row, never the bridge', async () => {
+      setSkillsBackend({ harness: 'cma' });
+      const calls = trackFetch((url) => {
+        if (String(url).includes('/source/o/s/.da/skills/folder-one/skill.md')) return { ok: true, status: 200, text: async () => '# From folder' };
+        if (String(url).includes('/source/')) return { ok: false, status: 404, text: async () => '' };
+        if (String(url).includes('/config/')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            text: async () => JSON.stringify({ ':type': 'multi-sheet', skills: { data: [{ key: 'sheet-one', content: '# From sheet' }] } }),
+            json: async () => ({ ':type': 'multi-sheet', skills: { data: [{ key: 'sheet-one', content: '# From sheet' }] } }),
+          };
+        }
+        return { ok: true, json: async () => ({}) };
+      });
+      expect(await loadSiteSkillBody('o', 's', 'folder-one')).to.deep.equal({ content: '# From folder', error: false });
+      expect(await loadSiteSkillBody('o', 's', 'sheet-one')).to.deep.equal({ content: '# From sheet', error: false });
+      expect(await loadSiteSkillBody('o', 's', '')).to.deep.equal({ content: null, error: true });
+      expect(calls.some((c) => String(c.url).includes('claudebridge'))).to.be.false;
+    });
+
+    it('never sends x-site off the bridge (AO unchanged)', async () => {
+      setSkillsSite('exp-workspace', 'bb-ex1');
+      const calls = trackFetch(() => ({ ok: true, json: async () => AO_SKILLS_RESPONSE }));
+      await fetchSkillsFromAo();
+      expect(calls[0].opts.headers).to.not.have.property('x-site');
+    });
   });
 
   describe('CMA off (AO, byte-for-byte unchanged)', () => {
@@ -420,7 +529,7 @@ describe('AO / bridge backend switch', () => {
   });
 
   describe('CMA on (bridge)', () => {
-    beforeEach(() => setSkillsBackend({ cma: true }));
+    beforeEach(() => setSkillsBackend({ harness: 'cma' }));
 
     it('fetchMcpServersFromBridge tags scope, carries key/url/tools, and dedupes by url (agent wins)', async () => {
       const BRIDGE_MCP = {
@@ -792,7 +901,7 @@ describe('AO / bridge backend switch', () => {
   });
 
   describe('Plugins CMA off (CMA-only, no AO equivalent)', () => {
-    beforeEach(() => setSkillsBackend({ cma: false }));
+    beforeEach(() => setSkillsBackend({ harness: 'coworker' }));
 
     it('loadInstalledPlugins returns [] without calling any endpoint', async () => {
       const calls = trackFetch(() => ({ ok: true, json: async () => ({}) }));
@@ -1152,18 +1261,68 @@ describe('CMA harness resolution (ew.coworker=cma + entitlement)', () => {
     expect(await isCmaEntitled()).to.equal(true);
   });
 
-  it('resolveCmaHarness: ew.coworker "cma" + entitled => cma', async () => {
-    withIms(async () => profile('acp'));
-    expect(await resolveCmaHarness({ 'ew.coworker': 'cma' })).to.equal(true);
+  it('resolveHarness: coworker only for ew.coworker === "true"; false is the legacy escape hatch; '
+    + 'else CMA, no entitlement needed', async () => {
+    withIms(async () => profile());
+    expect(await resolveHarness({ 'ew.coworker': 'true' })).to.equal('coworker');
+    expect(await resolveHarness({ 'ew.coworker': 'false' })).to.equal('legacy');
+    expect(await resolveHarness({ 'ew.coworker': 'cma' })).to.equal('cma');
+    expect(await resolveHarness({ 'ew.coworker': 'CMA' })).to.equal('cma');
+    expect(await resolveHarness({})).to.equal('cma');
+    expect(await resolveHarness()).to.equal('cma');
+  });
+});
+
+describe('legacy da-agent (the ew.coworker=false escape hatch): no AO or bridge call', () => {
+  const realFetch = window.fetch;
+  const realAdobeIMS = window.adobeIMS;
+
+  function trackFetch(handler) {
+    const calls = [];
+    window.fetch = async (url, opts = {}) => {
+      calls.push({ url, opts });
+      return handler(url, opts);
+    };
+    return calls;
+  }
+
+  beforeEach(() => {
+    initAuth('test-ims-token');
+    window.adobeIMS = {
+      getAccessToken: () => ({ token: 'test-ims-token' }),
+      getProfile: async () => ({
+        userId: 'user-123',
+        projectedProductContext: [{ prodCtx: { owningEntity: 'ORGID123@AdobeOrg' } }],
+      }),
+    };
   });
 
-  it('resolveCmaHarness: ew.coworker=cma without entitlement, or any value other than "cma" => no cma', async () => {
-    withIms(async () => profile());
-    expect(await resolveCmaHarness({ 'ew.coworker': 'cma' })).to.equal(false);
-    withIms(async () => profile('acp'));
-    expect(await resolveCmaHarness({ 'ew.coworker': 'true' })).to.equal(false);
-    expect(await resolveCmaHarness({ 'ew.coworker': 'CMA' })).to.equal(false);
-    expect(await resolveCmaHarness({})).to.equal(false);
+  afterEach(() => {
+    window.fetch = realFetch;
+    window.adobeIMS = realAdobeIMS;
+    setSkillsBackend({ harness: 'legacy' });
+    initAuth(null);
+  });
+
+  it('makes no AO or bridge call from any remote skills helper', async () => {
+    const calls = trackFetch(() => ({ ok: true, json: async () => AO_SKILLS_RESPONSE }));
+    setSkillsBackend({ harness: 'legacy' });
+    expect(await fetchSkillsFromAo()).to.equal(null);
+    expect(await fetchSkillFileResultFromAo('my-skill')).to.deep.equal({ content: null, error: false });
+    expect(await fetchMcpServersFromBridge()).to.equal(null);
+    expect((await removePersonalSkillSource('my-skill')).ok).to.be.false;
+    expect((await uploadSkillFileToAo(new File(['---\nname: x\n---'], 'SKILL.md'))).ok).to.be.false;
+    expect((await updateSkillOnAo('id-1', 'body', 'x')).ok).to.be.false;
+    expect(calls.filter((c) => /agent-orchestrator|claudebridge/.test(c.url))).to.have.length(0);
+    expect(isSkillsBackendCma()).to.be.false;
+  });
+
+  it('an unknown or missing harness falls back to legacy', () => {
+    setSkillsBackend({ harness: 'bogus' });
+    expect(getSkillsHarness()).to.equal('legacy');
+    setSkillsBackend({});
+    expect(getSkillsHarness()).to.equal('legacy');
+    expect(isSkillsBackendCma()).to.be.false;
   });
 });
 

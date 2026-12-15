@@ -10,6 +10,7 @@ import { DA_ORIGIN, daFetch, getToken, waitForImsToken } from './utils/da-fetch.
 import { parseSheetBoolean, normaliseRowKey, isSafeId, isSafeSubPath } from './utils/sheet-utils.js';
 import { parseFrontmatter } from './utils/skill-frontmatter.js';
 import { EW_COWORKER_FLAG } from './constants.js';
+import { readSkillFolderMd } from './utils/skill-folder-api.js';
 
 // ─── agent origin ───────────────────────────────────────────────────────────
 
@@ -547,19 +548,46 @@ const AO_HTTP_BASE = {
 };
 
 // CMA "claudebridge" REST plane — used instead of AO when the site resolves to
-// the CMA harness (see resolveCmaHarness / setSkillsBackend below). Bridge skills endpoints
+// the CMA harness (see resolveHarness / setSkillsBackend below). Bridge skills endpoints
 // are keyed by Managed Agents skill_id and always require x-user-id.
 const BRIDGE_HTTP_BASE = 'https://aem-sites-claudebridge-va6.adobe.io';
 
 const AO_MANIFEST_ID = 'experience-workspace';
 
+export const HARNESS_CMA = 'cma';
+export const HARNESS_COWORKER = 'coworker';
+export const HARNESS_LEGACY = 'legacy';
+const HARNESSES = new Set([HARNESS_CMA, HARNESS_COWORKER, HARNESS_LEGACY]);
+
 // Module-level backend switch, set once by nx-skills-editor.js after it
-// resolves the site's harness (resolveCmaHarness). Defaults to AO so every
-// existing caller that never calls this keeps behaving exactly as before.
+// resolves the site's harness (resolveHarness). Defaults to legacy so every
+// existing caller that never calls this makes no AO/bridge call.
+let skillsHarness = HARNESS_LEGACY;
 let cmaEnabled = false;
 
-export function setSkillsBackend({ cma } = {}) {
-  cmaEnabled = cma === true;
+export function setSkillsBackend({ harness } = {}) {
+  skillsHarness = HARNESSES.has(harness) ? harness : HARNESS_LEGACY;
+  cmaEnabled = skillsHarness === HARNESS_CMA;
+}
+
+export function getSkillsHarness() {
+  return skillsHarness;
+}
+
+// Site the editor is open on; sent as x-site so the bridge can attribute
+// skill/MCP changes to it (claudebridge #528, verified server-side against DA).
+let skillsSite = null;
+
+export function setSkillsSite(org, site) {
+  skillsSite = org && site ? `${org}/${site}` : null;
+}
+
+export function getSkillsSite() {
+  return skillsSite;
+}
+
+function siteHeader(ctx) {
+  return ctx.bridge && ctx.site ? { 'x-site': ctx.site } : {};
 }
 
 // True on the CMA/claudebridge path; false on AO-direct/da-agent.
@@ -607,14 +635,17 @@ export async function isCmaEntitled() {
 }
 
 /**
- * Resolves whether this site uses the CMA bridge harness, from merged `ew.*`
- * flags (fetchEwFlags). Same rule as da-nx's loadChat(): `ew.coworker === 'cma'`
- * AND the IMS entitlement pre-check.
+ * Same rule as da-nx resolveHarness: 'true' Coworker, 'false' legacy da-agent
+ * (temporary, remove after the migration), else CMA. The bridge enforces access.
  */
-export async function resolveCmaHarness(flags = {}) {
-  if (flags[EW_COWORKER_FLAG] !== 'cma') return false;
-  return isCmaEntitled();
+export async function resolveHarness(flags = {}) {
+  const value = flags[EW_COWORKER_FLAG];
+  if (value === 'true') return HARNESS_COWORKER;
+  if (value === 'false') return HARNESS_LEGACY;
+  return HARNESS_CMA;
 }
+
+const LEGACY_REMOTE_ERROR = 'Not available on da-agent sites';
 
 function aoEnv() {
   const { hostname } = window.location;
@@ -646,6 +677,11 @@ function parseAoSkillsResponse(json) {
 }
 
 async function aoAuthContext() {
+  // Legacy da-agent sites have no remote catalog: no AO or bridge call.
+  if (skillsHarness === HARNESS_LEGACY) return null;
+  // Captured before any await: a site switch mid-call must not retarget it.
+  const bridge = cmaEnabled;
+  const site = skillsSite;
   const token = await waitForImsToken();
   if (!token) return null;
   const profile = await window.adobeIMS?.getProfile();
@@ -653,8 +689,9 @@ async function aoAuthContext() {
     token,
     orgId: getImsOrgId(profile?.projectedProductContext),
     userId: profile?.userId,
-    bridge: cmaEnabled,
-    base: cmaEnabled
+    bridge,
+    site,
+    base: bridge
       ? BRIDGE_HTTP_BASE
       : (AO_HTTP_BASE[aoEnv()] || AO_HTTP_BASE.stage),
   };
@@ -669,6 +706,7 @@ export async function fetchSkillsFromAo() {
       'x-tenant-id': ctx.orgId,
     };
     if (ctx.bridge) headers['x-user-id'] = ctx.userId || '';
+    Object.assign(headers, siteHeader(ctx));
     const resp = await fetch(`${ctx.base}/api/v1/skills?manifest_id=${AO_MANIFEST_ID}`, { headers });
     if (!resp.ok) return null;
     return parseAoSkillsResponse(await resp.json());
@@ -693,6 +731,7 @@ export async function fetchMcpServersFromBridge() {
         authorization: `Bearer ${ctx.token}`,
         'x-tenant-id': ctx.orgId,
         'x-user-id': ctx.userId || '',
+        ...siteHeader(ctx),
       },
     });
     if (!resp.ok) return null;
@@ -767,6 +806,8 @@ function base64ToText(base64) {
  *   { content: null,  error: true  } -> request failed (HTTP error / network / unauth)
  */
 export async function fetchSkillFileResultFromAo(skillName, path = 'SKILL.md', skillId = null) {
+  // Legacy da-agent sites have no remote catalog: null means no AO/bridge call.
+  if (skillsHarness === HARNESS_LEGACY) return { content: null, error: false };
   const ctx = await aoAuthContext();
   if (!ctx) return { content: null, error: true };
   try {
@@ -778,6 +819,7 @@ export async function fetchSkillFileResultFromAo(skillName, path = 'SKILL.md', s
           authorization: `Bearer ${ctx.token}`,
           'x-tenant-id': ctx.orgId,
           'x-user-id': ctx.userId || '',
+          ...siteHeader(ctx),
         },
       });
       if (!resp.ok) return { content: null, error: true };
@@ -823,6 +865,7 @@ export const SKILL_NAME_REQUIRED_MSG = 'Skill file has no frontmatter name. Add 
 
 // TODO: org-scope create needs an admin-gated scope selector in the UI; defaults to owner.
 export async function uploadSkillFileToAo(file, scope = 'owner') {
+  if (skillsHarness === HARNESS_LEGACY) return { ok: false, error: LEGACY_REMOTE_ERROR };
   const ctx = await aoAuthContext();
   if (!ctx) return { ok: false, error: 'Not signed in' };
 
@@ -845,6 +888,7 @@ export async function uploadSkillFileToAo(file, scope = 'owner') {
           authorization: `Bearer ${ctx.token}`,
           'x-tenant-id': ctx.orgId,
           'x-user-id': ctx.userId || '',
+          ...siteHeader(ctx),
         },
         body: form,
       });
@@ -931,6 +975,7 @@ export async function uploadSkillFileToAo(file, scope = 'owner') {
  * entry — the real "delete", confirmed against Coworker's own network calls.
  */
 export async function removePersonalSkillSource(id, skillId = null) {
+  if (skillsHarness === HARNESS_LEGACY) return { ok: false, error: LEGACY_REMOTE_ERROR };
   const ctx = await aoAuthContext();
   if (!ctx) return { ok: false, error: 'Not signed in' };
 
@@ -944,6 +989,7 @@ export async function removePersonalSkillSource(id, skillId = null) {
           authorization: `Bearer ${ctx.token}`,
           'x-tenant-id': ctx.orgId,
           'x-user-id': ctx.userId || '',
+          ...siteHeader(ctx),
         },
       });
       if (!resp.ok) return { ok: false, error: `Delete failed (${resp.status})` };
@@ -957,6 +1003,7 @@ export async function removePersonalSkillSource(id, skillId = null) {
     authorization: `Bearer ${ctx.token}`,
     'x-tenant-id': ctx.orgId,
     'x-user-id': ctx.userId || '',
+    ...siteHeader(ctx),
   };
   try {
     const getResp = await fetch(`${ctx.base}/api/v1/overrides/user`, { headers });
@@ -987,6 +1034,7 @@ export async function removePersonalSkillSource(id, skillId = null) {
  * existing directory prefix, so a bare SKILL.md upload is correct.
  */
 export async function updateSkillOnAo(skillId, body, displayTitle) {
+  if (skillsHarness !== HARNESS_CMA) return { ok: false, error: 'Editing is only supported on the CMA harness' };
   const ctx = await aoAuthContext();
   if (!ctx) return { ok: false, error: 'Not signed in' };
   if (!ctx.bridge) return { ok: false, error: 'Editing is only supported on the CMA harness' };
@@ -1002,6 +1050,7 @@ export async function updateSkillOnAo(skillId, body, displayTitle) {
         authorization: `Bearer ${ctx.token}`,
         'x-tenant-id': ctx.orgId,
         'x-user-id': ctx.userId || '',
+        ...siteHeader(ctx),
       },
       body: form,
     });
@@ -1023,7 +1072,34 @@ export async function updateSkillOnAo(skillId, body, displayTitle) {
  * is unreachable. Content/status still come from the config sheet only — no
  * .da/skills/*.md reads.
  */
+// Read-only DA skills of the site the bridge lists when the request sends x-site.
+export const AO_SCOPE_SITE = 'site';
+export const SITE_SKILL_KEY_PREFIX = 'site:';
+
+/**
+ * A site skill's SKILL.md, read from DA the way the bridge reads it: the
+ * `.da/skills/<id>/skill.md` folder first, then the config `skills` sheet row.
+ * Never asks the bridge (the DA id is not a Managed Agents id).
+ */
+export async function loadSiteSkillBody(org, site, daId) {
+  if (!daId) return { content: null, error: true };
+  const folder = await readSkillFolderMd(org, site, daId);
+  if (folder.text) return { content: folder.text, error: false };
+  const loaded = await fetchDaConfigSheets(org, site);
+  if (!loaded.ok) return { content: null, error: true };
+  const row = (loaded.json?.[SKILLS_SHEET]?.data || []).find((r) => normaliseRowKey(r) === daId);
+  const content = row ? String(row.content ?? row.value ?? row.body ?? '') : '';
+  return content ? { content, error: false } : { content: null, error: false };
+}
+
 export async function loadSkillsFromAo(org, site, loadedConfig = null) {
+  // Legacy da-agent: DA is the only source (config sheet + .md files), never AO/bridge.
+  if (skillsHarness === HARNESS_LEGACY) {
+    const daOnly = await loadSkillsWithStatuses(org, site, loadedConfig);
+    return {
+      ...daOnly, scopes: {}, descriptions: {}, displayNames: {}, lineCounts: {}, skillIds: {},
+    };
+  }
   const [aoSkills, daResult] = await Promise.all([
     fetchSkillsFromAo(),
     loadSkillsWithStatuses(org, site, loadedConfig, { includeMdFiles: false }),
@@ -1041,23 +1117,36 @@ export async function loadSkillsFromAo(org, site, loadedConfig = null) {
   const displayNames = {};
   const lineCounts = {};
   const skillIds = {};
-  aoSkills.forEach(({
-    id, skillId, scope, description, displayName, lineCount,
+  const siteSkillDaIds = {};
+  // Site skills (x-site) last; they get their own key namespace, so they never collide.
+  const ordered = [
+    ...aoSkills.filter((s) => s.scope !== AO_SCOPE_SITE),
+    ...aoSkills.filter((s) => s.scope === AO_SCOPE_SITE),
+  ];
+  ordered.forEach(({
+    id: name, skillId, scope, description, displayName, lineCount,
   }) => {
     // Skip skills the user just deleted: the bridge catalog is eventually
     // consistent and may still return a freshly-removed skill for a short
     // window, which would make a successful delete look like it did nothing.
-    if (isSkillRecentlyDeleted(id)) return;
-    map[id] = daResult.map[id] || '';
-    statuses[id] = daResult.statuses[id] || 'approved';
+    const isSite = scope === AO_SCOPE_SITE;
+    if (!isSite && isSkillRecentlyDeleted(name)) return;
+    // Skill names can't contain ':', so a site key never matches a bridge skill.
+    const id = isSite ? `${SITE_SKILL_KEY_PREFIX}${name}` : name;
+    if (id in map) return;
+    const daKey = isSite ? skillId : name;
+    map[id] = daResult.map[daKey] || '';
+    statuses[id] = daResult.statuses[daKey] || 'approved';
     scopes[id] = scope;
     descriptions[id] = description;
-    displayNames[id] = displayName || id;
+    displayNames[id] = displayName || name;
     lineCounts[id] = lineCount;
-    if (skillId) skillIds[id] = skillId;
+    // A site entry's id is the DA skill id, not a Managed Agents id: never send it to the bridge.
+    if (skillId && isSite) siteSkillDaIds[id] = skillId;
+    else if (skillId) skillIds[id] = skillId;
   });
   return {
-    map, statuses, scopes, descriptions, displayNames, lineCounts, skillIds,
+    map, statuses, scopes, descriptions, displayNames, lineCounts, skillIds, siteSkillDaIds,
   };
 }
 
@@ -1337,6 +1426,7 @@ function bridgeHeaders(ctx) {
     authorization: `Bearer ${ctx.token}`,
     'x-tenant-id': ctx.orgId,
     'x-user-id': ctx.userId || '',
+    ...siteHeader(ctx),
   };
 }
 
