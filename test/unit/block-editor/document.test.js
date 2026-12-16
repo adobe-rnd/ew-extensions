@@ -1,5 +1,7 @@
 import { expect } from '@esm-bundle/chai';
-import { createDocumentActions, describeBlock, MAX_IMAGE_BYTES } from '../../../tools/block-editor/document.js';
+import {
+  createDocumentActions, describeBlock, MAX_IMAGE_BYTES, resolveModelFields,
+} from '../../../tools/block-editor/document.js';
 import { EditorSession } from '../../../tools/block-editor/fields.js';
 import { configureLibrary, loadBlockLibrary, resetBlockLibraryCache } from '../../../tools/block-editor/library.js';
 
@@ -71,6 +73,146 @@ describe('block editor live HTML replacement adapter', () => {
     expect(error?.code).to.equal(code);
   };
 
+  it('binds model selectors to source fields in model order, including separate image and link properties', () => {
+    select();
+    const fields = resolveModelFields(latest(), {
+      id: 'cards',
+      fields: [
+        { component: 'text', name: 'img[alt]', label: 'Alt' },
+        { component: 'reference', name: 'img[src]', label: 'Image' },
+        { component: 'text', name: 'a[href]', label: 'Destination' },
+        { component: 'text', name: 'a', label: 'Link text' },
+        { component: 'textarea', name: ':scope > div:first-child h3', label: 'Title' },
+      ],
+    });
+    expect(fields.map((entry) => entry.label)).to.deep.equal(['Alt', 'Image', 'Destination', 'Link text', 'Title']);
+    expect(fields.every((entry) => !entry.error)).to.equal(true);
+    expect(fields.map((entry) => entry.property)).to.deep.equal(['alt', 'value', 'href', 'value', 'value']);
+    expect(fields[0].alt).to.equal('');
+    expect(fields[0].target).to.deep.equal(target({ fieldIndex: 3 }));
+    expect(fields[0].target).to.deep.equal(fields[1].target);
+    expect(fields[0].key).not.to.equal(fields[1].key);
+    expect(fields[2].href).to.equal('/old');
+    expect(fields[3].value).to.equal('Link label');
+    expect(fields[4].multiline).to.equal(true);
+    expect(latest().revision).to.equal(original);
+    expect(calls).to.have.length(0);
+  });
+
+  it('uses the same model selectors for table sources and div sources, including blockquotes', () => {
+    const model = {
+      id: 'hero',
+      fields: [{ component: 'text', name: ':scope.hero.compact > div > div > blockquote > h1', label: 'Title' }],
+    };
+    for (const html of [
+      '<div class="hero compact"><div><div><blockquote><h1>Title</h1></blockquote></div></div></div>',
+      '<table><tr><td>hero (compact)</td></tr><tr><td><blockquote><h1>Title</h1></blockquote></td></tr></table>',
+    ]) {
+      select(0, `<main><div>${html}</div></main>`);
+      const [field] = resolveModelFields(latest(), model);
+      expect(field.value).to.equal('Title');
+      expect(field.target).to.deep.equal(target());
+      expect(field.error).to.equal('');
+    }
+  });
+
+  it('disables invalid, ambiguous, conflicting and unsupported model fields without disabling valid ones', () => {
+    select();
+    const fields = resolveModelFields(latest(), {
+      id: 'cards',
+      fields: [
+        { component: 'text', name: 'a', label: 'Valid' },
+        { component: 'text', name: 'h3', label: 'Ambiguous' },
+        { component: 'text', name: 'h1', label: 'Missing' },
+        { component: 'text', name: '???', label: 'Invalid' },
+        { component: 'text', name: 'img[src]', label: 'Wrong component' },
+        { component: 'richtext', name: 'p', label: 'Unsupported' },
+        { component: 'text', name: 'a[href]', label: 'Conditional', condition: {} },
+        { component: 'text', name: 'img[alt]', label: 'Alt 1' },
+        { component: 'text', name: 'img[alt]', label: 'Alt 2' },
+        { component: 'text', name: ':scope > div', label: 'Container' },
+      ],
+    });
+    expect(fields[0].readOnly).to.equal(false);
+    expect(fields[0].error).to.equal('');
+    expect(fields.slice(1).every((entry) => entry.readOnly && entry.error)).to.equal(true);
+    expect(fields[1].error).to.include('found 2');
+    expect(fields[2].error).to.include('found 0');
+    expect(fields[3].error).to.include('Invalid selector');
+    expect(fields[7].error).to.include('same content property');
+    expect(fields[8].error).to.include('same content property');
+  });
+
+  it('re-resolves source selectors on updates and retains existing mixed-content protection', () => {
+    const model = { id: 'hero', fields: [{ component: 'text', name: 'h1', label: 'Title' }] };
+    select(0, '<main><div><div class="hero"><div><div><h1>Title</h1></div></div></div></div></main>');
+    expect(resolveModelFields(latest(), model)[0].value).to.equal('Title');
+    select(0, latest().html.replace('<h1>Title</h1>', '<h1>Some <em>rich</em> text</h1>'));
+    expect(resolveModelFields(latest(), model)[0].readOnly).to.equal(true);
+    select(0, latest().html.replaceAll('h1', 'h2'));
+    expect(resolveModelFields(latest(), model)[0].error).to.include('found 0');
+  });
+
+  it('scopes configured multi-item model selectors to each source row in divs and tables', () => {
+    const model = {
+      id: 'cards',
+      fields: [
+        { component: 'text', name: ':scope > div > h3', label: 'Title' },
+        { component: 'text', name: 'img[alt]', label: 'Alt' },
+      ],
+    };
+    for (const html of [
+      '<div class="cards"><div><div><h3>First</h3><img src="/media.png"></div></div><div><div><h3>Second</h3></div></div></div>',
+      '<table><tr><td>cards</td></tr><tr><td><h3>First</h3><img src="/media.png"></td></tr><tr><td><h3>Second</h3></td></tr></table>',
+    ]) {
+      select(0, `<main><div>${html}</div></main>`);
+      const fields = resolveModelFields(latest(), model, { multi: true });
+      expect(fields.map((entry) => entry.itemIndex)).to.deep.equal([0, 0, 1, 1]);
+      expect(fields.filter((entry) => entry.label === 'Title').map((entry) => entry.value))
+        .to.deep.equal(['First', 'Second']);
+      expect(fields.slice(0, 3).every((entry) => !entry.error && entry.target)).to.equal(true);
+      expect(fields[2].target.rowIndex).to.equal(1);
+      expect(fields[3].error).to.include('found 0');
+      expect(fields[3].target).to.equal(null);
+      expect(new Set(fields.map((entry) => entry.key)).size).to.equal(4);
+    }
+  });
+
+  it('isolates ambiguous model fields to their item and keeps block-scoped matching without multi config', () => {
+    const model = { id: 'cards', fields: [{ component: 'text', name: 'h3', label: 'Title' }] };
+    select(0, '<main><div><div class="cards"><div><div><h3>First</h3><h3>Extra</h3></div></div><div><div><h3>Second</h3></div></div></div></div></main>');
+    const fields = resolveModelFields(latest(), model, { multi: true });
+    expect(fields[0].error).to.include('found 2');
+    expect(fields[1].error).to.equal('');
+    expect(fields[1].value).to.equal('Second');
+    expect(resolveModelFields(latest(), model)[0].error).to.include('found 3');
+  });
+
+  it('writes missing image alt text without changing its source, then preserves it on replacement', async () => {
+    select();
+    const imageTarget = target({ fieldIndex: 3 });
+    await apply({ type: 'setImageAlt', target: imageTarget, value: 'A <beautiful> image' });
+    let doc = new DOMParser().parseFromString(live, 'text/html');
+    expect(doc.querySelector('img').getAttribute('alt')).to.equal('A <beautiful> image');
+    expect(doc.querySelector('img').getAttribute('src')).to.equal('/media.png');
+    await apply({ type: 'setImage', target: imageTarget, src: 'https://example.com/new.png' });
+    doc = new DOMParser().parseFromString(live, 'text/html');
+    expect(doc.querySelector('img').getAttribute('alt')).to.equal('A <beautiful> image');
+    expect(doc.querySelector('img').getAttribute('src')).to.equal('https://example.com/new.png');
+    expect(doc.querySelector('h3').textContent).to.equal('Unique title');
+    expect(doc.querySelector('p').textContent).to.equal('Keep outside content');
+  });
+
+  it('guards image-alt writes against stale, wrong-field and read-only requests', async () => {
+    select();
+    const stale = latest();
+    select(0, live.replace('Unique title', 'Changed elsewhere'));
+    await expectError(apply({ type: 'setImageAlt', target: target({ fieldIndex: 3 }), value: 'Alt' }, stale), 'STALE_LIVE');
+    await expectError(apply({ type: 'setImageAlt', target: target(), value: 'Alt' }), 'INVALID_CHANGE');
+    select(0, live, false);
+    await expectError(apply({ type: 'setImageAlt', target: target({ fieldIndex: 3 }), value: 'Alt' }), 'READ_ONLY');
+  });
+
   it('uses live selection immediately without reading saved source or requiring a saved/live match', () => {
     select();
     expect(calls).to.have.length(0);
@@ -82,6 +224,16 @@ describe('block editor live HTML replacement adapter', () => {
     select(0, edited);
     expect(latest().editable).to.equal(true);
     expect(latest().revision).to.equal(edited);
+  });
+  it('loads block models through the edited site branch on the CORS-enabled code proxy', () => {
+    actions.dispose();
+    sdk.context = { ref: 'feature' };
+    actions = createDocumentActions(sdk);
+    expect(actions.codeOrigin).to.equal('https://feature--site--org.preview.da.live');
+    actions.dispose();
+    sdk.context = { ref: 'local' };
+    actions = createDocumentActions(sdk);
+    expect(actions.codeOrigin).to.equal('https://main--site--org.preview.da.live');
   });
   it('reads library configuration through authenticated fetching, not document source', async () => {
     const config = await actions.getEditorConfig();

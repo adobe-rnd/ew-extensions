@@ -1,5 +1,6 @@
 import { expect } from '@esm-bundle/chai';
 import { nothing } from 'da-lit';
+import { loadBlockModel, resetBlockModelCache } from '../../../tools/block-editor/models.js';
 
 describe('block editor sidebar workflow', () => {
   let Component;
@@ -7,6 +8,7 @@ describe('block editor sidebar workflow', () => {
   let element;
   let calls;
   let library;
+  let originalModelFetch;
   let unsubscribeCount = 0;
   const liveHtml = '<main><div><div class="cards"><div><div><p>Hello</p></div></div></div></div></main>';
   const blockTarget = { attribute: 'data-block-index', index: 10 };
@@ -90,6 +92,9 @@ describe('block editor sidebar workflow', () => {
   });
 
   beforeEach(async () => {
+    originalModelFetch = window.fetch;
+    window.fetch = (url, options) => (String(url).endsWith('/model.json')
+      ? Promise.resolve(new Response(null, { status: 404 })) : originalModelFetch(url, options));
     calls.length = 0;
     element = new Component();
     element.attachShadow({ mode: 'open' });
@@ -110,7 +115,10 @@ describe('block editor sidebar workflow', () => {
       type: 'text', rowCount: 1, cellCount: 1, fieldCount: 1,
     }];
   });
-  afterEach(() => element.remove());
+  afterEach(() => {
+    element.remove();
+    window.fetch = originalModelFetch;
+  });
 
   it('downloads content image bytes once for fields and repeating-item thumbnails', async () => {
     const fetch = sdk.actions.daFetch;
@@ -901,6 +909,277 @@ describe('block editor sidebar workflow', () => {
       library.resetBlockLibraryCache();
     }
   });
+  describe('model-driven fields', () => {
+    const heroHtml = '<main><div><div class="hero"><div><div><picture><img src="/photo.png"></picture></div></div><div><div><h1>Coffee</h1><p>Some <strong>rich</strong> text</p><p><a href="/old">Explore</a></p></div></div></div></div></main>';
+    let response;
+    let requests;
+    let modelFetch;
+    let index;
+    let template;
+    const model = [{
+      id: 'hero',
+      fields: [
+        { component: 'text', name: 'img[alt]', label: 'Alt' },
+        { component: 'text', name: 'h1', label: 'Title' },
+        { component: 'text', name: 'a', label: 'Link text' },
+        { component: 'text', name: 'a[href]', label: 'Destination' },
+        { component: 'text', name: 'p:has(strong)', label: 'Subtitle' },
+      ],
+    }];
+    beforeEach(() => {
+      resetBlockModelCache();
+      requests = [];
+      response = () => Response.json(model);
+      index = { data: [] };
+      template = '';
+      modelFetch = window.fetch;
+      window.fetch = async (url, options) => {
+        requests.push(String(url));
+        if (String(url).endsWith('/model.json')) return response();
+        if (String(url).endsWith('/fixture/library.json')) return Response.json(index);
+        if (String(url).endsWith('/fixture/model-cards.html')) return new Response(template);
+        return modelFetch(url, options);
+      };
+      element._hashState = { org: 'org', site: 'site' };
+      element._actions = { ...element._sourceActions, codeOrigin: window.location.origin };
+      library.configureLibrary(element._actions);
+      library.resetBlockLibraryCache();
+    });
+    afterEach(() => {
+      window.fetch = modelFetch;
+      resetBlockModelCache();
+      library.configureLibrary(sdk.actions);
+      library.resetBlockLibraryCache();
+    });
+    const selectHero = async () => {
+      element._actions.receiveLiveDocument({ html: heroHtml, selection: { blockIndex: 0 } });
+      await element._reloadLibrary();
+    };
+
+    it('uses the model as the complete form without a library and isolates unsafe fields', async () => {
+      await selectHero();
+      expect(element._fields.map((entry) => entry.label)).to.deep.equal(['Alt', 'Title', 'Link text', 'Destination', 'Subtitle']);
+      expect(requests).to.deep.equal([
+        `${window.location.origin}/blocks/hero/model.json`,
+        `${window.location.origin}/fixture/library.json`,
+      ]);
+      expect(element._generateFieldsContext).to.equal(null);
+      expect(element._variantOptions).to.deep.equal([]);
+      expect(element._fields[4].readOnly).to.equal(true);
+      expect(element._fields[4].error).to.include('cannot be edited safely');
+      expect(element._fields.slice(0, 4).every((entry) => !entry.readOnly)).to.equal(true);
+      expect(JSON.stringify(element._renderField(element._fields[2]))).not.to.include('URL');
+      expect(JSON.stringify(element._renderFields())).to.include('Refresh model');
+    });
+
+    it('edits alt, text and destination independently through the guarded source adapter', async () => {
+      let html = heroHtml;
+      const sendHTML = sdk.actions.sendHTML;
+      sdk.actions.sendHTML = async (replacement, { expected }) => {
+        expect(expected.html).to.equal(html);
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        doc.querySelector('.hero').outerHTML = replacement;
+        html = doc.querySelector('main').outerHTML;
+        return { ok: true, html, selection: { blockIndex: 0 }, editable: true };
+      };
+      try {
+        await selectHero();
+        const [alt, title, text, destination] = element._fields;
+        element._session.draft(alt, 'alt', 'Coffee beans');
+        element._session.draft(title, 'value', 'Morning coffee');
+        element._session.draft(text, 'value', 'Learn more');
+        element._session.draft(destination, 'href', '/new');
+        await element._commitText(alt, 'Coffee beans');
+        await element._commitText(title, 'Morning coffee');
+        await element._commitText(text, 'Learn more');
+        await element._commitText(destination, '/new');
+        expect(element._fieldError).to.equal('');
+        expect(element._session.drafts.size).to.equal(0);
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        expect(doc.querySelector('img').alt).to.equal('Coffee beans');
+        expect(doc.querySelector('img').getAttribute('src')).to.equal('/photo.png');
+        expect(doc.querySelector('h1').textContent).to.equal('Morning coffee');
+        expect(doc.querySelector('a').textContent).to.equal('Learn more');
+        expect(doc.querySelector('a').getAttribute('href')).to.equal('/new');
+        expect(doc.querySelector('strong').textContent).to.equal('rich');
+      } finally {
+        sdk.actions.sendHTML = sendHTML;
+      }
+    });
+
+    it('shows broken-model errors without falling back and refreshes the model', async () => {
+      response = () => new Response(null, { status: 403 });
+      await selectHero();
+      expect(element._modelError).to.include('403');
+      expect(element._fields).to.deep.equal([]);
+      expect(element._generateFieldsContext).to.equal(null);
+      response = () => Response.json(model);
+      await element._onRefreshLibrary();
+      expect(element._modelError).to.equal('');
+      expect(element._fields).to.have.length(5);
+      response = () => Response.json([{ ...model[0], fields: model[0].fields.slice(1, 2) }]);
+      await element._onRefreshLibrary();
+      expect(element._fields.map((entry) => entry.label)).to.deep.equal(['Title']);
+    });
+
+    it('reselects models after variant changes without another fetch and keeps library switching available', async () => {
+      response = () => Response.json([
+        model[0],
+        {
+          id: 'hero.left',
+          fields: [{ component: 'text', name: ':scope.hero.left h1', label: 'Left title' }],
+        },
+        {
+          id: 'hero.dark.left',
+          fields: [{ component: 'text', name: 'img[alt]', label: 'Dark image alt' }],
+        },
+      ]);
+      await selectHero();
+      const title = element._fields[1];
+      element._session.draft(title, 'value', 'Previous model draft');
+      element._actions.receiveLiveDocument({
+        html: heroHtml.replace('class="hero"', 'class="hero left"'), selection: { blockIndex: 0 },
+      });
+      await element._reloadLibrary();
+      expect(element._model.id).to.equal('hero.left');
+      expect(element._fields.map((entry) => entry.label)).to.deep.equal(['Left title']);
+      expect(element._fields[0].error).to.equal('');
+      await element._commitText(title, 'Previous model draft');
+      expect(element._fieldErrorCode).to.equal('STALE_LIVE');
+      expect(element._fields[0].value).to.equal('Coffee');
+      element._actions.receiveLiveDocument({
+        html: heroHtml.replace('class="hero"', 'class="hero left dark"'), selection: { blockIndex: 0 },
+      });
+      await element._reloadLibrary();
+      expect(element._model.id).to.equal('hero.dark.left');
+      expect(element._fields.map((entry) => entry.label)).to.deep.equal(['Dark image alt']);
+      await element._openBlockLibrary();
+      expect(calls.some(([type, name]) => type === 'showPanel' && name === 'blocks')).to.equal(true);
+      element._actions.receiveLiveDocument({
+        html: heroHtml.replace('class="hero"', 'class="hero other"'), selection: { blockIndex: 0 },
+      });
+      await element._reloadLibrary();
+      expect(element._model.id).to.equal('hero');
+      expect(requests.filter((url) => url.endsWith('/model.json'))).to.have.length(1);
+    });
+
+    it('shows ambiguous and unmatched model errors rather than falling back to library fields', async () => {
+      response = () => Response.json(['hero.left', 'hero.dark'].map((id) => ({ ...model[0], id })));
+      await selectHero();
+      expect(element._modelError).to.include('No model matches');
+      expect(element._fields).to.deep.equal([]);
+      element._actions.receiveLiveDocument({
+        html: heroHtml.replace('class="hero"', 'class="hero left dark"'), selection: { blockIndex: 0 },
+      });
+      await element._reloadLibrary();
+      expect(element._modelError).to.include('Multiple equally specific models');
+      expect(element._fields).to.deep.equal([]);
+      expect(element._generateFieldsContext).to.equal(null);
+    });
+
+    it('does not save a draft after its selector stops identifying the field', async () => {
+      await selectHero();
+      const title = element._fields[1];
+      element._session.draft(title, 'value', 'Draft title');
+      element._actions.receiveLiveDocument({
+        html: heroHtml.replaceAll('h1', 'h2'), selection: { blockIndex: 0 },
+      });
+      await element._commitText(title, 'Draft title');
+      expect(element._fieldErrorCode).to.equal('STALE_LIVE');
+      expect(element._session.value(title, 'value')).to.equal('Draft title');
+    });
+
+    describe('configured multi-item models', () => {
+      const row = (title) => `<div><div><p><img src="/photo.png"></p><p><strong>${title}</strong></p><p>Description</p></div></div>`;
+      let html;
+      let sendHTML;
+      const selectCards = async () => {
+        element._actions.receiveLiveDocument({ html, selection: { blockIndex: 0 } });
+        await element._reloadLibrary();
+      };
+      const titles = () => [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('strong')]
+        .map((entry) => entry.textContent);
+      beforeEach(() => {
+        html = `<main><div><div class="cards">${row('First')}${row('Second')}</div></div></main>`;
+        response = () => Response.json([{
+          id: 'cards',
+          fields: [
+            { component: 'reference', name: 'img[src]', label: 'Card image' },
+            { component: 'text', name: 'img[alt]', label: 'Card alt' },
+            { component: 'text', name: 'p:has(> strong)', label: 'Card title' },
+          ],
+        }]);
+        index = {
+          data: [{ name: 'Cards', path: `${window.location.origin}/fixture/model-cards.html` }],
+          editor: { data: [{ block: 'cards', property: 'multi' }] },
+        };
+        template = `<main><div><div class="cards">${row('Template')}</div></div></main>`;
+        sendHTML = sdk.actions.sendHTML;
+        sdk.actions.sendHTML = async (replacement, { expected }) => {
+          expect(expected.html).to.equal(html);
+          const doc = new DOMParser().parseFromString(html, 'text/html');
+          doc.querySelector('.cards').outerHTML = replacement;
+          html = doc.querySelector('main').outerHTML;
+          return { ok: true, html, selection: { blockIndex: 0 }, editable: true };
+        };
+      });
+      afterEach(() => { sdk.actions.sendHTML = sendHTML; });
+
+      it('uses configured multi mode, model fields and library insertion with guarded per-item edits', async () => {
+        await selectCards();
+        expect(element._libraryError).to.equal('');
+        expect(element._isMulti).to.equal(true);
+        expect(element._fields.map((entry) => entry.itemIndex)).to.deep.equal([0, 0, 0, 1, 1, 1]);
+        expect(element._fields.every((entry) => !entry.error)).to.equal(true);
+        expect(element._fieldDefinitions).to.deep.equal([]);
+        expect(element._generateFieldsContext).to.equal(null);
+        const rendered = JSON.stringify(element._renderItems());
+        expect(rendered).to.include('Edit item 1 fields');
+        expect(rendered).to.include('Edit item 2 fields');
+        const [, firstAlt, firstTitle, , secondAlt, secondTitle] = element._fields;
+        await element._commitText(secondTitle, 'Second edited');
+        await element._commitText(firstTitle, 'First edited');
+        await element._commitText(firstAlt, 'First image');
+        await element._commitText(secondAlt, 'Second image');
+        expect(element._fieldError).to.equal('');
+        expect(titles()).to.deep.equal(['First edited', 'Second edited']);
+        const images = new DOMParser().parseFromString(html, 'text/html').querySelectorAll('img');
+        expect([...images].map((image) => image.alt)).to.deep.equal(['First image', 'Second image']);
+        expect([...images].map((image) => image.getAttribute('src'))).to.deep.equal(['/photo.png', '/photo.png']);
+        element._onAddItem();
+        await element._documentOperation;
+        await element._reloadLibrary({ keep: true });
+        expect(titles()).to.deep.equal(['First edited', 'Second edited', 'Template']);
+        expect(element._fields).to.have.length(9);
+        await element._moveItem(element._getItemView(), 2, 0);
+        expect(titles()).to.deep.equal(['Template', 'First edited', 'Second edited']);
+        element._onDeleteItem(0);
+        await element._documentOperation;
+        await element._reloadLibrary({ keep: true });
+        expect(titles()).to.deep.equal(['First edited', 'Second edited']);
+        expect(element._fields.filter((entry) => entry.label === 'Card title').map((entry) => entry.value))
+          .to.deep.equal(['First edited', 'Second edited']);
+      });
+
+      it('keeps existing items editable without an insertion template and refreshes multi configuration', async () => {
+        index.data = [];
+        await selectCards();
+        expect(element._isMulti).to.equal(true);
+        expect(element._multiTemplateRow).to.equal(null);
+        expect(element._fields).to.have.length(6);
+        element._onAddItem();
+        expect(titles()).to.deep.equal(['First', 'Second']);
+        await element._commitText(element._fields[5], 'Still editable');
+        expect(titles()).to.deep.equal(['First', 'Still editable']);
+        index.editor.data = [];
+        await element._onRefreshLibrary();
+        expect(element._isMulti).to.equal(false);
+        expect(element._fields).to.have.length(3);
+        expect(element._fields[2].error).to.include('found 2');
+      });
+    });
+  });
+
   describe('template selection and reload', () => {
     const picture = '<picture><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></picture>';
     const video = '<p><a href="https://example.com/v.mp4">Video</a></p>';
@@ -934,11 +1213,13 @@ describe('block editor sidebar workflow', () => {
 
     beforeEach(async () => {
       ({ describeBlock } = await import('../../../tools/block-editor/document.js'));
+      resetBlockModelCache();
       revision = 1;
       fetchError = false;
       multi = true;
       originalFetch = window.fetch;
       window.fetch = async (url) => {
+        if (url.endsWith('/model.json')) return new Response(null, { status: 404 });
         if (fetchError) throw new Error('Library unavailable');
         return url.endsWith('.json')
           ? Response.json({
@@ -951,14 +1232,20 @@ describe('block editor sidebar workflow', () => {
               <div class="content alt"><div><div><p>Title</p>${video}</div></div></div>${metadata('Video')}
             </div></main>`);
       };
-      const actions = { ...sdk.actions, describeBlock: async (args) => describeBlock(args) };
+      const actions = {
+        ...sdk.actions,
+        codeOrigin: window.location.origin,
+        describeBlock: async (args) => describeBlock(args),
+      };
       library.configureLibrary(actions);
       library.resetBlockLibraryCache();
       element._hashState = { org: 'org', site: 'site' };
       element._actions = actions;
+      await loadBlockModel(window.location.origin, 'content');
     });
     afterEach(() => {
       window.fetch = originalFetch;
+      resetBlockModelCache();
       library.configureLibrary(sdk.actions);
       library.resetBlockLibraryCache();
     });
@@ -1081,8 +1368,14 @@ describe('block editor sidebar workflow', () => {
       await loadImage();
       const originalLoadVariants = element._loadVariants;
       let reject;
-      element._loadVariants = () => new Promise((resolve, rejectLoad) => { reject = rejectLoad; });
+      let start;
+      const started = new Promise((resolve) => { start = resolve; });
+      element._loadVariants = () => new Promise((resolve, rejectLoad) => {
+        reject = rejectLoad;
+        start();
+      });
       const loading = element._reloadLibrary();
+      await started;
       element._loadVariants = originalLoadVariants;
       try {
         await flush();
