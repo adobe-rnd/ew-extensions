@@ -132,7 +132,8 @@ const blockLayout = (block) => [block.name, block.variant, block.rows.map(rowLay
 function fieldContent(field, edit) {
   const value = edit && targetKey(field.target) === targetKey(edit.target)
     ? { ...field, [edit.property]: edit.value } : field;
-  return [fieldLayout(value), value.value, value.href, value.items?.map((item) => fieldContent(item, edit))];
+  return [fieldLayout(value), value.value, value.href, value.alt,
+    value.items?.map((item) => fieldContent(item, edit))];
 }
 const cellContent = (cell, edit) => cell.fields.map((field) => fieldContent(field, edit));
 const rowContent = (row, edit) => [row.key, row.cells.map((cell) => cellContent(cell, edit))];

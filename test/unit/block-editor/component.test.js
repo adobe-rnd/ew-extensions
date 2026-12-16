@@ -1,5 +1,6 @@
 import { expect } from '@esm-bundle/chai';
 import { nothing } from 'da-lit';
+import { loadBlockModel, resetBlockModelCache } from '../../../tools/block-editor/models.js';
 
 describe('block editor sidebar workflow', () => {
   let Component;
@@ -7,6 +8,7 @@ describe('block editor sidebar workflow', () => {
   let element;
   let calls;
   let library;
+  let originalModelFetch;
   let unsubscribeCount = 0;
   const liveHtml = '<main><div><div class="cards"><div><div><p>Hello</p></div></div></div></div></main>';
   const blockTarget = { attribute: 'data-block-index', index: 10 };
@@ -90,6 +92,9 @@ describe('block editor sidebar workflow', () => {
   });
 
   beforeEach(async () => {
+    originalModelFetch = window.fetch;
+    window.fetch = (url, options) => (String(url).endsWith('/model.json')
+      ? Promise.resolve(new Response(null, { status: 404 })) : originalModelFetch(url, options));
     calls.length = 0;
     element = new Component();
     element.attachShadow({ mode: 'open' });
@@ -110,7 +115,10 @@ describe('block editor sidebar workflow', () => {
       type: 'text', rowCount: 1, cellCount: 1, fieldCount: 1,
     }];
   });
-  afterEach(() => element.remove());
+  afterEach(() => {
+    element.remove();
+    window.fetch = originalModelFetch;
+  });
 
   it('downloads content image bytes once for fields and repeating-item thumbnails', async () => {
     const fetch = sdk.actions.daFetch;
@@ -901,6 +909,119 @@ describe('block editor sidebar workflow', () => {
       library.resetBlockLibraryCache();
     }
   });
+  describe('model-driven fields', () => {
+    const heroHtml = '<main><div><div class="hero"><div><div><picture><img src="/photo.png"></picture></div></div><div><div><h1>Coffee</h1><p>Some <strong>rich</strong> text</p><p><a href="/old">Explore</a></p></div></div></div></div></main>';
+    let response;
+    let requests;
+    let modelFetch;
+    const model = [{
+      id: 'hero',
+      fields: [
+        { component: 'text', name: 'img[alt]', label: 'Alt' },
+        { component: 'text', name: 'h1', label: 'Title' },
+        { component: 'text', name: 'a', label: 'Link text' },
+        { component: 'text', name: 'a[href]', label: 'Destination' },
+        { component: 'text', name: 'p:has(strong)', label: 'Subtitle' },
+      ],
+    }];
+    beforeEach(() => {
+      resetBlockModelCache();
+      requests = [];
+      response = () => Response.json(model);
+      modelFetch = window.fetch;
+      window.fetch = async (url, options) => {
+        requests.push(String(url));
+        if (String(url).endsWith('/model.json')) return response();
+        return modelFetch(url, options);
+      };
+      element._hashState = { org: 'org', site: 'site' };
+      element._actions = { ...element._sourceActions, codeOrigin: window.location.origin };
+    });
+    afterEach(() => {
+      window.fetch = modelFetch;
+      resetBlockModelCache();
+    });
+    const selectHero = async () => {
+      element._actions.receiveLiveDocument({ html: heroHtml, selection: { blockIndex: 0 } });
+      await element._reloadLibrary();
+    };
+
+    it('uses the model as the complete form without a library and isolates unsafe fields', async () => {
+      await selectHero();
+      expect(element._fields.map((entry) => entry.label)).to.deep.equal(['Alt', 'Title', 'Link text', 'Destination', 'Subtitle']);
+      expect(requests).to.deep.equal([`${window.location.origin}/blocks/hero/model.json`]);
+      expect(element._generateFieldsContext).to.equal(null);
+      expect(element._variantOptions).to.deep.equal([]);
+      expect(element._fields[4].readOnly).to.equal(true);
+      expect(element._fields[4].error).to.include('cannot be edited safely');
+      expect(element._fields.slice(0, 4).every((entry) => !entry.readOnly)).to.equal(true);
+      expect(JSON.stringify(element._renderField(element._fields[2]))).not.to.include('URL');
+      expect(JSON.stringify(element._renderFields())).to.include('Refresh model');
+    });
+
+    it('edits alt, text and destination independently through the guarded source adapter', async () => {
+      let html = heroHtml;
+      const sendHTML = sdk.actions.sendHTML;
+      sdk.actions.sendHTML = async (replacement, { expected }) => {
+        expect(expected.html).to.equal(html);
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        doc.querySelector('.hero').outerHTML = replacement;
+        html = doc.querySelector('main').outerHTML;
+        return { ok: true, html, selection: { blockIndex: 0 }, editable: true };
+      };
+      try {
+        await selectHero();
+        const [alt, title, text, destination] = element._fields;
+        element._session.draft(alt, 'alt', 'Coffee beans');
+        element._session.draft(title, 'value', 'Morning coffee');
+        element._session.draft(text, 'value', 'Learn more');
+        element._session.draft(destination, 'href', '/new');
+        await element._commitText(alt, 'Coffee beans');
+        await element._commitText(title, 'Morning coffee');
+        await element._commitText(text, 'Learn more');
+        await element._commitText(destination, '/new');
+        expect(element._fieldError).to.equal('');
+        expect(element._session.drafts.size).to.equal(0);
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        expect(doc.querySelector('img').alt).to.equal('Coffee beans');
+        expect(doc.querySelector('img').getAttribute('src')).to.equal('/photo.png');
+        expect(doc.querySelector('h1').textContent).to.equal('Morning coffee');
+        expect(doc.querySelector('a').textContent).to.equal('Learn more');
+        expect(doc.querySelector('a').getAttribute('href')).to.equal('/new');
+        expect(doc.querySelector('strong').textContent).to.equal('rich');
+      } finally {
+        sdk.actions.sendHTML = sendHTML;
+      }
+    });
+
+    it('shows broken-model errors without falling back and refreshes the model', async () => {
+      response = () => new Response(null, { status: 403 });
+      await selectHero();
+      expect(element._modelError).to.include('403');
+      expect(element._fields).to.deep.equal([]);
+      expect(element._generateFieldsContext).to.equal(null);
+      response = () => Response.json(model);
+      await element._onRefreshLibrary();
+      expect(element._modelError).to.equal('');
+      expect(element._fields).to.have.length(5);
+      response = () => Response.json([{ ...model[0], fields: model[0].fields.slice(1, 2) }]);
+      await element._onRefreshLibrary();
+      expect(element._fields.map((entry) => entry.label)).to.deep.equal(['Title']);
+    });
+
+    it('does not save a draft after its selector stops identifying the field', async () => {
+      await selectHero();
+      const title = element._fields[1];
+      element._session.draft(title, 'value', 'Draft title');
+      element._actions.receiveLiveDocument({
+        html: heroHtml.replaceAll('h1', 'h2'), selection: { blockIndex: 0 },
+      });
+      await element._commitText(title, 'Draft title');
+      expect(element._fieldErrorCode).to.equal('STALE_LIVE');
+      expect(element._session.value(title, 'value')).to.equal('Draft title');
+    });
+  });
+
   describe('template selection and reload', () => {
     const picture = '<picture><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></picture>';
     const video = '<p><a href="https://example.com/v.mp4">Video</a></p>';
@@ -934,11 +1055,13 @@ describe('block editor sidebar workflow', () => {
 
     beforeEach(async () => {
       ({ describeBlock } = await import('../../../tools/block-editor/document.js'));
+      resetBlockModelCache();
       revision = 1;
       fetchError = false;
       multi = true;
       originalFetch = window.fetch;
       window.fetch = async (url) => {
+        if (url.endsWith('/model.json')) return new Response(null, { status: 404 });
         if (fetchError) throw new Error('Library unavailable');
         return url.endsWith('.json')
           ? Response.json({
@@ -951,14 +1074,20 @@ describe('block editor sidebar workflow', () => {
               <div class="content alt"><div><div><p>Title</p>${video}</div></div></div>${metadata('Video')}
             </div></main>`);
       };
-      const actions = { ...sdk.actions, describeBlock: async (args) => describeBlock(args) };
+      const actions = {
+        ...sdk.actions,
+        codeOrigin: window.location.origin,
+        describeBlock: async (args) => describeBlock(args),
+      };
       library.configureLibrary(actions);
       library.resetBlockLibraryCache();
       element._hashState = { org: 'org', site: 'site' };
       element._actions = actions;
+      await loadBlockModel(window.location.origin, 'content');
     });
     afterEach(() => {
       window.fetch = originalFetch;
+      resetBlockModelCache();
       library.configureLibrary(sdk.actions);
       library.resetBlockLibraryCache();
     });
@@ -1081,8 +1210,14 @@ describe('block editor sidebar workflow', () => {
       await loadImage();
       const originalLoadVariants = element._loadVariants;
       let reject;
-      element._loadVariants = () => new Promise((resolve, rejectLoad) => { reject = rejectLoad; });
+      let start;
+      const started = new Promise((resolve) => { start = resolve; });
+      element._loadVariants = () => new Promise((resolve, rejectLoad) => {
+        reject = rejectLoad;
+        start();
+      });
       const loading = element._reloadLibrary();
+      await started;
       element._loadVariants = originalLoadVariants;
       try {
         await flush();

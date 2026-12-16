@@ -4,8 +4,9 @@ import { setConfig } from 'https://da.live/nx2/scripts/nx.js';
 import {
   config, ADMIN_URLS, isLocalHost, setAdminEnvironment,
 } from './config.js';
-import { createDocumentActions, IMAGE_FILE_TYPES } from './document.js';
+import { createDocumentActions, IMAGE_FILE_TYPES, resolveModelFields } from './document.js';
 import { createImagePreviews } from './image-preview.js';
+import { loadBlockModel, resetBlockModelCache } from './models.js';
 import {
   normalizeBlockName, buildBlockFieldDefinitions, resolveBlockFields,
   processBlockOptions, normalizeForSlashMenu, sameTarget, blockFieldStructure, EditorSession,
@@ -55,6 +56,8 @@ export class EwBlockProperties extends LitElement {
     _listDrag: { state: true },
     _listDrop: { state: true },
     _fieldDefinitions: { state: true },
+    _model: { state: true },
+    _modelError: { state: true },
     _blockOptions: { state: true },
     _fieldError: { state: true },
     _fieldErrorCode: { state: true },
@@ -75,6 +78,8 @@ export class EwBlockProperties extends LitElement {
     this._isMulti = false;
     this._multiTemplateRow = null;
     this._fieldDefinitions = [];
+    this._model = null;
+    this._modelError = '';
     this._blockOptions = null;
     this._fieldError = '';
     this._fieldErrorCode = '';
@@ -218,6 +223,7 @@ export class EwBlockProperties extends LitElement {
 
   _renderTextField(field, disabled) {
     const id = `ew-block-field-${field.key}`;
+    const property = field.property || 'value';
     let control;
     if (field.values?.length) {
       control = html`
@@ -232,22 +238,22 @@ export class EwBlockProperties extends LitElement {
           @change=${(e) => this._commitText(field, e.detail.value)}></nx-picker>`;
     } else if (field.multiline) {
       control = html`
-        <textarea id=${id} class="nx-input ew-block-textarea" rows="4" .value=${this._session.value(field, 'value')}
+        <textarea id=${id} class="nx-input ew-block-textarea" rows="4" .value=${this._session.value(field, property)}
           ?readonly=${disabled || field.readOnly}
-          @focus=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
-          @input=${(e) => this._session.draft(field, 'value', e.target.value)}
+          @focus=${() => this._session.draft(field, property, this._session.value(field, property))}
+          @input=${(e) => this._session.draft(field, property, e.target.value)}
           @blur=${(e) => this._commitText(field, e.target.value)}></textarea>`;
     } else {
-      control = html`<input id=${id} class="nx-input" type="text" .value=${this._session.value(field, 'value')}
+      control = html`<input id=${id} class="nx-input" type="text" .value=${this._session.value(field, property)}
         ?readonly=${disabled || field.readOnly}
-        @focus=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
-        @input=${(e) => this._session.draft(field, 'value', e.target.value)}
+        @focus=${() => this._session.draft(field, property, this._session.value(field, property))}
+        @input=${(e) => this._session.draft(field, property, e.target.value)}
         @blur=${(e) => this._commitText(field, e.target.value)}>`;
     }
     return html`
       <label for=${id}>${field.label}</label>
       ${control}
-      ${field.href !== undefined ? html`
+      ${field.href !== undefined && !field.modelField ? html`
         <label for="${id}-url">URL</label>
         <input id="${id}-url" class="nx-input" type="url" .value=${this._session.value(field, 'href')}
           ?readonly=${disabled || field.readOnly}
@@ -406,10 +412,15 @@ export class EwBlockProperties extends LitElement {
   }
 
   async _reloadLibrary({ keep = false } = {}) {
-    const loading = Promise.all([this._loadVariants({ keep }), this._loadFields({ keep })]);
+    this._variantLoadId = (this._variantLoadId ?? 0) + 1;
+    if (!keep) this._variantOptions = [];
+    const loading = this._loadFields({ keep });
     const loadId = this._fieldLoadId;
     try {
       await loading;
+      if (loadId !== this._fieldLoadId || !this.isConnected) return;
+      if (this._model || this._modelError) this._variantOptions = [];
+      else await this._loadVariants({ keep });
     } catch (error) {
       if (this.isConnected && loadId === this._fieldLoadId) {
         this._libraryError = `Unable to load block library: ${error.message}`;
@@ -629,12 +640,35 @@ export class EwBlockProperties extends LitElement {
       this._fieldDefinitions = [];
       this._blockOptions = null;
       this._generateFieldsContext = null;
+      this._model = null;
+      this._modelError = '';
     }
     const { org, site } = this._hashState ?? {};
     const name = this._name;
     const variant = this._variant;
     if (!org || !site || !name || !this._actions) return;
     try {
+      let model;
+      try {
+        model = await loadBlockModel(this._actions.codeOrigin, name);
+      } catch (error) {
+        if (loadId !== this._fieldLoadId || !this.isConnected) return;
+        this._model = null;
+        this._modelError = `Unable to load block model: ${error.message}`;
+        this._fieldDefinitions = [];
+        this._generateFieldsContext = null;
+        return;
+      }
+      if (loadId !== this._fieldLoadId || !this.isConnected) return;
+      this._model = model;
+      this._modelError = '';
+      if (model) {
+        this._isMulti = false;
+        this._fieldDefinitions = [];
+        this._generateFieldsContext = null;
+        this._blockOptions = null;
+        return;
+      }
       const [multi, { ext, blocks, warnings = [] }, options] = await Promise.all([
         isMultiBlock(org, site, name), loadBlockLibrary(org, site), loadBlockOptions(org, site),
       ]);
@@ -772,9 +806,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     this._refreshingLibrary = true;
     resetBlockLibraryCache();
     resetBlockOptionsCache();
-    const loading = Promise.all([
-      this._loadVariants(), this._loadFields(),
-    ]);
+    resetBlockModelCache();
+    const loading = this._reloadLibrary();
     const loadId = this._fieldLoadId;
     try {
       await loading;
@@ -788,6 +821,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   get _fields() {
+    if (this._model) return resolveModelFields(this._session.snapshot, this._model);
     const options = this._blockOptions?.get(this._name);
     const block = this._itemTable;
     const definitions = this._fieldDefinitions ?? [];
@@ -818,7 +852,9 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   _commitText(field, value) {
-    return this._commitValue(field, 'value', value, 'setText');
+    const property = field.property || 'value';
+    const type = { alt: 'setImageAlt', href: 'setLink' }[property] || 'setText';
+    return this._commitValue(field, property, value, type);
   }
 
   async _commitValue(field, property, value, type) {
@@ -904,13 +940,15 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   _renderField(field) {
     const disabled = this._disabled || this._documentBusy || !field.target || field.readOnly;
     let control = nothing;
-    if (field.type === 'text') control = this._renderTextField(field, disabled);
+    if (field.type === 'text' || (field.modelField && field.property !== 'value')) {
+      control = this._renderTextField(field, disabled);
+    }
     if (field.type === 'list') control = this._renderListField(field, disabled);
     return html`
           <div class="nx-form-field ew-block-field ${field.type === 'list' || field.href !== undefined ? 'ew-block-field-group' : ''}"
             data-field=${field.label}
             aria-disabled=${disabled || field.readOnly}>
-            ${field.type === 'image' ? html`
+            ${field.type === 'image' && (!field.modelField || field.property === 'value') ? html`
               <label>${field.label}</label>
               ${field.value ? html`<img class="ew-block-field-image"
                 src=${this._imagePreviews?.get(field.previewSrc || field.value) ?? nothing}
@@ -938,6 +976,11 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   _renderFields() {
     return html`
+      ${this._model || this._modelError ? html`
+        <button type="button" class="nx-form-btn-secondary"
+          ?disabled=${this._refreshingLibrary}
+          @click=${this._onRefreshLibrary}>${this._refreshingLibrary ? 'Refreshing...' : 'Refresh model'}</button>
+      ` : nothing}
       ${this._generateFieldsContext ? html`
         <button type="button" class="nx-form-btn-secondary ew-block-generate-fields"
           ?disabled=${this._refreshingLibrary}
@@ -953,6 +996,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
       ` : nothing}
       ${this._isMulti ? nothing : this._fields.map((field) => this._renderField(field))}
       ${this._libraryError ? html`<p class="nx-input-error-msg" role="alert">${this._libraryError}</p>` : nothing}
+      ${this._modelError ? html`<p class="nx-input-error-msg" role="alert">${this._modelError}</p>` : nothing}
       ${this._renderEditError()}`;
   }
 

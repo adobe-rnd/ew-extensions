@@ -137,6 +137,102 @@ function fieldElement(table, target) {
   return target.itemIndex === undefined ? field : field?.children[target.itemIndex];
 }
 
+export function resolveModelFields(snapshot, model) {
+  const block = snapshot?.blocks.find((entry) => (
+    entry.target.index === snapshot.selectedBlock?.index
+    && entry.target.attribute === snapshot.selectedBlock?.attribute
+  ));
+  if (!block) return [];
+  const source = sourceBlocks(parse(snapshot.html))[block.target.index];
+  if (!source) return [];
+  const table = blockTable(source);
+  const root = document.createElement('div');
+  root.className = source.tagName === 'TABLE'
+    ? [block.name, ...block.variant.split(',')]
+      .map((value) => normalizeBlockName(value).replaceAll(' ', '-')).filter(Boolean).join(' ')
+    : source.className;
+  const candidates = [];
+  [...table.rows].slice(1).forEach((row, rowIndex) => {
+    const rowElement = root.appendChild(document.createElement('div'));
+    [...row.cells].forEach((cell, cellIndex) => {
+      const column = rowElement.appendChild(document.createElement('div'));
+      column.innerHTML = cell.innerHTML;
+      contentFields(column).forEach((element, fieldIndex) => {
+        const field = block.rows[rowIndex]?.cells[cellIndex]?.fields[fieldIndex];
+        if (field) candidates.push({ element, field });
+      });
+    });
+  });
+  const allowed = new Set(['component', 'name', 'label', 'valueType']);
+  const fields = model.fields.map((definition, index) => {
+    const invalid = (error) => ({
+      key: `model-${model.id}-${index}`,
+      label: typeof definition?.label === 'string' ? definition.label : `Field ${index + 1}`,
+      type: 'text',
+      value: '',
+      readOnly: true,
+      target: null,
+      error,
+    });
+    if (!definition || typeof definition.name !== 'string' || !definition.name.trim()
+      || typeof definition.label !== 'string' || !definition.label.trim()) {
+      return invalid('Model fields need a non-empty name and label.');
+    }
+    if (!['text', 'textarea', 'reference'].includes(definition.component)
+      || (definition.valueType !== undefined && definition.valueType !== 'string')) {
+      return invalid('This model component or valueType is not supported.');
+    }
+    const unsupported = Object.keys(definition).filter((key) => !allowed.has(key));
+    if (unsupported.length) return invalid(`Unsupported model settings: ${unsupported.join(', ')}.`);
+    const attribute = definition.name.match(/\[(src|alt|href)\]$/)?.[1];
+    const selector = attribute ? definition.name.slice(0, -attribute.length - 2) : definition.name;
+    let matches;
+    try { matches = [...root.querySelectorAll(selector)]; } catch {
+      return invalid(`Invalid selector: ${definition.name}`);
+    }
+    if (matches.length !== 1) return invalid(`Selector must match exactly one element; found ${matches.length}: ${definition.name}`);
+    const selected = matches[0];
+    const candidate = candidates.find(({ element, field }) => (
+      element === selected
+      || (field.type === 'image' && element.querySelector('img') === selected)
+      || (field.href !== undefined && element.querySelector('a') === selected)
+    ));
+    if (!candidate) return invalid('The selector does not identify a supported content field.');
+    const { field } = candidate;
+    const image = field.type === 'image' && selected.matches('img');
+    const link = field.href !== undefined && selected.matches('a');
+    const compatible = definition.component === 'reference'
+      ? image && attribute === 'src'
+      : (image && attribute === 'alt') || (link && attribute === 'href')
+        || (!attribute && field.type === 'text');
+    if (!compatible) return invalid('The model component and selected content or attribute do not match.');
+    const property = { alt: 'alt', href: 'href' }[attribute] || 'value';
+    return {
+      ...field,
+      key: `model-${model.id}-${index}-${JSON.stringify(field.target)}`,
+      label: definition.label,
+      modelField: true,
+      property,
+      multiline: definition.component === 'textarea' || field.multiline,
+      error: field.readOnly ? 'This content cannot be edited safely with the current controls.' : '',
+    };
+  });
+  fields.forEach((field) => {
+    if (!field.target) return;
+    const duplicates = fields.filter((other) => (
+      other.target && JSON.stringify(other.target) === JSON.stringify(field.target)
+      && other.property === field.property
+    ));
+    if (duplicates.length > 1) {
+      duplicates.forEach((other) => {
+        other.readOnly = true;
+        other.error = 'Multiple model fields target the same content property.';
+      });
+    }
+  });
+  return fields;
+}
+
 function replaceText(element, value) {
   element.replaceChildren();
   String(value).split('\n').forEach((line, index) => {
@@ -186,6 +282,9 @@ function applyChange(table, change) {
       source.removeAttribute('sizes');
       source.removeAttribute('type');
     });
+  } else if (change.type === 'setImageAlt' && descriptor.type === 'image') {
+    const image = element.matches('img') ? element : element.querySelector('img');
+    image.setAttribute('alt', String(change.value));
   } else if (change.type === 'setText' && descriptor.type === 'text') {
     replaceText(textContainer(element.matches('a') ? element : element.querySelector('a') || element), change.value);
   } else if (change.type === 'setLink' && descriptor.href !== undefined) {
@@ -294,6 +393,7 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
   };
   return {
     ...sdk.actions,
+    codeOrigin: `https://${ref === 'local' ? 'main' : ref}--${siteName}--${org}.preview.da.live`,
     dispose() { disposed = true; },
     describeBlock: async (request) => describeBlock(request),
     getEditorConfig: async () => {
