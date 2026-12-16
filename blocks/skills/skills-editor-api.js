@@ -634,13 +634,22 @@ export async function isCmaEntitled() {
   }
 }
 
-// The bridge requires x-tenant-id (the org getImsOrgId() picks). Same as da-nx hasImsOrg.
+// The bridge requires x-tenant-id (the org getImsOrgId() picks). Waits for
+// IMS the same way aoAuthContext() does (da-live boots IMS async and doesn't
+// wait before loading blocks, #120 review) before reading the profile - a
+// profile read while IMS is still loading would otherwise read as "no org"
+// and silently drop an entitled user to legacy. If IMS never becomes ready
+// or errors, keep CMA (the bridge still enforces access) rather than
+// guessing "no org".
 export async function hasImsOrg() {
+  const token = await waitForImsToken();
+  if (!token) return true;
   try {
     const profile = await window.adobeIMS?.getProfile();
-    return Boolean(getImsOrgId(profile?.projectedProductContext));
+    if (!profile) return true;
+    return Boolean(getImsOrgId(profile.projectedProductContext));
   } catch {
-    return false;
+    return true;
   }
 }
 
