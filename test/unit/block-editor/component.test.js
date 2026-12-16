@@ -1022,6 +1022,61 @@ describe('block editor sidebar workflow', () => {
       expect(element._fields.map((entry) => entry.label)).to.deep.equal(['Title']);
     });
 
+    it('reselects models after variant changes without another fetch and keeps library switching available', async () => {
+      response = () => Response.json([
+        model[0],
+        {
+          id: 'hero.left',
+          fields: [{ component: 'text', name: ':scope.hero.left h1', label: 'Left title' }],
+        },
+        {
+          id: 'hero.dark.left',
+          fields: [{ component: 'text', name: 'img[alt]', label: 'Dark image alt' }],
+        },
+      ]);
+      await selectHero();
+      const title = element._fields[1];
+      element._session.draft(title, 'value', 'Previous model draft');
+      element._actions.receiveLiveDocument({
+        html: heroHtml.replace('class="hero"', 'class="hero left"'), selection: { blockIndex: 0 },
+      });
+      await element._reloadLibrary();
+      expect(element._model.id).to.equal('hero.left');
+      expect(element._fields.map((entry) => entry.label)).to.deep.equal(['Left title']);
+      expect(element._fields[0].error).to.equal('');
+      await element._commitText(title, 'Previous model draft');
+      expect(element._fieldErrorCode).to.equal('STALE_LIVE');
+      expect(element._fields[0].value).to.equal('Coffee');
+      element._actions.receiveLiveDocument({
+        html: heroHtml.replace('class="hero"', 'class="hero left dark"'), selection: { blockIndex: 0 },
+      });
+      await element._reloadLibrary();
+      expect(element._model.id).to.equal('hero.dark.left');
+      expect(element._fields.map((entry) => entry.label)).to.deep.equal(['Dark image alt']);
+      await element._openBlockLibrary();
+      expect(calls.some(([type, name]) => type === 'showPanel' && name === 'blocks')).to.equal(true);
+      element._actions.receiveLiveDocument({
+        html: heroHtml.replace('class="hero"', 'class="hero other"'), selection: { blockIndex: 0 },
+      });
+      await element._reloadLibrary();
+      expect(element._model.id).to.equal('hero');
+      expect(requests.filter((url) => url.endsWith('/model.json'))).to.have.length(1);
+    });
+
+    it('shows ambiguous and unmatched model errors rather than falling back to library fields', async () => {
+      response = () => Response.json(['hero.left', 'hero.dark'].map((id) => ({ ...model[0], id })));
+      await selectHero();
+      expect(element._modelError).to.include('No model matches');
+      expect(element._fields).to.deep.equal([]);
+      element._actions.receiveLiveDocument({
+        html: heroHtml.replace('class="hero"', 'class="hero left dark"'), selection: { blockIndex: 0 },
+      });
+      await element._reloadLibrary();
+      expect(element._modelError).to.include('Multiple equally specific models');
+      expect(element._fields).to.deep.equal([]);
+      expect(element._generateFieldsContext).to.equal(null);
+    });
+
     it('does not save a draft after its selector stops identifying the field', async () => {
       await selectHero();
       const title = element._fields[1];

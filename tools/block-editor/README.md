@@ -29,7 +29,7 @@ Add `/blocks/<block-name>/model.json` to the edited site's codebase to define a
 block's form without library field metadata. The extension requests the file
 from the site's code through DA's CORS-enabled preview proxy, using the SDK's
 branch (default `main`), not from the extension's origin or a shared block
-library. One model applies to all of the block's variants:
+library. The file contains a non-empty array of models:
 
 ```json
 [
@@ -40,9 +40,30 @@ library. One model applies to all of the block's variants:
       { "component": "text", "name": "img[alt]", "label": "Alternative text" },
       { "component": "text", "name": "h1", "label": "Title" }
     ]
+  },
+  {
+    "id": "hero.compact",
+    "fields": [
+      { "component": "text", "name": "h1", "label": "Compact title" }
+    ]
   }
 ]
 ```
+
+Model IDs identify the block's EDS classes, without a leading dot:
+`hero.compact` matches a `hero` block with the `compact` variant. IDs use lowercase
+letters, digits and hyphen-separated words; dots separate the block name from
+variant classes. IDs must be unique, and class tokens cannot repeat within an ID.
+Variant class order does not matter. The model whose variant classes all match
+and which has the most classes wins: `hero.compact.dark` wins over `hero.compact`
+for a `hero` with both variants. A base ID such as `hero` is the fallback for
+variants without a more specific model. Equally specific matches or no matching
+model produce an error, not a fallback to library fields.
+
+Each model defines its complete form; fields are not inherited from the base
+model. Changing the block's variant reselects the model from the cached file.
+Use the existing block switch action to open the library and choose a different
+block or variant; model selection adds no new variant control or model property.
 
 The file uses the Universal Editor model shape, but `name` is a selector rather
 than a property path. Selectors run within the selected **undecorated source

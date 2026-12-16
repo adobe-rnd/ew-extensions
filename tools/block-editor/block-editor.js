@@ -650,7 +650,7 @@ export class EwBlockProperties extends LitElement {
     try {
       let model;
       try {
-        model = await loadBlockModel(this._actions.codeOrigin, name);
+        model = await loadBlockModel(this._actions.codeOrigin, name, variant);
       } catch (error) {
         if (loadId !== this._fieldLoadId || !this.isConnected) return;
         this._model = null;
