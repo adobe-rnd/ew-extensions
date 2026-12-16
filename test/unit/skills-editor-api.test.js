@@ -14,6 +14,7 @@ import {
   loadSkillsFromAo,
   loadSiteSkillBody,
   isCmaEntitled,
+  hasImsOrg,
   resolveHarness,
   getSkillsHarness,
   isSkillsBackendCma,
@@ -1187,9 +1188,18 @@ describe('CMA harness resolution (ew.coworker=cma + entitlement)', () => {
   const profile = (serviceCode) => ({
     projectedProductContext: [{ prodCtx: { owningEntity: 'ORG@AdobeOrg', ...(serviceCode ? { serviceCode } : {}) } }],
   });
-  const withIms = (getProfile) => { window.adobeIMS = { getProfile }; };
+  // Also resolves a token so waitForImsToken() (hasImsOrg's first step, #120
+  // review) doesn't block these tests on its own wait/poll.
+  const withIms = (getProfile) => {
+    initAuth('test-ims-token');
+    window.adobeIMS = { getAccessToken: () => ({ token: 'test-ims-token' }), getProfile };
+  };
 
-  afterEach(() => { window.adobeIMS = realAdobeIMS; });
+  afterEach(() => {
+    window.adobeIMS = realAdobeIMS;
+    initAuth(null);
+    localStorage.removeItem('nx-ims');
+  });
 
   it('mirrors the bridge/da-nx required service codes', () => {
     expect(CMA_REQUIRED_SERVICE_CODES).to.deep.equal(['acp', 'dma_tartan']);
@@ -1270,6 +1280,50 @@ describe('CMA harness resolution (ew.coworker=cma + entitlement)', () => {
     expect(await resolveHarness({ 'ew.coworker': 'CMA' })).to.equal('cma');
     expect(await resolveHarness({})).to.equal('cma');
     expect(await resolveHarness()).to.equal('cma');
+  });
+
+  it('resolveHarness: legacy instead of CMA when the user has no IMS org (the bridge needs x-tenant-id)', async () => {
+    withIms(async () => ({ projectedProductContext: [] }));
+    expect(await resolveHarness({})).to.equal('legacy');
+    expect(await resolveHarness({ 'ew.coworker': 'cma' })).to.equal('legacy');
+    expect(await resolveHarness({ 'ew.coworker': 'true' })).to.equal('coworker');
+  });
+
+  it('hasImsOrg: counts any org, whatever its service code; a loaded profile with no org is false', async () => {
+    withIms(async () => profile('workfront'));
+    expect(await hasImsOrg()).to.equal(true);
+    withIms(async () => ({ projectedProductContext: [{ prodCtx: { serviceCode: 'acp' } }] }));
+    expect(await hasImsOrg()).to.equal(false);
+  });
+
+  it('hasImsOrg: keeps CMA (the bridge still enforces access) when IMS isn\'t ready or errors, '
+    + 'rather than guessing "no org" (#120 review)', async () => {
+    // A resolved token but an IMS profile error.
+    withIms(async () => { throw new Error('ims down'); });
+    expect(await hasImsOrg()).to.equal(true);
+    // A resolved token but window.adobeIMS itself hasn't appeared yet.
+    initAuth('test-ims-token');
+    window.adobeIMS = undefined;
+    expect(await hasImsOrg()).to.equal(true);
+    // Not signed in yet / IMS never became ready at all - no token either.
+    initAuth(null);
+    window.adobeIMS = undefined;
+    expect(await hasImsOrg()).to.equal(true);
+  });
+
+  it('resolveHarness: waits for IMS and still resolves cma when window.adobeIMS appears a moment '
+    + 'after the token does, instead of reading an empty profile too early (#120 review)', async () => {
+    localStorage.setItem('nx-ims', '1');
+    initAuth(null);
+    window.adobeIMS = undefined;
+
+    const resolving = resolveHarness({});
+    setTimeout(() => {
+      initAuth('test-ims-token');
+      window.adobeIMS = { getAccessToken: () => ({ token: 'test-ims-token' }), getProfile: async () => profile('workfront') };
+    }, 50);
+
+    expect(await resolving).to.equal('cma');
   });
 });
 

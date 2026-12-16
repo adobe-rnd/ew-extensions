@@ -634,15 +634,35 @@ export async function isCmaEntitled() {
   }
 }
 
+// The bridge requires x-tenant-id (the org getImsOrgId() picks). Waits for
+// IMS the same way aoAuthContext() does (da-live boots IMS async and doesn't
+// wait before loading blocks, #120 review) before reading the profile - a
+// profile read while IMS is still loading would otherwise read as "no org"
+// and silently drop an entitled user to legacy. If IMS never becomes ready
+// or errors, keep CMA (the bridge still enforces access) rather than
+// guessing "no org".
+export async function hasImsOrg() {
+  const token = await waitForImsToken();
+  if (!token) return true;
+  try {
+    const profile = await window.adobeIMS?.getProfile();
+    if (!profile) return true;
+    return Boolean(getImsOrgId(profile.projectedProductContext));
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Same rule as da-nx resolveHarness: 'true' Coworker, 'false' legacy da-agent
- * (temporary, remove after the migration), else CMA. The bridge enforces access.
+ * (temporary, remove after the migration), else CMA, unless the user has no
+ * IMS org (the bridge rejects requests without x-tenant-id): legacy.
  */
 export async function resolveHarness(flags = {}) {
   const value = flags[EW_COWORKER_FLAG];
   if (value === 'true') return HARNESS_COWORKER;
   if (value === 'false') return HARNESS_LEGACY;
-  return HARNESS_CMA;
+  return (await hasImsOrg()) ? HARNESS_CMA : HARNESS_LEGACY;
 }
 
 const LEGACY_REMOTE_ERROR = 'Not available on da-agent sites';
