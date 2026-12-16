@@ -137,7 +137,7 @@ function fieldElement(table, target) {
   return target.itemIndex === undefined ? field : field?.children[target.itemIndex];
 }
 
-export function resolveModelFields(snapshot, model) {
+export function resolveModelFields(snapshot, model, { multi = false } = {}) {
   const block = snapshot?.blocks.find((entry) => (
     entry.target.index === snapshot.selectedBlock?.index
     && entry.target.attribute === snapshot.selectedBlock?.attribute
@@ -164,14 +164,16 @@ export function resolveModelFields(snapshot, model) {
     });
   });
   const allowed = new Set(['component', 'name', 'label', 'valueType']);
-  const fields = model.fields.map((definition, index) => {
+  const scopes = multi ? [...root.children] : [root];
+  const fields = scopes.flatMap((scope, itemIndex) => model.fields.map((definition, index) => {
     const invalid = (error) => ({
-      key: `model-${model.id}-${index}`,
+      key: `model-${model.id}-${multi ? `${itemIndex}-` : ''}${index}`,
       label: typeof definition?.label === 'string' ? definition.label : `Field ${index + 1}`,
       type: 'text',
       value: '',
       readOnly: true,
       target: null,
+      itemIndex: multi ? itemIndex : undefined,
       error,
     });
     if (!definition || typeof definition.name !== 'string' || !definition.name.trim()
@@ -187,7 +189,7 @@ export function resolveModelFields(snapshot, model) {
     const attribute = definition.name.match(/\[(src|alt|href)\]$/)?.[1];
     const selector = attribute ? definition.name.slice(0, -attribute.length - 2) : definition.name;
     let matches;
-    try { matches = [...root.querySelectorAll(selector)]; } catch {
+    try { matches = [...scope.querySelectorAll(selector)]; } catch {
       return invalid(`Invalid selector: ${definition.name}`);
     }
     if (matches.length !== 1) return invalid(`Selector must match exactly one element; found ${matches.length}: ${definition.name}`);
@@ -212,11 +214,12 @@ export function resolveModelFields(snapshot, model) {
       key: `model-${model.id}-${index}-${JSON.stringify(field.target)}`,
       label: definition.label,
       modelField: true,
+      itemIndex: multi ? itemIndex : undefined,
       property,
       multiline: definition.component === 'textarea' || field.multiline,
       error: field.readOnly ? 'This content cannot be edited safely with the current controls.' : '',
     };
-  });
+  }));
   fields.forEach((field) => {
     if (!field.target) return;
     const duplicates = fields.filter((other) => (

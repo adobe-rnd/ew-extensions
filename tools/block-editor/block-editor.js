@@ -591,7 +591,7 @@ export class EwBlockProperties extends LitElement {
                 <circle cx="5" cy="8" r="1"></circle><circle cx="11" cy="8" r="1"></circle>
                 <circle cx="5" cy="12" r="1"></circle><circle cx="11" cy="12" r="1"></circle>
               </svg>
-              ${this._fieldDefinitions.length ? html`
+              ${this._model?.fields.length || this._fieldDefinitions.length ? html`
               <button type="button" class="nx-action-btn-icon nx-btn-sm ew-block-item-toggle"
                 draggable="false" aria-label=${`Edit item ${index + 1} fields`}
                 aria-expanded=${this._expandedItems.has(index)}
@@ -660,27 +660,26 @@ export class EwBlockProperties extends LitElement {
         return;
       }
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
-      this._model = model;
-      this._modelError = '';
-      if (model) {
-        this._isMulti = false;
-        this._fieldDefinitions = [];
-        this._generateFieldsContext = null;
-        this._blockOptions = null;
-        return;
-      }
       const [multi, { ext, blocks, warnings = [] }, options] = await Promise.all([
         isMultiBlock(org, site, name), loadBlockLibrary(org, site), loadBlockOptions(org, site),
       ]);
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
-      const match = await getBlockFieldTemplate(blocks, name, variant, this._actions, {
+      this._model = model;
+      this._modelError = '';
+      this._isMulti = multi;
+      if (model) {
+        this._fieldDefinitions = [];
+        this._generateFieldsContext = null;
+        this._blockOptions = null;
+      }
+      const match = model && !multi ? null : await getBlockFieldTemplate(blocks, name, variant, this._actions, {
         block: this._itemTable, multi,
       });
       const row = multi
         ? match?.item.dom.rows[1] ?? await getMultiBlockTemplateRow(org, site, name) : null;
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
-      this._isMulti = multi;
       this._multiTemplateRow = row;
+      if (model) return;
       this._blockOptions = processBlockOptions(options);
       if (!match && warnings.some((warning) => (
         normalizeBlockName(warning.name) === normalizeBlockName(name)
@@ -821,7 +820,9 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   get _fields() {
-    if (this._model) return resolveModelFields(this._session.snapshot, this._model);
+    if (this._model) {
+      return resolveModelFields(this._session.snapshot, this._model, { multi: this._isMulti });
+    }
     const options = this._blockOptions?.get(this._name);
     const block = this._itemTable;
     const definitions = this._fieldDefinitions ?? [];

@@ -53,8 +53,20 @@ the block header is excluded. Use `:scope` to anchor structural selectors.
 The model is the complete form: only its fields appear, in model order.
 Unlisted content is preserved. Supported components are `text`, `textarea` and
 `reference` (image replacement only). Optional `valueType` must be `string`.
-`component`, `name` and `label` are required. Other field settings, rich text,
-and model-driven repeating-item controls are not supported in this first version.
+`component`, `name` and `label` are required. Other field settings and rich text
+are not supported in this first version.
+
+Multi-item blocks still use the existing block library `editor` configuration
+(`block=<block-name>`, `property=multi`), not a new model setting. For these blocks,
+the same model fields are repeated for every content row. Selectors run within
+each row, so `:scope > div` selects its cells and `img[src]` selects that item's
+image. Each selector must match exactly one field within each item; an invalid
+field in one item does not disable fields in other items. The existing item
+previews, expand/collapse, reorder, delete and undo behavior is unchanged.
+**Add item** uses the existing library template's first content row and is
+disabled when no template is available. The model describes fields, not the
+HTML needed to create new items. Model files do not support UE `multi` containers,
+nested repeaters, or a mixture of fixed and repeated rows.
 
 Recognized terminal suffixes select an editable property:
 

@@ -153,6 +153,41 @@ describe('block editor live HTML replacement adapter', () => {
     expect(resolveModelFields(latest(), model)[0].error).to.include('found 0');
   });
 
+  it('scopes configured multi-item model selectors to each source row in divs and tables', () => {
+    const model = {
+      id: 'cards',
+      fields: [
+        { component: 'text', name: ':scope > div > h3', label: 'Title' },
+        { component: 'text', name: 'img[alt]', label: 'Alt' },
+      ],
+    };
+    for (const html of [
+      '<div class="cards"><div><div><h3>First</h3><img src="/media.png"></div></div><div><div><h3>Second</h3></div></div></div>',
+      '<table><tr><td>cards</td></tr><tr><td><h3>First</h3><img src="/media.png"></td></tr><tr><td><h3>Second</h3></td></tr></table>',
+    ]) {
+      select(0, `<main><div>${html}</div></main>`);
+      const fields = resolveModelFields(latest(), model, { multi: true });
+      expect(fields.map((entry) => entry.itemIndex)).to.deep.equal([0, 0, 1, 1]);
+      expect(fields.filter((entry) => entry.label === 'Title').map((entry) => entry.value))
+        .to.deep.equal(['First', 'Second']);
+      expect(fields.slice(0, 3).every((entry) => !entry.error && entry.target)).to.equal(true);
+      expect(fields[2].target.rowIndex).to.equal(1);
+      expect(fields[3].error).to.include('found 0');
+      expect(fields[3].target).to.equal(null);
+      expect(new Set(fields.map((entry) => entry.key)).size).to.equal(4);
+    }
+  });
+
+  it('isolates ambiguous model fields to their item and keeps block-scoped matching without multi config', () => {
+    const model = { id: 'cards', fields: [{ component: 'text', name: 'h3', label: 'Title' }] };
+    select(0, '<main><div><div class="cards"><div><div><h3>First</h3><h3>Extra</h3></div></div><div><div><h3>Second</h3></div></div></div></div></main>');
+    const fields = resolveModelFields(latest(), model, { multi: true });
+    expect(fields[0].error).to.include('found 2');
+    expect(fields[1].error).to.equal('');
+    expect(fields[1].value).to.equal('Second');
+    expect(resolveModelFields(latest(), model)[0].error).to.include('found 3');
+  });
+
   it('writes missing image alt text without changing its source, then preserves it on replacement', async () => {
     select();
     const imageTarget = target({ fieldIndex: 3 });

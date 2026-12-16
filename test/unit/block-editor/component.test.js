@@ -914,6 +914,8 @@ describe('block editor sidebar workflow', () => {
     let response;
     let requests;
     let modelFetch;
+    let index;
+    let template;
     const model = [{
       id: 'hero',
       fields: [
@@ -928,18 +930,26 @@ describe('block editor sidebar workflow', () => {
       resetBlockModelCache();
       requests = [];
       response = () => Response.json(model);
+      index = { data: [] };
+      template = '';
       modelFetch = window.fetch;
       window.fetch = async (url, options) => {
         requests.push(String(url));
         if (String(url).endsWith('/model.json')) return response();
+        if (String(url).endsWith('/fixture/library.json')) return Response.json(index);
+        if (String(url).endsWith('/fixture/model-cards.html')) return new Response(template);
         return modelFetch(url, options);
       };
       element._hashState = { org: 'org', site: 'site' };
       element._actions = { ...element._sourceActions, codeOrigin: window.location.origin };
+      library.configureLibrary(element._actions);
+      library.resetBlockLibraryCache();
     });
     afterEach(() => {
       window.fetch = modelFetch;
       resetBlockModelCache();
+      library.configureLibrary(sdk.actions);
+      library.resetBlockLibraryCache();
     });
     const selectHero = async () => {
       element._actions.receiveLiveDocument({ html: heroHtml, selection: { blockIndex: 0 } });
@@ -949,7 +959,10 @@ describe('block editor sidebar workflow', () => {
     it('uses the model as the complete form without a library and isolates unsafe fields', async () => {
       await selectHero();
       expect(element._fields.map((entry) => entry.label)).to.deep.equal(['Alt', 'Title', 'Link text', 'Destination', 'Subtitle']);
-      expect(requests).to.deep.equal([`${window.location.origin}/blocks/hero/model.json`]);
+      expect(requests).to.deep.equal([
+        `${window.location.origin}/blocks/hero/model.json`,
+        `${window.location.origin}/fixture/library.json`,
+      ]);
       expect(element._generateFieldsContext).to.equal(null);
       expect(element._variantOptions).to.deep.equal([]);
       expect(element._fields[4].readOnly).to.equal(true);
@@ -1019,6 +1032,96 @@ describe('block editor sidebar workflow', () => {
       await element._commitText(title, 'Draft title');
       expect(element._fieldErrorCode).to.equal('STALE_LIVE');
       expect(element._session.value(title, 'value')).to.equal('Draft title');
+    });
+
+    describe('configured multi-item models', () => {
+      const row = (title) => `<div><div><p><img src="/photo.png"></p><p><strong>${title}</strong></p><p>Description</p></div></div>`;
+      let html;
+      let sendHTML;
+      const selectCards = async () => {
+        element._actions.receiveLiveDocument({ html, selection: { blockIndex: 0 } });
+        await element._reloadLibrary();
+      };
+      const titles = () => [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('strong')]
+        .map((entry) => entry.textContent);
+      beforeEach(() => {
+        html = `<main><div><div class="cards">${row('First')}${row('Second')}</div></div></main>`;
+        response = () => Response.json([{
+          id: 'cards',
+          fields: [
+            { component: 'reference', name: 'img[src]', label: 'Card image' },
+            { component: 'text', name: 'img[alt]', label: 'Card alt' },
+            { component: 'text', name: 'p:has(> strong)', label: 'Card title' },
+          ],
+        }]);
+        index = {
+          data: [{ name: 'Cards', path: `${window.location.origin}/fixture/model-cards.html` }],
+          editor: { data: [{ block: 'cards', property: 'multi' }] },
+        };
+        template = `<main><div><div class="cards">${row('Template')}</div></div></main>`;
+        sendHTML = sdk.actions.sendHTML;
+        sdk.actions.sendHTML = async (replacement, { expected }) => {
+          expect(expected.html).to.equal(html);
+          const doc = new DOMParser().parseFromString(html, 'text/html');
+          doc.querySelector('.cards').outerHTML = replacement;
+          html = doc.querySelector('main').outerHTML;
+          return { ok: true, html, selection: { blockIndex: 0 }, editable: true };
+        };
+      });
+      afterEach(() => { sdk.actions.sendHTML = sendHTML; });
+
+      it('uses configured multi mode, model fields and library insertion with guarded per-item edits', async () => {
+        await selectCards();
+        expect(element._libraryError).to.equal('');
+        expect(element._isMulti).to.equal(true);
+        expect(element._fields.map((entry) => entry.itemIndex)).to.deep.equal([0, 0, 0, 1, 1, 1]);
+        expect(element._fields.every((entry) => !entry.error)).to.equal(true);
+        expect(element._fieldDefinitions).to.deep.equal([]);
+        expect(element._generateFieldsContext).to.equal(null);
+        const rendered = JSON.stringify(element._renderItems());
+        expect(rendered).to.include('Edit item 1 fields');
+        expect(rendered).to.include('Edit item 2 fields');
+        const [, firstAlt, firstTitle, , secondAlt, secondTitle] = element._fields;
+        await element._commitText(secondTitle, 'Second edited');
+        await element._commitText(firstTitle, 'First edited');
+        await element._commitText(firstAlt, 'First image');
+        await element._commitText(secondAlt, 'Second image');
+        expect(element._fieldError).to.equal('');
+        expect(titles()).to.deep.equal(['First edited', 'Second edited']);
+        const images = new DOMParser().parseFromString(html, 'text/html').querySelectorAll('img');
+        expect([...images].map((image) => image.alt)).to.deep.equal(['First image', 'Second image']);
+        expect([...images].map((image) => image.getAttribute('src'))).to.deep.equal(['/photo.png', '/photo.png']);
+        element._onAddItem();
+        await element._documentOperation;
+        await element._reloadLibrary({ keep: true });
+        expect(titles()).to.deep.equal(['First edited', 'Second edited', 'Template']);
+        expect(element._fields).to.have.length(9);
+        await element._moveItem(element._getItemView(), 2, 0);
+        expect(titles()).to.deep.equal(['Template', 'First edited', 'Second edited']);
+        element._onDeleteItem(0);
+        await element._documentOperation;
+        await element._reloadLibrary({ keep: true });
+        expect(titles()).to.deep.equal(['First edited', 'Second edited']);
+        expect(element._fields.filter((entry) => entry.label === 'Card title').map((entry) => entry.value))
+          .to.deep.equal(['First edited', 'Second edited']);
+      });
+
+      it('keeps existing items editable without an insertion template and refreshes multi configuration', async () => {
+        index.data = [];
+        await selectCards();
+        expect(element._isMulti).to.equal(true);
+        expect(element._multiTemplateRow).to.equal(null);
+        expect(element._fields).to.have.length(6);
+        element._onAddItem();
+        expect(titles()).to.deep.equal(['First', 'Second']);
+        await element._commitText(element._fields[5], 'Still editable');
+        expect(titles()).to.deep.equal(['First', 'Still editable']);
+        index.editor.data = [];
+        await element._onRefreshLibrary();
+        expect(element._isMulti).to.equal(false);
+        expect(element._fields).to.have.length(3);
+        expect(element._fields[2].error).to.include('found 2');
+      });
     });
   });
 
