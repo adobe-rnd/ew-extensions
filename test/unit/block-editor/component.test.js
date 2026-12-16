@@ -1173,4 +1173,159 @@ describe('block editor sidebar workflow', () => {
         library.resetBlockLibraryCache();
       }
   });
+
+  describe('link fields', () => {
+    const site = 'https://main--aemeds-toyota-racing--toyota-motor-north-america.aem.page';
+    const path = '/racing/fragments/vehicles/camry-xse';
+    const escape = (value) => String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+    const renderTemplate = (template) => {
+      const bindings = [];
+      const build = (value) => {
+        if (value === nothing || value === null || value === undefined || value === false) return '';
+        if (Array.isArray(value)) return value.map(build).join('');
+        if (!value.strings) return escape(value);
+        return value.strings.reduce((out, part, index) => {
+          let next = out + part;
+          if (index >= value.values.length) return next;
+          const binding = next.lastIndexOf('<') > next.lastIndexOf('>') && next.match(/([.?@])([\w-]+)=$/);
+          if (binding) {
+            bindings.push({ kind: binding[1], name: binding[2], value: value.values[index] });
+            return `${next.slice(0, -binding[0].length)}data-binding-${bindings.length - 1}`;
+          }
+          const bare = next.lastIndexOf('<') > next.lastIndexOf('>') && next.endsWith('=');
+          next += bare ? `"${escape(value.values[index] === nothing ? '' : value.values[index])}"` : build(value.values[index]);
+          return next;
+        }, '');
+      };
+      const container = document.createElement('div');
+      container.innerHTML = build(template);
+      bindings.forEach(({ kind, name, value }, index) => {
+        const node = container.querySelector(`[data-binding-${index}]`);
+        if (kind === '.') node[name] = value;
+        else if (kind === '?') node.toggleAttribute(name, !!value);
+        else if (typeof value === 'function') node.addEventListener(name, value);
+      });
+      return container;
+    };
+    const showLink = (value, href = path) => {
+      const next = structuredClone(snapshot());
+      next.blocks[0].rows[0].cells[0].fields = [{ ...field, value, href }];
+      sdk.callback(next);
+      element._fieldDefinitions = [{
+        key: 'vehicle', label: 'Vehicle fragment', rowIndex: 0, cellIndex: 0, fieldIndex: 0,
+        type: 'text', rowCount: 1, cellCount: 1, fieldCount: 1,
+      }];
+      return renderTemplate(element._renderField(element._fields[0]));
+    };
+    const inputs = (container) => {
+      const [url, text] = ['URL', 'Display text'].map((label) => {
+        const node = [...container.querySelectorAll('label')].find((entry) => entry.textContent.trim() === label);
+        return container.querySelector(`#${CSS.escape(node.htmlFor)}`);
+      });
+      return { url, text };
+    };
+    const rerender = () => inputs(renderTemplate(element._renderField(element._fields[0])));
+    const type = async (input, value) => {
+      input.dispatchEvent(new Event('focus'));
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      input.dispatchEvent(new Event('blur'));
+      await element._fieldWriteQueue;
+    };
+
+    it('groups URL then Display text under the field label like the Edit link dialog', () => {
+      const container = showLink('Camry XSE');
+      const group = container.querySelector('[role="group"]');
+      expect(group.querySelector(`#${CSS.escape(group.getAttribute('aria-labelledby'))}`).textContent.trim())
+        .to.equal('Vehicle fragment');
+      expect([...group.querySelectorAll('label')].map((label) => label.textContent.trim()))
+        .to.deep.equal(['URL', 'Display text']);
+      const { url, text } = inputs(container);
+      expect(url.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).to.not.equal(0);
+      expect(url.placeholder).to.equal('https://…');
+      expect(text.placeholder).to.equal('Link text');
+      expect(text.value).to.equal('Camry XSE');
+      expect(url.value).to.equal(path);
+    });
+    it('shows the link text and href exactly as delivered when the text is the URL', () => {
+      const absolute = inputs(showLink(`${site}${path}`));
+      expect(absolute.text.value).to.equal(`${site}${path}`);
+      expect(absolute.url.value).to.equal(path);
+      const relative = inputs(showLink(path));
+      expect(relative.text.value).to.equal(path);
+      expect(relative.url.value).to.equal(path);
+    });
+    it('changes only the text when the display text is edited', async () => {
+      await type(inputs(showLink(`${site}${path}`)).text, 'Camry XSE');
+      expect(calls).to.have.length(1);
+      expect(calls[0][1].changes).to.deep.equal([{ type: 'setText', target: fieldTarget, value: 'Camry XSE' }]);
+      const { url, text } = rerender();
+      expect(text.value).to.equal('Camry XSE');
+      expect(url.value).to.equal(path);
+    });
+    it('changes only the href when the URL is edited, even when the text is the URL', async () => {
+      await type(inputs(showLink(`${site}${path}`)).url, '/racing/gr86');
+      expect(calls).to.have.length(1);
+      expect(calls[0][1].changes).to.deep.equal([{ type: 'setLink', target: fieldTarget, href: '/racing/gr86' }]);
+      expect(element._fieldError).to.equal('');
+      expect(element._session.drafts.size).to.equal(0);
+      const { url, text } = rerender();
+      expect(text.value).to.equal(`${site}${path}`);
+      expect(url.value).to.equal('/racing/gr86');
+    });
+    it('sets cleared display text to the URL like the Edit link dialog', async () => {
+      await type(inputs(showLink('Camry XSE')).text, '');
+      expect(calls[0][1].changes).to.deep.equal([{ type: 'setText', target: fieldTarget, value: path }]);
+      expect(rerender().text.value).to.equal(path);
+      await type(rerender().text, '   ');
+      expect(calls).to.have.length(1);
+      expect(element._session.drafts.size).to.equal(0);
+    });
+    it('sets cleared display text to the URL just typed, not the saved one', async () => {
+      const { url, text } = inputs(showLink('Camry XSE'));
+      url.dispatchEvent(new Event('focus'));
+      url.value = '/racing/gr86';
+      url.dispatchEvent(new Event('input'));
+      url.dispatchEvent(new Event('blur'));
+      await type(text, '');
+      expect(calls.map(([, request]) => request.changes[0])).to.deep.equal([
+        { type: 'setLink', target: fieldTarget, href: '/racing/gr86' },
+        { type: 'setText', target: fieldTarget, value: '/racing/gr86' },
+      ]);
+    });
+    it('keeps the display text empty while the author is typing', () => {
+      const { text } = inputs(showLink('Camry XSE'));
+      text.dispatchEvent(new Event('focus'));
+      text.value = '';
+      text.dispatchEvent(new Event('input'));
+      expect(rerender().text.value).to.equal('');
+      expect(calls).to.have.length(0);
+    });
+    it('renders list items with links as URL and Display text inputs', async () => {
+      const item = {
+        ...field, key: 'item', label: 'Item 1', value: `${site}${path}`, href: path,
+        target: { ...fieldTarget, itemIndex: 0 },
+      };
+      const list = { ...element._fields[0], type: 'list', label: 'Vehicles', items: [item] };
+      element._fields[0].type = 'list';
+      const container = renderTemplate(element._renderListField(list, false));
+      const { url, text } = inputs(container);
+      expect(text.value).to.equal(`${site}${path}`);
+      expect(text.placeholder).to.equal('Link text');
+      expect(url.value).to.equal(path);
+    });
+    it('names repeating items by joining their texts with bare URLs shown by their last path segment', () => {
+      const list = { ...field, type: 'list', items: [{ ...field, value: `${site}/racing/gr86/`, href: '/racing/gr86/' }, { ...field, value: 'Two' }] };
+      element._itemTable = { rows: [
+        { cells: [{ fields: [{ ...field, value: '' }, { ...field, value: `${site}${path}`, href: path }] }] },
+        { cells: [{ fields: [{ ...field, value: 'Title' }, { ...field, value: 'Description' }] }, { fields: [list] }] },
+        { cells: [{ fields: [{ ...field, value: 'Camry XSE', href: path }, { ...field, value: `${site}/`, href: '/' }] }] },
+      ] };
+      const texts = (index) => [...renderTemplate(element._renderItemPreview(index)).querySelectorAll('.ew-block-item-text')]
+        .map((node) => node.textContent);
+      expect(texts(0)).to.deep.equal(['camry-xse']);
+      expect(texts(1)).to.deep.equal(['Title', 'Description', 'gr86', 'Two']);
+      expect(texts(2)).to.deep.equal(['Camry XSE', site.slice(0, 30)]);
+    });
+  });
 });
