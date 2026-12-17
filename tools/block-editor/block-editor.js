@@ -954,8 +954,6 @@ export class EwBlockProperties extends LitElement {
       this._isMulti = multi;
       this._siteSettings = settings;
       const richSettings = model ? withPreview(richtextSettings(settings), loadStylesheet) : richConfig();
-      this._richConfig = richSettings;
-      this._watchPreview(richSettings);
       if (model) {
         this._fieldDefinitions = [];
         this._generateFieldsContext = null;
@@ -966,6 +964,8 @@ export class EwBlockProperties extends LitElement {
           .map(({ target }) => ({
             type: 'richtext', rowIndex: target.rowIndex, cellIndex: target.cellIndex, multi,
           }));
+        this._richConfig = richSettings;
+        this._watchPreview(richSettings);
         this._session.rich = this._richContext();
         if (this._session.rich) await this._loadRich();
         if (loadId !== this._fieldLoadId || !this.isConnected) return;
