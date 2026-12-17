@@ -918,12 +918,13 @@ describe('block editor sidebar workflow', () => {
     let template;
     const model = [{
       id: 'hero',
+      ew: { version: 1 },
       fields: [
-        { component: 'text', name: 'img[alt]', label: 'Alt' },
-        { component: 'text', name: 'h1', label: 'Title' },
-        { component: 'text', name: 'a', label: 'Link text' },
-        { component: 'text', name: 'a[href]', label: 'Destination' },
-        { component: 'text', name: 'p:has(strong)', label: 'Subtitle' },
+        { component: 'text', name: 'alt', label: 'Alt', ew: { selector: 'img[alt]' } },
+        { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' } },
+        { component: 'text', name: 'link-text', label: 'Link text', ew: { selector: 'a' } },
+        { component: 'text', name: 'destination', label: 'Destination', ew: { selector: 'a[href]' } },
+        { component: 'text', name: 'subtitle', label: 'Subtitle', ew: { selector: 'p:has(strong)' } },
       ],
     }];
     beforeEach(() => {
@@ -1027,11 +1028,13 @@ describe('block editor sidebar workflow', () => {
         model[0],
         {
           id: 'hero.left',
-          fields: [{ component: 'text', name: ':scope.hero.left h1', label: 'Left title' }],
+          ew: { version: 1 },
+          fields: [{ component: 'text', name: 'left-title', label: 'Left title', ew: { selector: ':scope.hero.left h1' } }],
         },
         {
           id: 'hero.dark.left',
-          fields: [{ component: 'text', name: 'img[alt]', label: 'Dark image alt' }],
+          ew: { version: 1 },
+          fields: [{ component: 'text', name: 'dark-image-alt', label: 'Dark image alt', ew: { selector: 'img[alt]' } }],
         },
       ]);
       await selectHero();
@@ -1063,18 +1066,34 @@ describe('block editor sidebar workflow', () => {
       expect(requests.filter((url) => url.endsWith('/model.json'))).to.have.length(1);
     });
 
-    it('shows ambiguous and unmatched model errors rather than falling back to library fields', async () => {
+    it('falls back to the base model on ties and to library fields without a match, with a notice', async () => {
       response = () => Response.json(['hero.left', 'hero.dark'].map((id) => ({ ...model[0], id })));
       await selectHero();
-      expect(element._modelError).to.include('No model matches');
-      expect(element._fields).to.deep.equal([]);
+      expect(element._model).to.equal(null);
+      expect(element._modelError).to.equal('');
+      expect(element._modelNotice).to.equal('No model matches hero; using library fields.');
+      expect(JSON.stringify(element._renderFields())).to.include('using library fields');
       element._actions.receiveLiveDocument({
         html: heroHtml.replace('class="hero"', 'class="hero left dark"'), selection: { blockIndex: 0 },
       });
       await element._reloadLibrary();
-      expect(element._modelError).to.include('Multiple equally specific models');
-      expect(element._fields).to.deep.equal([]);
-      expect(element._generateFieldsContext).to.equal(null);
+      expect(element._model).to.equal(null);
+      expect(element._modelNotice).to.include('Equally specific models match hero.left.dark');
+      resetBlockModelCache();
+      response = () => Response.json(['hero', 'hero.left', 'hero.dark'].map((id) => ({ ...model[0], id })));
+      await element._reloadLibrary();
+      expect(element._model.id).to.equal('hero');
+      expect(element._modelNotice).to.include('using hero.');
+      expect(element._fields.map((entry) => entry.label)).to.include('Title');
+    });
+
+    it('keeps the variant picker in model mode', async () => {
+      index = { data: [{ name: 'Hero', path: `${window.location.origin}/fixture/model-cards.html` }] };
+      template = '<main><div><div class="hero left"><div><div><h1>Template</h1></div></div></div></div></main>';
+      await selectHero();
+      expect(element._model.id).to.equal('hero');
+      expect(element._variantOptions).to.deep.equal([{ value: 'left', label: 'left' }]);
+      expect(JSON.stringify(element._renderVariantPicker())).to.include('Block variant');
     });
 
     it('does not save a draft after its selector stops identifying the field', async () => {
@@ -1103,10 +1122,11 @@ describe('block editor sidebar workflow', () => {
         html = `<main><div><div class="cards">${row('First')}${row('Second')}</div></div></main>`;
         response = () => Response.json([{
           id: 'cards',
+          ew: { version: 1 },
           fields: [
-            { component: 'reference', name: 'img[src]', label: 'Card image' },
-            { component: 'text', name: 'img[alt]', label: 'Card alt' },
-            { component: 'text', name: 'p:has(> strong)', label: 'Card title' },
+            { component: 'reference', name: 'card-image', label: 'Card image', ew: { selector: 'img[src]' } },
+            { component: 'text', name: 'card-alt', label: 'Card alt', ew: { selector: 'img[alt]' } },
+            { component: 'text', name: 'card-title', label: 'Card title', ew: { selector: 'p:has(> strong)' } },
           ],
         }]);
         index = {
