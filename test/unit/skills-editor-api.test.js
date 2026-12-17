@@ -31,6 +31,8 @@ import {
   setMcpServerEnabled,
   deleteMcpServer,
   fetchMcpServersFromBridge,
+  getMcpTokenHosts,
+  isMcpTokenHost,
   loadInstalledPlugins,
   installPlugin,
   setPluginEnabled,
@@ -555,6 +557,36 @@ describe('AO / bridge backend switch', () => {
       expect(cards.filter((c) => c.url === 'https://aem-mcp.example/mcp')).to.have.length(1);
     });
 
+    it('fetchMcpServersFromBridge keeps tokenHosts and each override auth (#602)', async () => {
+      trackFetch(() => ({
+        ok: true,
+        json: async () => ({
+          agent: [],
+          org: [],
+          user: [{ key: 'wf', url: 'https://mcp.workfront.adobe.com/mcp/v1/workfront', auth: 'passthrough' }],
+          tokenHosts: ['mcp.workfront.adobe.com'],
+        }),
+      }));
+      const cards = await fetchMcpServersFromBridge();
+      expect(cards[0].auth).to.equal('passthrough');
+      expect(getMcpTokenHosts()).to.deep.equal(['mcp.workfront.adobe.com']);
+    });
+
+    it('isMcpTokenHost: exact host or *.domain subdomains, plain https only (#602)', () => {
+      const hosts = ['mcp.workfront.adobe.com', '*.mcp.aem.services'];
+      expect(isMcpTokenHost('https://mcp.workfront.adobe.com/mcp/v1/workfront', hosts)).to.be.true;
+      expect(isMcpTokenHost('https://pr-1.mcp.aem.services/x', hosts)).to.be.true;
+      expect(isMcpTokenHost('https://mcp.aem.services/x', hosts)).to.be.false;
+      expect(isMcpTokenHost('https://evil.example/mcp.workfront.adobe.com', hosts)).to.be.false;
+      expect(isMcpTokenHost('http://mcp.workfront.adobe.com/x', hosts)).to.be.false;
+      expect(isMcpTokenHost('https://mcp.workfront.adobe.com:8443/x', hosts)).to.be.false;
+      expect(isMcpTokenHost('https://mcp.workfront.adobe.com/x?a=1', hosts)).to.be.false;
+      expect(isMcpTokenHost('not a url', hosts)).to.be.false;
+      expect(isMcpTokenHost('https://:secret@mcp.workfront.adobe.com/x', hosts)).to.be.false;
+      expect(isMcpTokenHost('https://u@mcp.workfront.adobe.com/x', hosts)).to.be.false;
+      expect(isMcpTokenHost('https://mcp.workfront.adobe.com/x', [])).to.be.false;
+    });
+
     it('fetchSkillsFromAo hits the bridge base with x-user-id and maps skillId', async () => {
       const calls = trackFetch(() => ({ ok: true, json: async () => BRIDGE_SKILLS_RESPONSE }));
       const result = await fetchSkillsFromAo();
@@ -714,6 +746,17 @@ describe('AO / bridge backend switch', () => {
       expect(sent).to.have.length(1);
       expect(sent[0]).to.deep.include({ key: 'my-mcp', url: 'https://mcp.example', description: 'desc' });
       expect(sent[0].headers).to.deep.equal([{ name: 'H', value: 'v' }]);
+    });
+
+    it('registerMcpServer stores auth passthrough only when asked (#602)', async () => {
+      const calls = trackFetch((url, opts) => {
+        if (opts.method === undefined) return { ok: true, json: async () => OVERRIDES_BAG([]) };
+        return { ok: true, json: async () => ({}) };
+      });
+      await registerMcpServer('o', 's', 'wf', 'https://mcp.workfront.adobe.com/mcp/v1/workfront', '', [], 'passthrough');
+      expect(JSON.parse(calls[1].opts.body).value[0].auth).to.equal('passthrough');
+      await registerMcpServer('o', 's', 'x', 'https://x.example/mcp', '', [], 'none');
+      expect(JSON.parse(calls[3].opts.body).value[0]).to.not.have.property('auth');
     });
 
     it('registerMcpServer replaces an existing entry by key, preserving enabled', async () => {
