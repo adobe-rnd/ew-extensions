@@ -1,5 +1,6 @@
 import { normalizeBlockName } from './fields.js';
 import { getBlockTableHtml } from './library.js';
+import { splitTokens } from './schema.js';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const parse = (html) => new DOMParser().parseFromString(html, 'text/html');
@@ -199,7 +200,7 @@ function applyChange(table, change) {
     const items = [...element.children];
     if (change.from === null) {
       const item = document.createElement('li');
-      item.textContent = 'New item';
+      item.textContent = typeof change.value === 'string' && change.value.trim() ? change.value : 'New item';
       element.append(item);
     } else {
       const moved = items.splice(change.from, 1)[0];
@@ -222,7 +223,8 @@ function writeTable(element, table, change) {
     const { name, variant } = describeBlock({ html: table.outerHTML });
     element.className = [
       normalizeBlockName(name).replaceAll(' ', '-'),
-      ...variant.split(',').map((v) => v.trim()).filter(Boolean),
+      // One class per token with inner spaces hyphenated, like EDS: `Columns (fullsize center)` → `fullsize-center`.
+      ...splitTokens(variant).map((token) => token.replace(/\s+/g, '-')),
     ].join(' ');
   }
   element.replaceChildren(...[...table.rows].slice(1).map((row) => {

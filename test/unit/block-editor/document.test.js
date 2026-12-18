@@ -363,6 +363,11 @@ describe('block editor live HTML replacement adapter', () => {
     await apply({ type: 'changeList', target: target({ fieldIndex: 2 }), from: 0, to: null });
     expect(new DOMParser().parseFromString(live, 'text/html').querySelector('ul').textContent).to.equal('New itemUpdated');
   });
+  it('adds a list item with the supplied value', async () => {
+    select();
+    await apply({ type: 'changeList', target: target({ fieldIndex: 2 }), from: null, to: null, value: 'dark' });
+    expect([...new DOMParser().parseFromString(live, 'text/html').querySelectorAll('li')].at(-1).textContent).to.equal('dark');
+  });
   it('supports variant, append, move and delete operations through live replacement', async () => {
     select();
     await apply({ type: 'setBlockVariant', target: latest().selectedBlock, value: 'wide, dark' });
@@ -584,5 +589,35 @@ describe('block editor live HTML replacement adapter', () => {
     release(new Response(JSON.stringify({ source: { contentUrl: 'https://content.da.live/new.png' } })));
     await expectError(disposed, 'WRONG_DOCUMENT');
     expect(calls).to.have.length(0);
+  });
+  describe('variant header writer', () => {
+    const parsed = () => new DOMParser().parseFromString(live, 'text/html');
+    const setVariant = (value) => apply({ type: 'setBlockVariant', target: latest().selectedBlock, value });
+
+    it('writes Name (a, b) on a table, keeping an opening parenthesis, and Name when cleared', async () => {
+      live = `<main><div><table><tbody><tr><td>Hero (dark)</td></tr><tr><td><p>Hero body</p></td></tr></tbody></table>
+        <table><tbody><tr><td>Other (x, y)</td></tr><tr><td><p>Other body</p></td></tr></tbody></table></div></main>`;
+      select();
+      const headers = () => [...parsed().querySelectorAll('table')].map((table) => table.rows[0].textContent);
+      await setVariant('a(b, wide');
+      expect(headers()).to.deep.equal(['Hero (a(b, wide)', 'Other (x, y)']);
+      expect(latest().blocks[0].variant).to.equal('a(b, wide');
+      await setVariant('');
+      expect(headers()).to.deep.equal(['Hero', 'Other (x, y)']);
+      expect(parsed().querySelector('table p').textContent).to.equal('Hero body');
+    });
+
+    it('writes one class per token on a div block, hyphenating multi-word tokens like EDS', async () => {
+      select();
+      const block = () => parsed().querySelector('main > div > div[class]');
+      const rows = () => [...block().children].map((row) => row.outerHTML);
+      const body = rows();
+      await setVariant('compact, Text  Start');
+      expect(block().className).to.equal('cards compact Text-Start');
+      expect(latest().blocks[0].variant).to.equal('compact, Text-Start');
+      await setVariant('');
+      expect(block().className).to.equal('cards');
+      expect(rows()).to.deep.equal(body);
+    });
   });
 });
