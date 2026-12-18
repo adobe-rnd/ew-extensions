@@ -3,6 +3,7 @@ import {
   buildBlockFieldDefinitions, resolveBlockFields, matchFieldCount, isMultiBlockConfigured,
   processBlockOptions, EditorSession, sameTarget, blockFieldStructure,
 } from '../../../tools/block-editor/fields.js';
+import { describeBlock } from '../../../tools/block-editor/document.js';
 
 const blockTarget = { attribute: 'data-block-index', index: 10 };
 const target = { ...blockTarget, rowIndex: 0, cellIndex: 0, fieldIndex: 0 };
@@ -412,5 +413,16 @@ describe('revision-bound draft lifecycle', () => {
     session.receive({ documentId: 'other', revision: 1 });
     expect(session.drafts.size).to.equal(0);
     expect(session.capture(target).documentId).to.equal('other');
+  });
+});
+
+describe('link-image fields', () => {
+  const ASSET = 'https://delivery-p156958-e1665107.adobeaemcloud.com/adobe/assets/urn:aaid:aem:1/as/x.jpeg';
+  const linkImage = `<p><a href="${ASSET}" data-edit-as="image">${ASSET}</a></p>`;
+  it('treats link-images as images when matching template structure', () => {
+    const picture = describeBlock({ html: '<table><tr><td>hero</td></tr><tr><td><p></p><picture><img src="/a.png"></picture></td></tr></table>' });
+    const linked = describeBlock({ html: `<table><tr><td>hero</td></tr><tr><td><p></p>${linkImage}</td></tr></table>` });
+    expect(blockFieldStructure(linked)).to.equal(blockFieldStructure(picture));
+    expect(matchFieldCount(linked.rows[0].cells[0].fields, 1).map((field) => field.type)).to.deep.equal(['image']);
   });
 });

@@ -447,6 +447,89 @@ describe('block editor live HTML replacement adapter', () => {
     const ambiguous = describeBlock({ html: '<table><tr><td>Hero</td></tr><tr><td><p>Caption<img src="/one.png"></p><p><img src="/one.png"><img src="/two.png"></p></td></tr></table>' });
     expect(ambiguous.rows[0].cells[0].fields.every((field) => field.readOnly)).to.equal(true);
   });
+  const ASSET = 'https://delivery-p1-e1.adobeaemcloud.com/adobe/assets/urn:aaid:aem:1/as/x.jpeg';
+  const linkImage = (title = '') => `<a href="${ASSET}"${title ? ` title="${title}"` : ''} data-edit-as="image">${ASSET}</a>`;
+  const cellFields = (cell) => describeBlock({ html: `<table><tr><td>Hero</td></tr><tr><td>${cell}</td></tr></table>` }).rows[0].cells[0].fields;
+  it('describes DA link-images alone in a paragraph or bare as images with their asset URL', () => {
+    const [inParagraph] = cellFields(`<p>${linkImage('Race car')}</p>`);
+    expect(inParagraph).to.include({
+      type: 'image', tagName: 'P', value: ASSET, alt: 'Race car', linkImage: true, readOnly: false,
+    });
+    const [bare] = cellFields(linkImage());
+    expect(bare).to.include({
+      type: 'image', tagName: 'A', value: ASSET, alt: '', linkImage: true, readOnly: false,
+    });
+  });
+  it('keeps link-images mixed with text or other images read-only', () => {
+    const fields = cellFields(`<p>Caption ${linkImage()}</p><p>${linkImage()}<img src="/one.png"></p>`);
+    expect(fields.map((field) => [field.type, field.readOnly])).to.deep.equal([['image', true], ['image', true]]);
+    expect(fields[0]).to.include({ value: ASSET, linkImage: true });
+  });
+  const NEW_SRC = 'https://content.da.live/org/site/.page/new.png';
+  const picture = (alt) => `<picture><source srcset="${NEW_SRC}"><source srcset="${NEW_SRC}" media="(min-width: 600px)"><img src="${NEW_SRC}"${alt === undefined ? '' : ` alt="${alt}"`}></picture>`;
+  const heroWith = (cell) => `<main><div><div class="hero"><div><div>${cell}</div><div><h1>Title</h1></div></div></div></div></main>`;
+  const replaceLinkImage = async (fieldIndex = 0) => {
+    select();
+    serveUpload();
+    const request = { ...imageRequest(), target: target({ fieldIndex }) };
+    const { src } = await actions.uploadImage(request, imageFile());
+    await apply({ type: 'setImage', target: request.target, src });
+  };
+  it('previews link-images from their asset URL', () => {
+    live = heroWith(`<p>${linkImage('Alt')}</p>`);
+    select();
+    const [image] = latest().blocks[0].rows[0].cells[0].fields;
+    expect(image.previewSrc).to.equal(ASSET);
+  });
+  it('replaces a paragraph link-image with the regular image markup and keeps its alt text', async () => {
+    live = heroWith(`<p>${linkImage('Race car')}</p>`);
+    await replaceLinkImage();
+    expect(live).to.include(`<div>${picture('Race car')}</div><div><h1>Title</h1></div>`);
+    expect(live).not.to.include('data-edit-as').and.not.to.include(ASSET);
+    const [image] = latest().blocks[0].rows[0].cells[0].fields;
+    expect(image).to.include({ type: 'image', value: NEW_SRC, alt: 'Race car', readOnly: false });
+    expect(image).not.to.have.property('linkImage');
+  });
+  it('keeps the paragraph around a replaced link-image that shares its cell, as DA does for images', async () => {
+    live = heroWith(`<h2>Heading</h2><p>${linkImage('Race car')}</p>`);
+    await replaceLinkImage(1);
+    expect(live).to.include(`<div><h2>Heading</h2><p>${picture('Race car')}</p></div>`);
+  });
+  it('replaces a bare link-image in place', async () => {
+    live = heroWith(linkImage());
+    await replaceLinkImage();
+    expect(live).to.include(`<div>${picture()}</div><div><h1>Title</h1></div>`);
+    expect(latest().blocks[0].rows[0].cells[0].fields[0]).to.include({ type: 'image', value: NEW_SRC });
+  });
+  it('writes the same markup for a replaced link-image as for a replaced DA-inserted image', async () => {
+    const OLD = 'https://content.da.live/org/site/.page/old.png';
+    const daImage = (alt) => `<picture><source srcset="${OLD}"><source srcset="${OLD}" media="(min-width: 600px)"><img src="${OLD}"${alt ? ` alt="${alt}"` : ''}></picture>`;
+    const replaced = async (cell, fieldIndex = 0) => {
+      live = heroWith(cell);
+      select();
+      await apply({ type: 'setImage', target: target({ fieldIndex }), src: NEW_SRC });
+      return live;
+    };
+    expect(await replaced(`<p>${linkImage('Race car')}</p>`)).to.equal(await replaced(daImage('Race car')));
+    expect(await replaced(linkImage())).to.equal(await replaced(daImage()));
+    expect(await replaced(`<h2>Heading</h2><p>${linkImage('Race car')}</p>`, 1))
+      .to.equal(await replaced(`<h2>Heading</h2><p>${daImage('Race car')}</p>`, 1));
+  });
+  it('keeps stale, mixed and read-only guards for link-image replacement', async () => {
+    live = heroWith(`<p>${linkImage('Alt')}</p>`);
+    select();
+    const captured = { ...imageRequest(), target: target() };
+    const snapshot = latest();
+    select(0, live.replace('Title', 'Changed'));
+    await expectError(actions.uploadImage(captured, imageFile()), 'STALE_LIVE');
+    await expectError(apply({ type: 'setImage', target: target(), src: NEW_SRC }, snapshot), 'STALE_LIVE');
+    live = heroWith(`<p>Caption ${linkImage('Alt')}</p>`);
+    select();
+    await expectError(actions.uploadImage({ ...imageRequest(), target: target() }, imageFile()), 'READ_ONLY');
+    await expectError(apply({ type: 'setImage', target: target(), src: NEW_SRC }), 'READ_ONLY');
+    expect(calls).to.have.length(0);
+    expect(live).to.include(`<p>Caption ${linkImage('Alt')}</p>`);
+  });
   it('uploads only the asset with authentication and applies its returned URL through guarded replacement', async () => {
     select();
     serveUpload();

@@ -747,6 +747,58 @@ describe('block editor sidebar workflow', () => {
     }]);
     expect(element._documentBusy).to.equal(false);
   });
+  const templateOf = (result, text) => {
+    if (!result || typeof result !== 'object') return null;
+    if (Array.isArray(result)) return result.map((entry) => templateOf(entry, text)).find(Boolean) || null;
+    if (result.strings?.join('').includes(text)) return result;
+    return templateOf(result.values, text);
+  };
+  const attributeValues = (template, name) => template.strings
+    .flatMap((part, index) => (part.trimEnd().endsWith(`${name}=`) ? [template.values[index]] : []));
+  it('offers Replace image for link-images like other images, without a canvas-only hint', async () => {
+    const asset = 'https://delivery-p1-e1.adobeaemcloud.com/adobe/assets/urn:aaid:aem:1/as/x.jpeg';
+    const image = {
+      ...field, type: 'image', value: asset, linkImage: true, readOnly: false, label: 'Image', key: 'image',
+    };
+    sdk.callback({ ...snapshot(), blocks: [{ ...block, rows: [{ cells: [{ fields: [image] }] }] }] });
+    element._fieldDefinitions = [{ ...element._fieldDefinitions[0], type: 'image', label: 'Image' }];
+    const [resolved] = element._fields;
+    const rendered = element._renderField(resolved);
+    expect(JSON.stringify(rendered)).not.to.include('canvas');
+    expect(attributeValues(templateOf(rendered, 'Replace image'), '?disabled')).to.deep.equal([false, false]);
+    expect(JSON.stringify(rendered)).to.include(asset);
+    let clicked = false;
+    element._chooseImage(resolved, {
+      currentTarget: { closest: () => ({ querySelector: () => ({ click: () => { clicked = true; } }) }) },
+    });
+    expect(clicked).to.equal(true);
+    const request = element._imageUploadTarget;
+    const file = new File(['image'], 'image.png', { type: 'image/png' });
+    await element._uploadImage({ target: { files: [file], value: 'selected' } });
+    expect(calls[0]).to.deep.equal(['uploadImage', request, file]);
+    expect(calls[1][1].changes).to.deep.equal([{
+      type: 'setImage', target: request.target, src: 'https://content.da.live/org/site/.page/uploaded.png',
+    }]);
+  });
+  const noteText = "Uploads a copy. It won't be delivered from AEM Assets.";
+  it('notes under Replace image that a link-image is replaced by an uploaded copy', () => {
+    const rendered = element._renderField({
+      type: 'image', value: 'https://delivery-p1-e1.adobeaemcloud.com/x.jpeg', linkImage: true, label: 'Image', key: 'image',
+    });
+    const button = templateOf(rendered, 'Replace image');
+    const [describedBy] = attributeValues(button, 'aria-describedby');
+    expect(describedBy).to.equal('ew-block-field-image-note');
+    const note = templateOf(rendered, 'ew-block-field-note');
+    expect(note.strings.join('')).to.include(noteText);
+    expect(attributeValues(note, 'id')).to.deep.equal([describedBy]);
+  });
+  it('does not show the AEM Assets note for regular images', () => {
+    const rendered = element._renderField({
+      type: 'image', value: '/image.png', label: 'Image', key: 'image',
+    });
+    expect(JSON.stringify(rendered)).not.to.include('ew-block-field-note').and.not.to.include('AEM Assets');
+    expect(attributeValues(templateOf(rendered, 'Replace image'), 'aria-describedby')).to.deep.equal([nothing]);
+  });
   it('does nothing on picker cancellation or read-only image fields', async () => {
     chooseImage();
     await element._uploadImage(imageEvent(null));
