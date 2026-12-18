@@ -1,12 +1,33 @@
-import { normalizeBlockName } from './fields.js';
+import { linkPair, normalizeBlockName } from './fields.js';
 import { getBlockTableHtml } from './library.js';
+import { splitTokens } from './schema.js';
+import { safeHref } from './rich-html.js';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const parse = (html) => new DOMParser().parseFromString(html, 'text/html');
+// DA's live HTML carries editor-only markup: prose indexes, ProseMirror widgets and collaborators'
+// cursor and selection decorations. None of it is content, so it is dropped before anything reads it.
+const cleanLive = (doc) => {
+  doc.querySelectorAll('.ProseMirror-yjs-cursor, .ProseMirror-trailingBreak, .ProseMirror-separator')
+    .forEach((element) => element.remove());
+  doc.querySelectorAll('span.ProseMirror-yjs-selection').forEach((span) => span.replaceWith(...span.childNodes));
+  doc.querySelectorAll('.ProseMirror-yjs-selection').forEach((element) => {
+    element.removeAttribute('class');
+    element.removeAttribute('style');
+  });
+  doc.querySelectorAll('[data-prose-index]').forEach((element) => element.removeAttribute('data-prose-index'));
+  return doc;
+};
+const parseLive = (html) => cleanLive(parse(html));
 const text = (value) => value.replace(/\s+/g, ' ').trim();
 const targetFor = (index, extra = {}) => ({ attribute: 'source-block', index, ...extra });
 const sourceRows = new WeakMap();
 const sourceCells = new WeakMap();
+// The DA parser and ProseMirror load only when a rich text cell is written.
+const loadRichCodec = async (styles) => {
+  const { loadRichCodecs } = await import('./rich/codec.js');
+  return (await loadRichCodecs())(styles);
+};
 export const IMAGE_FILE_TYPES = {
   png: 'image/png',
   jpg: 'image/jpeg',
@@ -34,6 +55,9 @@ function contentFields(cell) {
   ));
 }
 
+const dropsText = (cell) => !!cell.children.length && [cell, ...cell.querySelectorAll(':scope > blockquote')]
+  .some((node) => [...node.childNodes].some((child) => child.nodeType === Node.TEXT_NODE && child.textContent.trim()));
+
 function textContainer(element) {
   const child = element.firstElementChild;
   let container = element.matches('li') && element.children.length === 1 && child.matches('p')
@@ -47,15 +71,66 @@ function textContainer(element) {
   return container;
 }
 
+const DECORATOR_TAGS = 'strong, b, em, i';
+// Innermost first: `em strong` is stored as <em><strong><a>.
+const BUTTON_WRAPPERS = new Map([['', []], ['strong', ['strong']], ['em', ['em']], ['em strong', ['strong', 'em']]]);
+const isBareDecorator = (node) => node?.nodeType === Node.ELEMENT_NODE && node.matches(DECORATOR_TAGS)
+  && !node.attributes.length;
+const isTextOrBreak = (node) => node.nodeType === Node.TEXT_NODE || node.nodeName === 'BR';
+const contentOf = (node) => [...node.childNodes]
+  .filter((child) => child.nodeType !== Node.TEXT_NODE || child.textContent.trim());
+const onlyChild = (node) => {
+  const children = contentOf(node);
+  return children.length === 1 ? children[0] : null;
+};
+
+// Bare decorators from `node` up to `root`, each the only content of its parent; `null` if anything else is there.
+function wrappersOutside(node, root) {
+  const parent = node.parentElement;
+  if (onlyChild(parent) !== node) return null;
+  if (parent === root) return [];
+  const rest = isBareDecorator(parent) ? wrappersOutside(parent, root) : null;
+  return rest && [parent, ...rest];
+}
+
+// Bare decorators nested inside `node` down to its text; `null` if anything else is there.
+function wrappersInside(node) {
+  if (!node.children.length || contentOf(node).every(isTextOrBreak)) return [];
+  const child = onlyChild(node);
+  const rest = isBareDecorator(child) ? wrappersInside(child) : null;
+  return rest && [child, ...rest];
+}
+
+// The bare decorators around a paragraph's only link, outside it or inside it around its text, which make it
+// a button. `null` when anything else is in the way.
+function linkDecorators(element, link) {
+  const outer = element.matches('p') ? wrappersOutside(link, element) : null;
+  const inner = outer && wrappersInside(link);
+  return inner && [...outer, ...inner];
+}
+
+const BUTTON_MARKS = [['em', 'em, i'], ['strong', 'strong, b']];
+
+// A link's href and stored pair, plus its button style when bare decorators make it a button.
+function describeLink(element, link, readOnly) {
+  const href = link.getAttribute('href') || '';
+  const decorators = readOnly ? null : linkDecorators(element, link);
+  if (!decorators) return { href, linkValue: linkPair(href) };
+  const buttonStyle = BUTTON_MARKS.filter(([, tags]) => decorators.some((node) => node.matches(tags)))
+    .map(([mark]) => mark).join(' ');
+  return { href, linkValue: linkPair(href, buttonStyle), buttonStyle };
+}
+
 function describeField(element, target) {
-  const image = element.matches('img') ? element : element.querySelector('img');
-  if (image) {
-    const images = element.matches('img') ? [element] : [...element.querySelectorAll('img')];
+  const images = element.matches('img') ? [element] : [...element.querySelectorAll('img')];
+  if (images.length) {
     return {
       type: 'image',
       tagName: element.tagName,
-      value: image.getAttribute('src') || '',
-      alt: image.alt,
+      value: images[0].getAttribute('src') || '',
+      alt: images[0].alt,
+      // Source and raw alt, where null is a missing attribute and '' is a decorative image.
+      imageAltState: JSON.stringify([images[0].getAttribute('src') || '', images[0].getAttribute('alt')]),
       target,
       readOnly: images.length !== 1 || !!element.textContent.trim(),
     };
@@ -74,15 +149,15 @@ function describeField(element, target) {
   const link = links.length === 1 ? links[0] : null;
   const editable = textContainer(link || container);
   const readOnly = links.length > 1 || [...editable.children].some((child) => child.tagName !== 'BR')
-    || (link && text(container.textContent) !== text(link.textContent));
+    || (!!link && text(container.textContent) !== text(link.textContent));
   return {
     type: 'text',
     tagName: element.tagName,
     value: [...editable.childNodes].map((node) => (node.nodeName === 'BR' ? '\n' : node.textContent)).join(''),
-    ...(link ? { href: link.getAttribute('href') || '' } : {}),
+    ...(link && describeLink(element, link, readOnly)),
     multiline: !!editable.querySelector('br'),
     target,
-    readOnly: !!readOnly,
+    readOnly,
   };
 }
 
@@ -96,12 +171,16 @@ export function describeBlock({ html, index = 0 }) {
   const variant = match?.[2] || '';
   const target = targetFor(index);
   const rows = [...table.rows].slice(1).map((row, rowIndex) => ({
+    // Rich cells stay unparsed here: the codec reads `html` only once a rich field needs it.
     cells: [...row.cells].map((cell, cellIndex) => ({
       colspan: cell.colSpan,
       rowspan: cell.rowSpan,
-      fields: contentFields(cell).map((element, fieldIndex) => (
-        describeField(element, { ...target, rowIndex, cellIndex, fieldIndex })
-      )),
+      fields: contentFields(cell).map((element, fieldIndex) => ({
+        ...describeField(element, { ...target, rowIndex, cellIndex, fieldIndex }),
+        ...(dropsText(cell) ? { partial: true } : {}),
+      })),
+      html: cell.innerHTML,
+      richTarget: { ...target, rowIndex, cellIndex },
     })),
   }));
   rows.forEach((row) => {
@@ -138,14 +217,18 @@ function fieldElement(table, target) {
 }
 
 function replaceText(element, value) {
-  element.replaceChildren();
-  String(value).split('\n').forEach((line, index) => {
-    if (index) element.append(document.createElement('br'));
-    element.append(document.createTextNode(line));
+  const written = String(value);
+  // A bare cell holding a <br> would read back as only the <br>, so multiline text gets its own paragraph.
+  const container = element.matches('td, th') && written.includes('\n') ? document.createElement('p') : element;
+  container.replaceChildren();
+  written.split('\n').forEach((line, index) => {
+    if (index) container.append(document.createElement('br'));
+    container.append(document.createTextNode(line));
   });
+  if (container !== element) element.replaceChildren(container);
 }
 
-function applyChange(table, change) {
+function applyChange(table, change, codec, richValue) {
   const { target } = change;
   const row = table.rows[change.rowIndex + 1];
   if (change.type === 'setBlockVariant') {
@@ -164,12 +247,32 @@ function applyChange(table, change) {
     row.remove();
     return;
   }
+  if (change.type === 'duplicateBlockRow') {
+    if (!Number.isSafeInteger(change.rowIndex) || change.rowIndex < 0 || !row) {
+      throw fail('INVALID_CHANGE', 'The item is no longer available.');
+    }
+    const copy = row.cloneNode(true);
+    // A div block is rebuilt from its source rows, so the copy reuses the original's row and cell elements.
+    if (sourceRows.has(row)) sourceRows.set(copy, sourceRows.get(row));
+    [...row.cells].forEach((cell, cellIndex) => {
+      if (sourceCells.has(cell)) sourceCells.set(copy.cells[cellIndex], sourceCells.get(cell));
+    });
+    row.after(copy);
+    return;
+  }
   if (change.type === 'moveBlockRow') {
     const rows = [...table.rows].slice(1);
     const moved = rows.splice(change.from, 1)[0];
     if (!moved || change.to < 0 || change.to > rows.length) throw fail('INVALID_CHANGE', 'Invalid row destination.');
     rows.splice(change.to, 0, moved);
     rows.forEach((entry) => table.tBodies[0].append(entry));
+    return;
+  }
+  if (change.type === 'setCellHtml') {
+    // The cell itself was audited from the host's raw HTML before this write began.
+    const cell = table.rows[target.rowIndex + 1].cells[target.cellIndex];
+    if (!richValue.ok) throw fail('INVALID_CHANGE', 'The rich text value is not one this field can store.');
+    cell.replaceChildren(codec.fragment(richValue.doc, cell.ownerDocument));
     return;
   }
   const element = fieldElement(table, target);
@@ -186,20 +289,37 @@ function applyChange(table, change) {
       source.removeAttribute('sizes');
       source.removeAttribute('type');
     });
+  } else if (change.type === 'setImageAlt' && descriptor.type === 'image') {
+    const { value } = change;
+    if (value !== null && typeof value !== 'string') throw fail('INVALID_CHANGE', 'Alt text must be a string or null.');
+    const image = element.matches('img') ? element : element.querySelector('img');
+    if (value === null) image.removeAttribute('alt');
+    else image.setAttribute('alt', value);
   } else if (change.type === 'setText' && descriptor.type === 'text') {
     replaceText(textContainer(element.matches('a') ? element : element.querySelector('a') || element), change.value);
   } else if (change.type === 'setLink' && descriptor.href !== undefined) {
-    const { protocol } = new URL(change.href, 'https://example.invalid/');
-    // eslint-disable-next-line no-script-url -- This is a rejection list, not a navigable URL.
-    if (['javascript:', 'data:', 'vbscript:'].includes(protocol)) {
-      throw fail('INVALID_CHANGE', 'Unsupported link protocol.');
+    const { buttonStyle } = change;
+    if (!safeHref(change.href) || (buttonStyle !== undefined
+      && (descriptor.buttonStyle === undefined || !BUTTON_WRAPPERS.has(buttonStyle)))) {
+      throw fail('INVALID_CHANGE', 'Unsupported link destination or button style.');
     }
-    (element.matches('a') ? element : element.querySelector('a')).setAttribute('href', change.href);
+    const link = element.matches('a') ? element : element.querySelector('a');
+    link.setAttribute('href', change.href);
+    if (buttonStyle !== undefined && buttonStyle !== descriptor.buttonStyle) {
+      linkDecorators(element, link).forEach((node) => node.replaceWith(...node.childNodes));
+      const slot = link.ownerDocument.createTextNode('');
+      link.replaceWith(BUTTON_WRAPPERS.get(buttonStyle).reduce((inner, tag) => {
+        const wrapper = link.ownerDocument.createElement(tag);
+        wrapper.append(inner);
+        return wrapper;
+      }, slot));
+      slot.replaceWith(link);
+    }
   } else if (change.type === 'changeList' && descriptor.type === 'list') {
     const items = [...element.children];
     if (change.from === null) {
       const item = document.createElement('li');
-      item.textContent = 'New item';
+      item.textContent = typeof change.value === 'string' && change.value.trim() ? change.value : 'New item';
       element.append(item);
     } else {
       const moved = items.splice(change.from, 1)[0];
@@ -218,11 +338,19 @@ function writeTable(element, table, change) {
     element.replaceWith(table);
     return table;
   }
+  if (change.type === 'setCellHtml') {
+    // Patch only the source cell so the rest of the block keeps its markup and whitespace.
+    const cell = table.rows[change.target.rowIndex + 1].cells[change.target.cellIndex];
+    const nodes = [...cell.childNodes].map((node) => element.ownerDocument.importNode(node, true));
+    sourceCells.get(cell).replaceChildren(...nodes);
+    return element;
+  }
   if (change.type === 'setBlockVariant') {
     const { name, variant } = describeBlock({ html: table.outerHTML });
     element.className = [
       normalizeBlockName(name).replaceAll(' ', '-'),
-      ...variant.split(',').map((v) => v.trim()).filter(Boolean),
+      // One class per token with inner spaces hyphenated, like EDS: `Columns (fullsize center)` → `fullsize-center`.
+      ...splitTokens(variant).map((token) => token.replace(/\s+/g, '-')),
     ].join(' ');
   }
   element.replaceChildren(...[...table.rows].slice(1).map((row) => {
@@ -236,6 +364,36 @@ function writeTable(element, table, change) {
   }));
   return element;
 }
+
+const itemRow = (element, rowIndex) => (element.tagName === 'TABLE' ? element.rows[rowIndex + 1] : element.children[rowIndex]);
+const dropBlankText = (node) => [...(node?.childNodes ?? [])]
+  .filter((child) => child.nodeType === Node.TEXT_NODE && !child.textContent.trim())
+  .forEach((child) => child.remove());
+// Whitespace between a row's cells is formatting, not content; everything else, attributes included, must match.
+const rowContent = (row) => {
+  const copy = row?.cloneNode(true);
+  dropBlankText(copy);
+  return copy;
+};
+// A div block is rebuilt from its cells, so anything else in it, in any row, must survive for the write to be exact.
+const blockContent = (element) => {
+  const copy = element.cloneNode(true);
+  dropBlankText(copy);
+  [...copy.children].forEach(dropBlankText);
+  return copy;
+};
+const assertExactCopy = (source, copy) => {
+  if (!source || !copy?.isEqualNode(source)) {
+    throw fail('NOT_LOSSLESS', 'This item has markup the sidebar cannot copy exactly. Copy it in the document instead.');
+  }
+};
+const assertExactBlock = (before, rowIndex, after) => {
+  if (!before) return;
+  before.children[rowIndex].after(before.children[rowIndex].cloneNode(true));
+  if (!blockContent(after).isEqualNode(before)) {
+    throw fail('NOT_LOSSLESS', 'This block has markup the sidebar cannot keep exactly. Copy the item in the document instead.');
+  }
+};
 
 export function createDocumentActions(sdk, { admin = 'https://admin.da.live', onSnapshot } = {}) {
   const {
@@ -260,19 +418,131 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
     return siteType;
   };
   const base = `${previewOrigin}${pathname}`;
+  // DA stores a decorative alt="" but leaves the empty attribute out of the live HTML it shares, so an image
+  // without alt is either. This session's own image writes, then the saved page, say which, by source.
+  const keptAlt = new Map();
+  let savedAlt = null;
+  let savedLoad = null;
+  const savedAltFor = (src, count, index) => {
+    const alts = savedAlt?.get(src);
+    if (!alts) return null;
+    if (alts.length === count) return alts[index];
+    return alts.every((alt) => alt === '') ? '' : null;
+  };
+  // An image write is remembered for that image only: its source and its place among images with that source.
+  const sourceOf = (image) => image.getAttribute('src') || '';
+  const occurrence = (src, index) => JSON.stringify([src, index]);
+  const restoreAlt = (doc) => {
+    const images = [...doc.querySelectorAll('main img')];
+    if (images.every((image) => image.hasAttribute('alt'))) return doc;
+    loadSavedAlt();
+    Map.groupBy(images, sourceOf).forEach((group, src) => {
+      group.forEach((image, index) => {
+        if (image.hasAttribute('alt')) return;
+        const key = occurrence(src, index);
+        const alt = keptAlt.has(key) ? keptAlt.get(key) : savedAltFor(src, group.length, index);
+        if (alt === '') image.setAttribute('alt', '');
+      });
+    });
+    return doc;
+  };
+  // Records what an image write sends, so its reply reads back as written; the returned function undoes it.
+  const keepAlt = (element, changes) => {
+    const before = new Map(keptAlt);
+    changes.filter(({ type }) => type === 'setImageAlt' || type === 'setImage').forEach((change) => {
+      const table = blockTable(element);
+      const field = fieldElement(table, change.target);
+      const image = field?.matches('img') ? field : field?.querySelector('img');
+      if (!image) return;
+      const src = sourceOf(image);
+      const same = (root) => [...root.querySelectorAll('img')].filter((other) => sourceOf(other) === src);
+      // Fields read a table copy of the block, so count the images with this source before the block too.
+      const all = same(element.ownerDocument.querySelector('main') ?? element.ownerDocument);
+      const first = all.findIndex((other) => element.contains(other));
+      const earlier = first === -1 ? all.length : first;
+      const key = occurrence(src, earlier + same(table).indexOf(image));
+      if (!image.hasAttribute('alt')) keptAlt.set(key, null);
+      else if (image.getAttribute('alt') === '') keptAlt.set(key, '');
+      else keptAlt.delete(key);
+    });
+    return () => {
+      keptAlt.clear();
+      before.forEach((alt, key) => keptAlt.set(key, alt));
+    };
+  };
+  // Fields read the cleaned document; rich cells keep the host's raw cell HTML for the codec to clean.
+  const describeLive = (html) => {
+    const rawDoc = restoreAlt(parse(html));
+    const doc = cleanLive(rawDoc.cloneNode(true));
+    if (!doc.querySelector('main')) throw fail('INVALID_LIVE', 'The live document has no main content.');
+    const elements = sourceBlocks(doc);
+    const raw = sourceBlocks(rawDoc);
+    const blocks = elements.map((element, blockIndex) => {
+      const block = describeBlock({ html: blockTable(element).outerHTML, index: blockIndex });
+      const rawRows = [...blockTable(raw[blockIndex]).rows].slice(1);
+      block.rows.forEach((row, rowIndex) => row.cells.forEach((cell, cellIndex) => {
+        cell.html = rawRows[rowIndex]?.cells[cellIndex]?.innerHTML ?? cell.html;
+        cell.fields.forEach((field) => {
+          if (field.type === 'image' && field.value) {
+            const src = field.value.startsWith('./media') ? field.value.slice(1) : field.value;
+            field.previewSrc = new URL(src, base).href;
+          }
+        });
+      }));
+      return block;
+    });
+    return {
+      html, blocks, raw, signatures: elements.map((element) => element.outerHTML),
+    };
+  };
+  const snapshotOf = (state) => ({
+    documentId,
+    revision: state.html,
+    html: state.html,
+    liveBlockSignature: state.signatures[state.index] ?? null,
+    editable: state.editable,
+    blocks: state.blocks,
+    selectedBlock: state.blocks[state.index] ? targetFor(state.index) : null,
+  });
   const publish = () => {
     if (disposed || !live) return null;
-    const snapshot = {
-      documentId,
-      revision: live.html,
-      html: live.html,
-      liveBlockSignature: live.signatures[live.index] ?? null,
-      editable: live.editable,
-      blocks: live.blocks,
-      selectedBlock: live.blocks[live.index] ? targetFor(live.index) : null,
-    };
+    const snapshot = snapshotOf(live);
     onSnapshot?.(snapshot);
     return snapshot;
+  };
+  // Read once, and only when the live HTML has an image without alt; a failed read restores nothing.
+  function loadSavedAlt() {
+    if (savedLoad || typeof sdk.actions.daFetch !== 'function') return;
+    savedLoad = sdk.actions.daFetch(`${admin}/source${documentId}`)
+      .then((response) => (response.ok ? response.text() : ''))
+      .catch(() => '')
+      .then((html) => {
+        const images = parse(html).querySelectorAll('main img');
+        savedAlt = new Map([...Map.groupBy(images, (image) => image.getAttribute('src') || '')]
+          .map(([src, group]) => [src, group.map((image) => image.getAttribute('alt'))]));
+        if (disposed || !live || !savedAlt.size) return;
+        const { index, editable } = live;
+        live = { ...describeLive(live.html), index, editable };
+        publish();
+      });
+  }
+  const rawCell = (state, { rowIndex, cellIndex }) => {
+    const block = state.raw[state.index];
+    return block && blockTable(block).rows[rowIndex + 1]?.cells[cellIndex];
+  };
+  // What the host returned for a rich write, read from that exact reply rather than the latest live document.
+  const richAck = (codec, change, sent, reply) => {
+    const cell = rawCell(reply, change.target);
+    return { sentKey: sent.key, received: cell ? codec.inspectCell(cell, { source: 'live' }) : { ok: false } };
+  };
+  // The document-wide cleanup above drops every class and style on a selection host, so the rich cell is
+  // first audited from the host's raw HTML with the codec's own, narrower live cleanup.
+  const auditRawCell = (codec, change) => {
+    const cell = rawCell(live, change.target);
+    if (!cell) throw fail('INVALID_CHANGE', 'The field is no longer available.');
+    if (!codec.inspectCell(cell, { source: 'live' }).ok) {
+      throw fail('READ_ONLY', 'This cell has content the rich text editor cannot preserve.');
+    }
   };
   const assertLiveTarget = (request) => {
     if (!live || live.index === null || !live.blocks[live.index]
@@ -313,29 +583,15 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
       }));
       return { configs: configs.filter(Boolean), hasAemAssets: false };
     },
-    receiveLiveDocument({ html, selection, editable = true }) {
+    receiveLiveDocument({ html, selection, editable = true }, described = null) {
       if (disposed) return null;
       const index = selection?.blockIndex;
       if (typeof html !== 'string' || typeof editable !== 'boolean'
         || (index !== null && (!Number.isSafeInteger(index) || index < 0))) {
         throw fail('INVALID_LIVE', 'The host did not provide a valid live document and block selection.');
       }
-      if (!live || live.html !== html) {
-        const doc = parse(html);
-        if (!doc.querySelector('main')) throw fail('INVALID_LIVE', 'The live document has no main content.');
-        const elements = sourceBlocks(doc);
-        const blocks = elements.map((element, blockIndex) => {
-          const block = describeBlock({ html: blockTable(element).outerHTML, index: blockIndex });
-          block.rows.forEach((row) => row.cells.forEach((cell) => cell.fields.forEach((field) => {
-            if (field.type === 'image' && field.value) {
-              const src = field.value.startsWith('./media') ? field.value.slice(1) : field.value;
-              field.previewSrc = new URL(src, base).href;
-            }
-          })));
-          return block;
-        });
-        live = { html, blocks, signatures: elements.map((element) => element.outerHTML) };
-      }
+      // A write's own description wins even for identical HTML: what an image without alt means can change.
+      if (described || !live || live.html !== html) live = described ?? describeLive(html);
       live.index = index;
       live.editable = editable;
       return publish();
@@ -345,7 +601,7 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
       const change = { type: 'setImage', target: request.target };
       const guarded = { ...request, changes: [change] };
       assertRequest(guarded);
-      const element = sourceBlocks(parse(live.html))[live.index];
+      const element = sourceBlocks(parseLive(live.html))[live.index];
       const field = fieldElement(blockTable(element), request.target);
       const descriptor = field && describeField(field, request.target);
       if (descriptor?.type !== 'image' || descriptor.readOnly) {
@@ -379,28 +635,67 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
     },
     async applyChanges(request) {
       if (busy) throw fail('BUSY', 'Wait for the current document operation.');
-      assertRequest(request);
+      // Errors before sendHTML, and an explicit host rejection, certainly wrote nothing.
+      let sending = false;
+      try {
+        assertRequest(request);
+        // One rich value per write: each is audited and acknowledged on its own.
+        if (request.changes.filter((change) => change.type === 'setCellHtml').length > 1) {
+          throw fail('INVALID_CHANGE', 'Save one rich text field at a time.');
+        }
+      } catch (error) { throw Object.assign(error, { unsent: true }); }
       busy = true;
       try {
+        const rich = request.changes.find((change) => change.type === 'setCellHtml');
+        const codec = rich ? await loadRichCodec(rich.styles ?? []) : null;
+        if (codec) assertRequest(request);
         const expected = { html: live.html, blockIndex: live.index };
-        const doc = parse(live.html);
+        if (rich) auditRawCell(codec, rich);
+        const sent = rich && codec.inspectCell(rich.value);
+        const doc = restoreAlt(parseLive(live.html));
         const elements = sourceBlocks(doc);
         let element = elements[live.index];
         request.changes.forEach((change) => {
           const table = blockTable(element);
-          applyChange(table, change);
+          const duplicate = change.type === 'duplicateBlockRow';
+          const source = duplicate ? rowContent(itemRow(element, change.rowIndex)) : null;
+          const block = duplicate && element.tagName !== 'TABLE' ? blockContent(element) : null;
+          applyChange(table, change, codec, sent);
           element = writeTable(element, table, change);
+          if (!duplicate) return;
+          assertExactCopy(source, rowContent(itemRow(element, change.rowIndex + 1)));
+          assertExactBlock(block, change.rowIndex, element);
         });
-        const result = await sdk.actions.sendHTML(element.outerHTML, { replace: true, expected });
+        const forget = keepAlt(element, request.changes);
+        let result;
+        sending = true;
+        try {
+          result = await sdk.actions.sendHTML(element.outerHTML, { replace: true, expected });
+        } catch (error) {
+          forget();
+          throw error;
+        }
         if (disposed) throw fail('WRONG_DOCUMENT', 'The extension was closed.');
-        if (!result?.ok) throw fail(result?.error || 'REPLACE_FAILED', result?.message || 'Unable to replace the live block.');
+        if (!result?.ok) {
+          forget();
+          const message = result?.message || 'Unable to replace the live block.';
+          throw Object.assign(fail(result?.error || 'REPLACE_FAILED', message), { unsent: true });
+        }
         if (typeof result.html !== 'string' || !result.selection) {
           throw fail('INVALID_RESPONSE', 'The host did not return the updated live document.');
         }
+        const described = describeLive(result.html);
+        // What the host stored for this write, which a newer live document may already have replaced.
+        const reply = { ...described, index: result.selection.blockIndex, editable: result.editable ?? true };
+        const ack = rich && richAck(codec, rich, sent, reply);
         if (live.html === expected.html || live.html === result.html) {
-          this.receiveLiveDocument(result);
+          this.receiveLiveDocument(result, described);
         }
-        return publish();
+        const snapshot = { ...publish(), reply: snapshotOf(reply) };
+        return ack ? { ...snapshot, richAck: ack } : snapshot;
+      } catch (error) {
+        if (!sending) error.unsent = true;
+        throw error;
       } finally { busy = false; }
     },
   };
