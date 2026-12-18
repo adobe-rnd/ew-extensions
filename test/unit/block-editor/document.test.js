@@ -1,7 +1,28 @@
 import { expect } from '@esm-bundle/chai';
 import { createDocumentActions, describeBlock, MAX_IMAGE_BYTES } from '../../../tools/block-editor/document.js';
-import { EditorSession } from '../../../tools/block-editor/fields.js';
+import { EditorSession, linkPair } from '../../../tools/block-editor/fields.js';
+import { getTokenFields, hasToken, replaceTokens } from '../../../tools/block-editor/schema.js';
 import { configureLibrary, loadBlockLibrary, resetBlockLibraryCache } from '../../../tools/block-editor/library.js';
+
+describe('block editor without rich fields', () => {
+  it('describes, edits and writes plain fields without loading DA', async () => {
+    let live = '<main><div><div class="hero"><div><div><h1>Plain</h1></div></div></div></div></main>';
+    const sendHTML = async (html, options) => {
+      live = live.replace(/<div class="hero">.*<\/div><\/div><\/div><\/div>/, `${html}</div>`);
+      return { ok: true, html: live, selection: { blockIndex: options.expected.blockIndex }, editable: true };
+    };
+    let snapshot;
+    const actions = createDocumentActions({ project: { org: 'org', repo: 'site', path: '/page' }, capabilities: { sendHTMLReplace: 1 }, actions: { sendHTML } }, { onSnapshot: (next) => { snapshot = next; } });
+    actions.receiveLiveDocument({ html: live, selection: { blockIndex: 0 }, editable: true });
+    const { documentId, revision, liveBlockSignature, selectedBlock } = snapshot;
+    await actions.applyChanges({
+      documentId, revision, liveBlockSignature, changes: [{ type: 'setText', target: { ...selectedBlock, rowIndex: 0, cellIndex: 0, fieldIndex: 0 }, value: 'Still plain' }],
+    });
+    actions.dispose();
+    expect(live).to.include('Still plain');
+    expect(performance.getEntriesByType('resource').map(({ name }) => name).filter((name) => /da-parser|da-y-wrapper|\/block-editor\/rich\//.test(name))).to.deep.equal([]);
+  });
+});
 
 describe('block editor live HTML replacement adapter', () => {
   const original = `<main><div><p>Keep outside content</p><div class="cards compact">
@@ -13,18 +34,25 @@ describe('block editor live HTML replacement adapter', () => {
   let actions;
   let snapshots;
   let calls;
+  let sourceReads;
   let resultError;
 
   beforeEach(() => {
     live = original;
     snapshots = [];
     calls = [];
+    sourceReads = [];
     resultError = null;
     sdk = {
       project: { org: 'org', repo: 'site', path: '/page' },
       capabilities: { sendHTMLReplace: 1 },
       actions: {
         daFetch: async (url) => {
+          // The saved-page read for dropped empty alts has its own log, so call counts stay about writes.
+          if (url.includes('/source/')) {
+            sourceReads.push(url);
+            return new Response('', { status: 404 });
+          }
           calls.push(['daFetch', url]);
           return new Response(JSON.stringify({ library: { data: [] } }));
         },
@@ -71,9 +99,10 @@ describe('block editor live HTML replacement adapter', () => {
     expect(error?.code).to.equal(code);
   };
 
-  it('uses live selection immediately without reading saved source or requiring a saved/live match', () => {
+  it('uses live selection immediately without waiting for saved source or requiring a saved/live match', () => {
     select();
     expect(calls).to.have.length(0);
+    expect(sourceReads, 'only an image without alt asks the saved page what it means').to.deep.equal(['https://admin.da.live/source/org/site/page.html']);
     expect(latest().editable).to.equal(true);
     expect(latest().documentId).to.equal('/org/site/page.html');
     expect(latest().blocks[0].rows[0].cells[0].fields[3].previewSrc)
@@ -134,8 +163,8 @@ describe('block editor live HTML replacement adapter', () => {
       expect(variant.dom.rows[0].textContent).to.equal('cards (compact)');
       expect(variant.dom.rows[1].textContent).to.equal('Template');
       expect(calls.filter(([action]) => action === 'fetch')).to.deep.equal([
-        ['fetch', 'https://main--site--org.aem.live/library.json', undefined],
-        ['fetch', 'https://main--site--org.aem.live/library/cards.plain.html', undefined],
+        ['fetch', 'https://main--site--org.aem.live/library.json', { cache: 'no-cache' }],
+        ['fetch', 'https://main--site--org.aem.live/library/cards.plain.html', { cache: 'no-cache' }],
       ]);
     } finally {
       window.fetch = originalFetch;
@@ -308,6 +337,102 @@ describe('block editor live HTML replacement adapter', () => {
     }
     expect(calls).to.have.length(0);
   });
+  // A-12: every link field carries one [href, button style] pair; null marks a link that cannot be a button.
+  const fieldAt = (fieldIndex = 0) => latest().blocks[0].rows[0].cells[0].fields[fieldIndex];
+  const cardHtml = () => new DOMParser().parseFromString(live, 'text/html').querySelector('.cards > div > div');
+  it('describes each link with its pair, reading bare decorators around or inside it as the button style', () => {
+    [
+      ['<p> <a href="/x">L</a> </p>', ''],
+      ['<p><b><a href="/x">L</a></b></p>', 'strong'],
+      ['<p><i><a href="/x">L</a></i></p>', 'em'],
+      ['<p><strong><em><a href="/x">L</a></em></strong></p>', 'em strong'],
+      ['<p><strong><a href="/x"><em>L</em></a></strong></p>', 'em strong'],
+      ['<p><strong class="x"><a href="/x">L</a></strong></p>', null],
+      ['<p><span><a href="/x">L</a></span></p>', null],
+      ['<h3><strong><a href="/x">L</a></strong></h3>', null],
+    ].forEach(([html, style]) => {
+      live = original.replace('<h3>Unique title</h3>', html);
+      select();
+      expect([fieldAt().readOnly, fieldAt().linkValue], html).to.deep.equal([false, linkPair('/x', style)]);
+    });
+  });
+
+  it('gives list item links a pair without a button style, and plain text none', () => {
+    live = original.replace('<li>One</li>', '<li><a href="/item">One</a></li>');
+    select();
+    expect(fieldAt(2).items[0].linkValue).to.equal(linkPair('/item', null));
+    expect(fieldAt(0)).not.to.have.property('linkValue');
+    expect(fieldAt(1).linkValue).to.equal(linkPair('/old', ''));
+  });
+
+  it('writes a button style as its wrappers, replacing the old ones and keeping the rest of the block', async () => {
+    const link = '<a href="/old" title="T">Link label</a>';
+    const written = '<a href="/new" title="T">Link label</a>';
+    for (const [before, buttonStyle, after] of [
+      [`<p>${link}</p>`, 'em strong', `<p><em><strong>${written}</strong></em></p>`],
+      [`<p><em><strong>${link}</strong></em></p>`, '', `<p>${written}</p>`],
+      [`<p><strong><em>${link}</em></strong></p>`, 'strong', `<p><strong>${written}</strong></p>`],
+      ['<p><a href="/old" title="T"><strong>Link label</strong></a></p>', 'em', `<p><em>${written}</em></p>`],
+    ]) {
+      live = original.replace('<p><a href="/old">Link label</a></p>', before);
+      select();
+      await apply({
+        type: 'setLink', target: target({ fieldIndex: 1 }), href: '/new', buttonStyle,
+      });
+      expect(cardHtml().children[1].outerHTML).to.equal(after);
+      expect(fieldAt(1).linkValue).to.equal(linkPair('/new', buttonStyle));
+    }
+    expect(cardHtml().children[0].outerHTML).to.equal('<h3>Unique title</h3>');
+    expect(live).to.include('Keep outside content').and.include('<li>One</li>').and.include('/media.png');
+    expect(calls).to.have.length(4);
+  });
+
+  it('keeps the wrappers as they are on an href-only or same-style write, and an empty fragment on a style-only write', async () => {
+    live = original.replace('<p><a href="/old">Link label</a></p>', '<p><b><a href="/old" title="T">Link label</a></b></p>');
+    select();
+    await apply({ type: 'setLink', target: target({ fieldIndex: 1 }), href: '/new' });
+    expect(cardHtml().children[1].outerHTML).to.equal('<p><b><a href="/new" title="T">Link label</a></b></p>');
+    await apply({
+      type: 'setLink', target: target({ fieldIndex: 1 }), href: '/next', buttonStyle: 'strong',
+    });
+    expect(cardHtml().children[1].outerHTML).to.equal('<p><b><a href="/next" title="T">Link label</a></b></p>');
+    live = original.replace('<p><a href="/old">Link label</a></p>', '<p><a href="/docs#">Link label</a></p>');
+    select();
+    await apply({
+      type: 'setLink', target: target({ fieldIndex: 1 }), href: '/docs#', buttonStyle: 'strong',
+    });
+    expect(cardHtml().children[1].outerHTML).to.equal('<p><strong><a href="/docs#">Link label</a></strong></p>');
+  });
+
+  it('still edits the href of links that cannot be buttons', async () => {
+    live = original.replace('<h3>Unique title</h3>', '<h3><strong><a href="/h" title="T">Heading</a></strong></h3>')
+      .replace('<li>One</li>', '<li><a href="/item">One</a></li>');
+    select();
+    await apply({ type: 'setLink', target: target(), href: '/heading' });
+    await apply({ type: 'setLink', target: target({ fieldIndex: 2, itemIndex: 0 }), href: '/other' });
+    expect(cardHtml().children[0].outerHTML).to.equal('<h3><strong><a href="/heading" title="T">Heading</a></strong></h3>');
+    expect(live).to.include('<li><a href="/other">One</a></li>');
+  });
+
+  it('refuses unsafe hrefs and impossible styles before changing anything', async () => {
+    live = original.replace('<h3>Unique title</h3>', '<h3><a href="/h">Heading</a></h3>')
+      .replace('<li>One</li>', '<li><a href="/item">One</a></li>');
+    select();
+    const before = live;
+    const writes = [
+      [1, { href: '//evil.test/a' }], [1, { href: 'https://user@example.com/' }], [1, { href: '/a\nb' }],
+      [1, { href: 'JAVASCRIPT:x' }], [1, { href: 'data:text/html,x' }], [1, { href: 'vbscript:x' }],
+      [1, { href: '/new', buttonStyle: 'underline' }],
+      [0, { href: '/new', buttonStyle: 'strong' }], [0, { href: '/new', buttonStyle: '' }],
+      [{ fieldIndex: 2, itemIndex: 0 }, { href: '/new', buttonStyle: 'em' }],
+    ];
+    for (const [where, change] of writes) {
+      const at = typeof where === 'number' ? { fieldIndex: where } : where;
+      await expectError(apply({ type: 'setLink', target: target(at), ...change }), 'INVALID_CHANGE');
+      expect(live, JSON.stringify(change)).to.equal(before);
+    }
+    expect(calls).to.have.length(0);
+  });
   it('rebases a second focused field onto an acknowledged HTML replacement', async () => {
     select();
     const session = new EditorSession();
@@ -317,9 +442,9 @@ describe('block editor live HTML replacement adapter', () => {
     const first = session.edit(title, 'value', 'New title');
     const saving = apply({ type: 'setText', target: title.target, value: 'New title' }, first.request);
     session.draft(link, 'value', 'New label');
-    await saving;
+    const { reply } = await saving;
     session.receive(latest());
-    expect(session.acknowledge(first, 'value', 'New title')).to.equal(true);
+    expect(session.acknowledge(first, 'value', 'New title', reply)).to.equal(true);
     const second = session.edit(link, 'value', 'New label');
     expect(second.conflict).to.equal(false);
     expect(second.request.revision).to.equal(latest().html);
@@ -337,14 +462,14 @@ describe('block editor live HTML replacement adapter', () => {
     const first = session.edit(title, 'value', 'First edit');
     const saving = apply({ type: 'setText', target: title.target, value: 'First edit' }, first.request);
     session.draft(title, 'value', 'Second edit');
-    await saving;
+    const { reply } = await saving;
     session.receive(latest());
-    expect(session.acknowledge(first, 'value', 'First edit')).to.equal(true);
+    expect(session.acknowledge(first, 'value', 'First edit', reply)).to.equal(true);
     const second = session.edit(title, 'value', 'Second edit');
     expect(second.conflict).to.equal(false);
-    await apply({ type: 'setText', target: title.target, value: 'Second edit' }, second.request);
+    const next = await apply({ type: 'setText', target: title.target, value: 'Second edit' }, second.request);
     session.receive(latest());
-    expect(session.acknowledge(second, 'value', 'Second edit')).to.equal(true);
+    expect(session.acknowledge(second, 'value', 'Second edit', next.reply)).to.equal(true);
     expect(live).to.include('<h3>Second edit</h3>');
     expect(session.drafts.size).to.equal(0);
   });
@@ -363,6 +488,11 @@ describe('block editor live HTML replacement adapter', () => {
     await apply({ type: 'changeList', target: target({ fieldIndex: 2 }), from: 0, to: null });
     expect(new DOMParser().parseFromString(live, 'text/html').querySelector('ul').textContent).to.equal('New itemUpdated');
   });
+  it('adds a list item with the supplied value', async () => {
+    select();
+    await apply({ type: 'changeList', target: target({ fieldIndex: 2 }), from: null, to: null, value: 'dark' });
+    expect([...new DOMParser().parseFromString(live, 'text/html').querySelectorAll('li')].at(-1).textContent).to.equal('dark');
+  });
   it('supports variant, append, move and delete operations through live replacement', async () => {
     select();
     await apply({ type: 'setBlockVariant', target: latest().selectedBlock, value: 'wide, dark' });
@@ -372,6 +502,150 @@ describe('block editor live HTML replacement adapter', () => {
     expect(latest().blocks[0].variant).to.equal('wide, dark');
     expect(latest().blocks[0].rows).to.have.length(2);
     expect(latest().blocks[0].rows[0].cells[0].fields[0].value).to.equal('Third');
+  });
+  describe('rich cells (v2)', () => {
+    const page = (...cells) => `<main><div><p>Keep</p><div class="hero"><div>${cells.map((cell) => `<div>${cell}</div>`).join('')}</div></div></div></main>`;
+    const writes = () => calls.filter(([action]) => action === 'sendHTML');
+    const cell = (index = 0) => latest().blocks[0].rows[0].cells[index];
+    const setCell = (value) => apply({ type: 'setCellHtml', target: cell().richTarget, value });
+    const open = (...cells) => {
+      live = page(...cells);
+      select();
+    };
+
+    it('refuses two rich values in one write, writing nothing', async () => {
+      open('<p>a</p>', '<p>b</p>');
+      const changes = [0, 1].map((index) => ({ type: 'setCellHtml', target: cell(index).richTarget, value: `<p>${index}</p>` }));
+      const snapshot = latest();
+      const error = await actions.applyChanges({
+        documentId: snapshot.documentId, revision: snapshot.revision, liveBlockSignature: snapshot.liveBlockSignature, changes,
+      }).catch((caught) => caught);
+      expect(error).to.include({ code: 'INVALID_CHANGE', unsent: true });
+      expect(writes()).to.have.length(0);
+    });
+
+    [
+      ['a cell it cannot preserve', '<p><span class="note">a</span></p>', '<p>b</p>', 'READ_ONLY'],
+      ['live-only editor markup', '<p>a</p>', '<p data-prose-index="1">b</p>', 'INVALID_CHANGE'],
+      ['a script', '<p>a</p>', '<script>parent.richProbe = 1</script><p>b</p>', 'INVALID_CHANGE'],
+    ].forEach(([name, current, value, code]) => {
+      it(`refuses ${name} without writing`, async () => {
+        open(current);
+        await expectError(setCell(value), code);
+        expect(writes()).to.have.length(0);
+      });
+    });
+
+    [
+      ['the canonical DA form of a valid value', '<p>a</p>', '<p><strong><em>x</em></strong> <b>y</b></p>', '<p><em><strong>x</strong></em> <strong>y</strong></p>'],
+      ['a cell that only carries live DA markup, guarded by the raw live HTML',
+        '<h2 data-prose-index="4">One<br class="ProseMirror-yjs-selection" style="color: red">two</h2><p>Hi<span class="ProseMirror-yjs-cursor">Ann</span></p>',
+        '<h2>One</h2>', '<h2>One</h2>'],
+    ].forEach(([name, current, value, written]) => {
+      it(`writes ${name}`, async () => {
+        open(current);
+        const raw = live;
+        await setCell(value);
+        expect(writes().map(([, , options]) => options.expected.html)).to.deep.equal([raw]);
+        expect(new DOMParser().parseFromString(live, 'text/html').querySelector('.hero > div > div').innerHTML).to.equal(written);
+      });
+    });
+
+    // [name, sent, the host's reply cell, a newer live cell arriving first, expected received]
+    [
+      ['built from the reply', '<p><em><strong><a href="/g">Go</a></strong></em></p>', null, null,
+        { ok: true, key: '<p><em><strong><a href="/g">Go</a></strong></em></p>' }],
+      ['reading live DA markup in the reply as the same value', '<p><strong>b</strong></p>', '<p data-prose-index="3"><strong>b</strong></p>', null,
+        { ok: true, key: '<p><strong>b</strong></p>' }],
+      ['for the exact reply when a newer live document arrived first', '<p>A</p>', '<p>A</p>', '<p>B from someone else</p>', { ok: true, key: '<p>A</p>' }],
+      ['marking an unreadable reply cell not ok', '<p>A</p>', '<p><font color="red">A</font></p>', null, { ok: false }],
+    ].forEach(([name, sent, replied, newer, received]) => {
+      it(`returns an acknowledgement ${name}`, async () => {
+        open('<p>a</p>', '<p>other</p>');
+        const send = sdk.actions.sendHTML;
+        if (replied) {
+          sdk.actions.sendHTML = async (html, options) => {
+            const reply = await send(html, options);
+            if (newer) actions.receiveLiveDocument({ html: page(newer), selection: { blockIndex: 0 }, editable: true });
+            return { ...reply, html: reply.html.replace(sent, replied) };
+          };
+        }
+        const { richAck } = await setCell(sent);
+        sdk.actions.sendHTML = send;
+        expect(richAck.sentKey).to.equal(sent);
+        expect(richAck.received).to.deep.include(received);
+        if (!received.ok) expect(richAck.received).to.not.have.property('key');
+        if (newer) expect(latest().html).to.include('B from someone else');
+      });
+    });
+
+    it('does not retry or write again after a failed host write', async () => {
+      open('<p>a</p>');
+      resultError = 'STALE_LIVE';
+      await expectError(setCell('<p>b</p>'), 'STALE_LIVE');
+      expect(writes()).to.have.length(1);
+    });
+  });
+
+  describe('optional-row change batches', () => {
+    const heroRows = (...rows) => rows.map((cells) => `<div>${cells.map((cell) => `<div>${cell}</div>`).join('')}</div>`).join('');
+    const heroDiv = `<main><div><p>Keep</p><div class="hero">${heroRows(['<h1>Headline</h1>'], ['align', 'left'])}</div></div></main>`;
+    const heroTable = '<main><div><p>Keep</p><table><tr><td colspan="2">hero</td></tr><tr><td colspan="2"><h1>Headline</h1></td></tr><tr><td>align</td><td>left</td></tr></table></div></main>';
+    const batch = (changes, snapshot = latest()) => actions.applyChanges({
+      documentId: snapshot.documentId, revision: snapshot.revision, liveBlockSignature: snapshot.liveBlockSignature, changes,
+    });
+    const rowValues = () => latest().blocks[0].rows.map((row) => row.cells.map((cell) => cell.fields.map((field) => field.value).join('|')));
+    const insertScale = (value, html = '<p>1</p>') => [
+      { type: 'appendBlockRow', target: latest().selectedBlock, html: `<tr><td>scale</td><td>${html}</td></tr>` },
+      { type: 'moveBlockRow', target: latest().selectedBlock, from: 2, to: 1 },
+      { type: 'setText', target: { ...latest().selectedBlock, rowIndex: 1, cellIndex: 1, fieldIndex: 0 }, value },
+    ];
+    const writes = () => calls.filter(([action]) => action === 'sendHTML');
+
+    for (const [name, html, rows] of [['source div', heroDiv, '.hero > div:not(:has(td))'], ['raw table', heroTable, 'tr']]) {
+      it(`applies an append, move and setText batch as one escaped write: ${name}`, async () => {
+        live = html;
+        select();
+        await batch(insertScale('<b>1.2</b> & up\nnext'));
+        expect(writes()).to.have.length(1);
+        expect(writes()[0][1]).to.include('&lt;b&gt;1.2&lt;/b&gt; &amp; up<br>next');
+        expect(rowValues()).to.deep.equal([['Headline'], ['scale', '<b>1.2</b> & up\nnext'], ['align', 'left']]);
+        expect(live).to.include('Keep');
+        expect(new DOMParser().parseFromString(live, 'text/html').querySelectorAll(rows)).to.have.length(rows === 'tr' ? 4 : 3);
+      });
+    }
+
+    it('keeps multiline text in a bare cell readable and editable', async () => {
+      live = heroDiv;
+      select();
+      await batch(insertScale('first\nsecond', '1'));
+      expect(writes()[0][1]).to.include('<p>first<br>second</p>');
+      expect(rowValues()[1]).to.deep.equal(['scale', 'first\nsecond']);
+      await batch([{ type: 'setText', target: { ...latest().selectedBlock, rowIndex: 1, cellIndex: 1, fieldIndex: 0 }, value: 'Replacement' }]);
+      expect(rowValues()[1]).to.deep.equal(['scale', 'Replacement']);
+    });
+
+    it('writes nothing when any change in the batch is invalid', async () => {
+      live = heroDiv;
+      select();
+      const before = live;
+      const invalidMove = insertScale('2');
+      invalidMove[1] = { ...invalidMove[1], to: 99 };
+      await expectError(batch(invalidMove), 'INVALID_CHANGE');
+      await expectError(batch(insertScale('x', '<p>A <b>rich</b> value</p>')), 'READ_ONLY');
+      expect(writes()).to.have.length(0);
+      expect(live).to.equal(before);
+    });
+
+    it('deletes the actual page row index and keeps the final content row', async () => {
+      live = `<main><div><div class="hero">${heroRows(['<h1>Headline</h1>'], ['align', 'left'], ['scale', '2'])}</div></div></main>`;
+      select();
+      await apply({ type: 'deleteBlockRow', target: latest().selectedBlock, rowIndex: 2 });
+      await apply({ type: 'deleteBlockRow', target: latest().selectedBlock, rowIndex: 0 });
+      expect(rowValues()).to.deep.equal([['align', 'left']]);
+      await expectError(apply({ type: 'deleteBlockRow', target: latest().selectedBlock, rowIndex: 0 }), 'INVALID_CHANGE');
+      expect(rowValues()).to.deep.equal([['align', 'left']]);
+    });
   });
   it('can safely target an identical block by its live ordinal', async () => {
     const doc = new DOMParser().parseFromString(live, 'text/html');
@@ -432,6 +706,20 @@ describe('block editor live HTML replacement adapter', () => {
     release({ ok: true, html: original, selection: { blockIndex: 0 } });
     await expectError(pending, 'WRONG_DOCUMENT');
     expect(actions.receiveLiveDocument({ html: original, selection: { blockIndex: null } })).to.equal(null);
+  });
+  it('marks only failures that certainly wrote nothing as unsent', async () => {
+    const caught = async (promise) => { try { await promise; } catch (error) { return error; } return null; };
+    select();
+    expect(await caught(apply({ type: 'setText', target: target({ rowIndex: 9 }), value: 'No' })))
+      .to.include({ code: 'INVALID_CHANGE', unsent: true });
+    resultError = 'REPLACE_FAILED';
+    expect(await caught(apply({ type: 'setText', target: target(), value: 'No' })))
+      .to.include({ code: 'REPLACE_FAILED', unsent: true });
+    resultError = null;
+    sdk.actions.sendHTML = async () => ({ ok: true });
+    const ambiguous = await caught(apply({ type: 'setText', target: target(), value: 'No' }));
+    expect(ambiguous.code).to.equal('INVALID_RESPONSE');
+    expect(ambiguous.unsent).to.equal(undefined);
   });
   it('rejects malformed live snapshots and acknowledgements', async () => {
     select();
@@ -499,6 +787,199 @@ describe('block editor live HTML replacement adapter', () => {
     expect(source.getAttribute('media')).to.equal('(min-width: 600px)');
     expect(source.hasAttribute('type')).to.equal(false);
     expect(source.hasAttribute('sizes')).to.equal(false);
+  });
+  describe('image alt text (A-09)', () => {
+    const plain = '<picture><img src="/media.png"></picture>';
+    const responsive = '<a href="/destination"><picture><source srcset="/small.png 1x, /large.png 2x" type="image/png" sizes="50vw" media="(min-width: 600px)"><img src="/media.png" srcset="/large.png 2x" sizes="50vw" width="100" height="50" alt="Old alt"></picture></a>';
+    const withImage = (markup) => original.replace(plain, markup);
+    const imageField = (snapshot = latest()) => snapshot.blocks[0].rows[0].cells[0].fields[3];
+    const parsed = () => new DOMParser().parseFromString(live, 'text/html');
+    const sends = () => calls.filter(([action]) => action === 'sendHTML');
+    const setAlt = (value, extra = {}) => apply({ type: 'setImageAlt', target: target({ fieldIndex: 3 }), value, ...extra });
+    const otherAttributes = (node) => [...node.attributes].filter(({ name }) => name !== 'alt')
+      .map(({ name, value }) => [name, value]);
+
+    it('describes absent, empty, whitespace and literal alt as distinct raw states with the source', () => {
+      [
+        ['<img src="/media.png">', '', null],
+        ['<img src="/media.png" alt="">', '', ''],
+        ['<img src="/media.png" alt="   ">', '   ', '   '],
+        ['<img src="/media.png" alt="A &quot;cat&quot; &amp; &lt;b&gt;dog&lt;/b&gt;">', 'A "cat" & <b>dog</b>', 'A "cat" & <b>dog</b>'],
+      ].forEach(([markup, alt, raw]) => {
+        live = withImage(`<picture>${markup}</picture>`);
+        select();
+        expect(imageField()).to.include({
+          type: 'image', value: '/media.png', alt, readOnly: false, imageAltState: JSON.stringify(['/media.png', raw]),
+        });
+      });
+    });
+
+    it('describes an editable image without a source with an empty source in its state', () => {
+      live = withImage('<picture><img alt="No source"></picture>');
+      select();
+      expect(imageField()).to.include({
+        type: 'image', value: '', readOnly: false, imageAltState: JSON.stringify(['', 'No source']),
+      });
+    });
+
+    it('writes literal alt text through the guarded replacement, changing nothing but the alt attribute', async () => {
+      live = withImage(responsive);
+      select();
+      const before = parsed();
+      const expectedHtml = live;
+      const value = '  He said "hi" & <b>bye</b> \'now\'  ';
+      const result = await setAlt(value);
+      expect(sends()).to.have.length(1);
+      expect(sends()[0][2]).to.deep.equal({ replace: true, expected: { html: expectedHtml, blockIndex: 0 } });
+      const after = parsed();
+      const image = after.querySelector('img');
+      expect(image.getAttribute('alt')).to.equal(value);
+      expect(after.querySelector('b'), 'alt text is never parsed as markup').to.equal(null);
+      expect(otherAttributes(image)).to.deep.equal(otherAttributes(before.querySelector('img')));
+      expect(after.querySelector('source').outerHTML).to.equal(before.querySelector('source').outerHTML);
+      expect(image.closest('a')?.getAttribute('href')).to.equal('/destination');
+      expect(after.querySelectorAll('img, picture, source, a[href="/destination"]')).to.have.length(4);
+      expect(live).to.include('Keep outside content').and.include('Unique title');
+      const state = JSON.stringify(['/media.png', value]);
+      expect(imageField().imageAltState).to.equal(state);
+      expect(imageField(result.reply).imageAltState, 'the exact reply carries the stored state').to.equal(state);
+    });
+
+    it('writes Decorative as a present empty alt and removes the attribute for null', async () => {
+      live = withImage(responsive);
+      select();
+      const before = parsed();
+      await setAlt('');
+      let image = parsed().querySelector('img');
+      expect([image.hasAttribute('alt'), image.getAttribute('alt')]).to.deep.equal([true, '']);
+      expect(imageField().imageAltState).to.equal(JSON.stringify(['/media.png', '']));
+      await setAlt(null);
+      image = parsed().querySelector('img');
+      expect(image.hasAttribute('alt')).to.equal(false);
+      expect(imageField().imageAltState).to.equal(JSON.stringify(['/media.png', null]));
+      expect(imageField().alt).to.equal('');
+      expect(otherAttributes(image)).to.deep.equal(otherAttributes(before.querySelector('img')));
+      expect(parsed().querySelector('source').outerHTML).to.equal(before.querySelector('source').outerHTML);
+      expect(image.closest('a')?.getAttribute('href')).to.equal('/destination');
+      expect(sends()).to.have.length(2);
+    });
+
+    describe('when the live HTML drops an empty alt', () => {
+      const settle = () => new Promise((resolve) => { setTimeout(resolve); });
+      const sentImage = (index) => new DOMParser().parseFromString(sends()[index][1], 'text/html').querySelector('img');
+      const dropEmptyAlt = () => {
+        const send = sdk.actions.sendHTML;
+        sdk.actions.sendHTML = async (html, options) => {
+          const result = await send(html, options);
+          live = live.replaceAll(' alt=""', '');
+          return result.ok ? { ...result, html: live } : result;
+        };
+      };
+      const savedPage = (markup) => {
+        sdk.actions.daFetch = async (url) => {
+          sourceReads.push(url);
+          return new Response(withImage(markup));
+        };
+      };
+
+      it('keeps Decorative, then a cleared alt, as written when the reply omits the empty attribute', async () => {
+        dropEmptyAlt();
+        select();
+        const result = await setAlt('');
+        expect([sentImage(0).hasAttribute('alt'), sentImage(0).getAttribute('alt')]).to.deep.equal([true, '']);
+        expect(parsed().querySelector('img').hasAttribute('alt'), 'the host omits it').to.equal(false);
+        expect(imageField().imageAltState).to.equal(JSON.stringify(['/media.png', '']));
+        expect(imageField(result.reply).imageAltState).to.equal(JSON.stringify(['/media.png', '']));
+        await setAlt(null);
+        expect(sentImage(1).hasAttribute('alt')).to.equal(false);
+        expect(imageField().imageAltState).to.equal(JSON.stringify(['/media.png', null]));
+      });
+
+      it('keeps Decorative on the image written, not on another image with the same source', async () => {
+        live = original.replace('</main>', `<div><div class="hero"><div><div>${plain}</div></div></div></div></main>`);
+        dropEmptyAlt();
+        select();
+        await setAlt('');
+        expect(imageField().imageAltState).to.equal(JSON.stringify(['/media.png', '']));
+        select(1);
+        expect(latest().blocks[1].rows[0].cells[0].fields[0].imageAltState).to.equal(JSON.stringify(['/media.png', null]));
+      });
+
+      it('reads a decorative image from the saved page and keeps it through another field write', async () => {
+        dropEmptyAlt();
+        savedPage('<picture><img src="/media.png" alt=""></picture>');
+        select();
+        await settle();
+        expect(sourceReads).to.deep.equal(['https://admin.da.live/source/org/site/page.html']);
+        expect(imageField().imageAltState).to.equal(JSON.stringify(['/media.png', '']));
+        await apply({ type: 'setText', target: target(), value: 'New title' });
+        expect(sentImage(0).getAttribute('alt'), 'an unrelated write does not drop Decorative').to.equal('');
+        expect(imageField().imageAltState).to.equal(JSON.stringify(['/media.png', '']));
+      });
+
+      it('leaves an image without alt in the saved page as missing, and forgets a write the host refused', async () => {
+        savedPage('<picture><img src="/media.png"></picture>');
+        select();
+        await settle();
+        expect(imageField().imageAltState).to.equal(JSON.stringify(['/media.png', null]));
+        resultError = 'REPLACE_FAILED';
+        await expectError(setAlt(''), 'REPLACE_FAILED');
+        resultError = null;
+        select(0, `${live} `);
+        expect(imageField().imageAltState).to.equal(JSON.stringify(['/media.png', null]));
+        expect(sourceReads, 'the saved page is read once').to.have.length(1);
+      });
+    });
+
+    it('writes alt on an editable image that has no source', async () => {
+      live = withImage('<picture><img></picture>');
+      select();
+      await setAlt('Described');
+      const image = parsed().querySelector('img');
+      expect([image.hasAttribute('src'), image.getAttribute('alt')]).to.deep.equal([false, 'Described']);
+    });
+
+    it('rejects values other than a string or null without sending HTML', async () => {
+      live = withImage(responsive);
+      select();
+      const before = live;
+      for (const value of [undefined, 0, 1, false, true, {}, ['x'], { toString: () => 'x' }]) {
+        await expectError(setAlt(value), 'INVALID_CHANGE');
+      }
+      await expectError(apply({ type: 'setImageAlt', target: target({ fieldIndex: 3 }) }), 'INVALID_CHANGE');
+      expect(sends()).to.have.length(0);
+      expect(live).to.equal(before);
+    });
+
+    it('rejects alt changes on read-only images, non-image fields and stale snapshots without sending HTML', async () => {
+      live = `<main><div><div class="cards">
+        <div><div><p><img src="/one.png" alt="One"><img src="/two.png"></p></div></div>
+        <div><div><p>Caption <img src="/three.png"></p></div></div>
+      </div></div></main>`;
+      select();
+      const fields = latest().blocks[0].rows.map((row) => row.cells[0].fields[0]);
+      expect(fields.map(({ type, readOnly }) => [type, readOnly])).to.deep.equal([['image', true], ['image', true]]);
+      for (const rowIndex of [0, 1]) {
+        await expectError(apply({ type: 'setImageAlt', target: target({ rowIndex }), value: 'No' }), 'READ_ONLY');
+      }
+      live = original;
+      select();
+      await expectError(apply({ type: 'setImageAlt', target: target(), value: 'No' }), 'INVALID_CHANGE');
+      const stale = latest();
+      select(0, original.replace('Unique title', 'Collaborator'));
+      await expectError(apply({ type: 'setImageAlt', target: target({ fieldIndex: 3 }), value: 'No' }, stale), 'STALE_LIVE');
+      expect(sends()).to.have.length(0);
+    });
+
+    it('keeps a decorative empty alt when the image is replaced', async () => {
+      live = withImage('<picture><img src="/media.png" alt=""></picture>');
+      select();
+      await apply({ type: 'setImage', target: target({ fieldIndex: 3 }), src: 'https://content.da.live/new.jpg' });
+      const image = parsed().querySelector('img');
+      expect([image.getAttribute('src'), image.hasAttribute('alt'), image.getAttribute('alt')])
+        .to.deep.equal(['https://content.da.live/new.jpg', true, '']);
+      expect(imageField().imageAltState).to.equal(JSON.stringify(['https://content.da.live/new.jpg', '']));
+    });
   });
   it('rejects invalid, empty, oversized and unsafe filenames before uploading', async () => {
     select();
@@ -584,5 +1065,48 @@ describe('block editor live HTML replacement adapter', () => {
     release(new Response(JSON.stringify({ source: { contentUrl: 'https://content.da.live/new.png' } })));
     await expectError(disposed, 'WRONG_DOCUMENT');
     expect(calls).to.have.length(0);
+  });
+  describe('variant header writer', () => {
+    const parsed = () => new DOMParser().parseFromString(live, 'text/html');
+    const setVariant = (value) => apply({ type: 'setBlockVariant', target: latest().selectedBlock, value });
+
+    it('writes Name (a, b) on a table, keeping an opening parenthesis, and Name when cleared', async () => {
+      live = `<main><div><table><tbody><tr><td>Hero (dark)</td></tr><tr><td><p>Hero body</p></td></tr></tbody></table>
+        <table><tbody><tr><td>Other (x, y)</td></tr><tr><td><p>Other body</p></td></tr></tbody></table></div></main>`;
+      select();
+      const headers = () => [...parsed().querySelectorAll('table')].map((table) => table.rows[0].textContent);
+      await setVariant('a(b, wide');
+      expect(headers()).to.deep.equal(['Hero (a(b, wide)', 'Other (x, y)']);
+      expect(latest().blocks[0].variant).to.equal('a(b, wide');
+      await setVariant('');
+      expect(headers()).to.deep.equal(['Hero', 'Other (x, y)']);
+      expect(parsed().querySelector('table p').textContent).to.equal('Hero body');
+    });
+
+    it('writes one class per token on a div block, hyphenating multi-word tokens like EDS', async () => {
+      select();
+      const block = () => parsed().querySelector('main > div > div[class]');
+      const rows = () => [...block().children].map((row) => row.outerHTML);
+      const body = rows();
+      await setVariant('compact, Text  Start');
+      expect(block().className).to.equal('cards compact Text-Start');
+      expect(latest().blocks[0].variant).to.equal('compact, Text-Start');
+      await setVariant('');
+      expect(block().className).to.equal('cards');
+      expect(rows()).to.deep.equal(body);
+    });
+
+    it('reads a multi-word switch back on after the div write and turns it off again', async () => {
+      select();
+      const fields = [{ block: 'cards', field: 'Full bleed', type: 'boolean', token: 'Full Bleed' }];
+      const toggle = (on) => {
+        const [{ token }] = getTokenFields(fields, 'cards', latest().blocks[0].variant);
+        return setVariant(replaceTokens(latest().blocks[0].variant, [token], on ? [token] : []));
+      };
+      await toggle(true);
+      expect(hasToken(latest().blocks[0].variant, 'Full Bleed')).to.equal(true);
+      await toggle(false);
+      expect(parsed().querySelector('main > div > div[class]').className).to.equal('cards compact');
+    });
   });
 });
