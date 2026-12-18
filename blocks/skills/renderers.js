@@ -819,7 +819,7 @@ const MCP_UNSUPPORTED_HINT = 'Not configurable yet.';
 // CMA: passthrough sends the user's Adobe token, only to hosts the bridge trusts (aem-sites-claudebridge#602).
 function renderMcpAuthCma(vm) {
   const passthrough = vm.mcpAuth === 'passthrough';
-  let hint = 'Adobe sign-in needs a plain https URL (no port, query or #) on a trusted Adobe MCP host.';
+  let hint = 'Adobe sign-in needs an https URL (no port or #) on a trusted Adobe MCP host.';
   if (vm.mcpPassthroughAvailable) hint = 'Adobe sign-in sends the signed-in user\'s Adobe token to this server.';
   if (passthrough && !vm.mcpPassthroughAvailable) hint = `${hint} Choose None or change the URL.`;
   return html`

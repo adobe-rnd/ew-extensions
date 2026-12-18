@@ -580,7 +580,8 @@ describe('AO / bridge backend switch', () => {
       expect(isMcpTokenHost('https://evil.example/mcp.workfront.adobe.com', hosts)).to.be.false;
       expect(isMcpTokenHost('http://mcp.workfront.adobe.com/x', hosts)).to.be.false;
       expect(isMcpTokenHost('https://mcp.workfront.adobe.com:8443/x', hosts)).to.be.false;
-      expect(isMcpTokenHost('https://mcp.workfront.adobe.com/x?a=1', hosts)).to.be.false;
+      expect(isMcpTokenHost('https://mcp.workfront.adobe.com/x?siteId=1', hosts)).to.be.true;
+      expect(isMcpTokenHost('https://mcp.workfront.adobe.com/x#a', hosts)).to.be.false;
       expect(isMcpTokenHost('not a url', hosts)).to.be.false;
       expect(isMcpTokenHost('https://:secret@mcp.workfront.adobe.com/x', hosts)).to.be.false;
       expect(isMcpTokenHost('https://u@mcp.workfront.adobe.com/x', hosts)).to.be.false;

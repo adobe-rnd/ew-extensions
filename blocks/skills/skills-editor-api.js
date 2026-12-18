@@ -756,7 +756,7 @@ export function isMcpTokenHost(url, hosts = mcpTokenHosts) {
   let host;
   try {
     const u = new URL(String(url || '').trim());
-    if (u.protocol !== 'https:' || u.port || u.username || u.password || u.search || u.hash) return false;
+    if (u.protocol !== 'https:' || u.port || u.username || u.password || u.hash) return false;
     host = u.hostname.toLowerCase();
   } catch {
     return false;
