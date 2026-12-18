@@ -1,25 +1,63 @@
+import {
+  attachRowLayout, isIgnoredLabel, mapBlockRows, matchFieldCount, pageRowKey,
+} from './rows.js';
+
 export const normalizeBlockName = (name) => (name || '').toLowerCase().replace(/[\s_-]+/g, ' ').trim();
 export const normalizeVariant = (value) => (value || '').split(',').map(normalizeBlockName).sort().join(',');
 export const normalizeForSlashMenu = (value) => value?.toLowerCase().trim().replace(/\s+/g, '-');
 export const targetKey = (target) => JSON.stringify(target);
 export const sameTarget = (a, b) => !!a && !!b && a.attribute === b.attribute && a.index === b.index;
 
-export function matchFieldCount(fields, count) {
-  if (fields.length === count) return fields;
-  const content = fields.filter((field) => field.type !== 'text' || field.value);
-  return content.length === count && content.every((field) => field.type === 'image') ? content : fields;
+const richField = (cell) => ({
+  type: 'richtext', value: cell.html, target: cell.richTarget, readOnly: cell.richReadOnly,
+});
+
+const richCellKey = (multi, rowIndex, cellIndex) => `${multi ? '*' : rowIndex}-${cellIndex}`;
+
+export function richProjection(definitions) {
+  const rich = definitions.filter((definition) => definition.type === 'richtext');
+  return rich.length ? { definitions, cellDefinitions: rich, multi: rich[0].multi } : null;
 }
 
-export function blockFieldStructure(block, { multi = false } = {}) {
-  const rows = block?.rows || [];
-  return JSON.stringify((multi ? rows.slice(0, 1) : rows).map((row) => row.cells.map((cell) => {
+// A rich cell is compared as a single field, so saving it does not look like a structure change.
+// Optional rows move a rich row on the page, so each set of rows finds its own bound page row.
+function projectRows(rows, rich) {
+  if (!rich) return rows;
+  const map = mapBlockRows({ rows }, rich.definitions);
+  const cells = new Set(rich.cellDefinitions.map(({ multi, rowIndex, cellIndex }) => (
+    richCellKey(multi, map ? map.bindings.get(rowIndex) : rowIndex, cellIndex))));
+  return rows.map((row, rowIndex) => ({
+    ...row,
+    cells: row.cells.map((cell, cellIndex) => (
+      cells.has(richCellKey(rich.multi, rowIndex, cellIndex)) ? { ...cell, fields: [richField(cell)] } : cell
+    )),
+  }));
+}
+
+function projectSnapshot(snapshot, rich) {
+  if (!rich || !snapshot?.blocks) return snapshot;
+  return {
+    ...snapshot,
+    blocks: snapshot.blocks.map((block) => (sameTarget(block.target, snapshot.selectedBlock)
+      ? { ...block, rows: projectRows(block.rows, rich) } : block)),
+  };
+}
+
+export function blockFieldStructure(block, { multi = false, includeRowKeys = false, rich = null } = {}) {
+  const projected = projectRows(block?.rows || [], rich);
+  const rows = multi ? projected.slice(0, 1) : projected;
+  const shape = rows.map((row) => row.cells.map((cell) => {
     const types = cell.fields.map((field) => field.type);
     const images = cell.fields.filter((field) => field.type === 'image').length;
     return [types, images ? matchFieldCount(cell.fields, images).map((field) => field.type) : null];
-  })));
+  }));
+  // Row keys are opt-in invalidation cues for optional-row templates, not row identity.
+  return JSON.stringify(includeRowKeys ? [shape, rows.map(pageRowKey)] : shape);
 }
 
-export function buildBlockFieldDefinitions(match, { multi = false, includeIgnored = false } = {}) {
+export function buildBlockFieldDefinitions(match, {
+  multi = false, includeIgnored = false, isOptional, rich = () => false,
+} = {}) {
   if (!match || !('fields' in match.item)) return [];
   const { item, template } = match;
   const rows = item.fields?.rows;
@@ -32,18 +70,42 @@ export function buildBlockFieldDefinitions(match, { multi = false, includeIgnore
       : 'Block fields metadata rows do not match the library template.');
   }
   const definitions = [];
+  const layoutRows = [];
   [...rows].slice(1).forEach((row, rowIndex) => {
     const templateRow = template.rows[rowIndex];
     if (row.cells.length !== templateRow.cells.length) {
       throw new Error('Block fields metadata cells do not match the library template.');
     }
+    const layoutRow = {
+      index: rowIndex, cells: [], definitions: [], template: templateRow,
+    };
+    layoutRows.push(layoutRow);
     [...row.cells].forEach((cell, cellIndex) => {
       const labels = cell.children.length
         ? [...cell.children].map((el) => el.textContent.trim()) : [cell.textContent.trim()];
+      if (labels.some(rich)) {
+        if (labels.length !== 1) throw new Error('A rich text field must be the only field in its cell.');
+        // A rich cell holds any content, so it fits every page cell when rows are mapped.
+        layoutRow.cells.push({ labels, fields: [] });
+        layoutRow.definitions.push(definitions.length);
+        definitions.push({
+          key: `${rowIndex}-${cellIndex}-rich`,
+          label: labels[0],
+          rowIndex,
+          cellIndex,
+          type: 'richtext',
+          multi,
+          rowCount: template.rows.length,
+          cellCount: templateRow.cells.length,
+        });
+        return;
+      }
       const fields = matchFieldCount(templateRow.cells[cellIndex].fields, labels.length);
       if (labels.length !== fields.length) throw new Error('Block field names do not match the library template content.');
+      layoutRow.cells.push({ labels, fields });
       labels.forEach((label, fieldIndex) => {
-        if (!includeIgnored && (!label || label.toUpperCase() === 'IGNORE')) return;
+        if (!includeIgnored && isIgnoredLabel(label)) return;
+        layoutRow.definitions.push(definitions.length);
         definitions.push({
           key: `${rowIndex}-${cellIndex}-${fieldIndex}`,
           label,
@@ -61,15 +123,78 @@ export function buildBlockFieldDefinitions(match, { multi = false, includeIgnore
       });
     });
   });
+  if (!multi && typeof isOptional === 'function') attachRowLayout(definitions, layoutRows, isOptional);
   return definitions;
+}
+
+const ROW_ERRORS = {
+  invalid: 'This row is missing or cannot be told apart from similar rows in the selected block.',
+};
+
+const MISMATCH = 'This field does not match the selected block structure.';
+
+const resolveRichField = (definition, cell, matches, fallbackKey) => ({
+  ...definition,
+  key: matches ? targetKey(cell.richTarget) : fallbackKey,
+  target: matches ? cell.richTarget : null,
+  value: matches ? cell.html : '',
+  readOnly: !matches || cell.richReadOnly,
+  uses: matches ? cell.richUses : [],
+  items: [],
+  error: matches ? '' : MISMATCH,
+});
+
+function resolveMappedFields(block, definitions, map) {
+  return definitions.flatMap((definition) => {
+    if (map.absent.has(definition.rowIndex)) return [];
+    const pageRowIndex = map.bindings.has(definition.rowIndex) ? map.bindings.get(definition.rowIndex) : null;
+    const row = pageRowIndex === null ? undefined : block.rows[pageRowIndex];
+    const cell = row?.cells[definition.cellIndex];
+    const rowState = { pageRowIndex, rowStatus: row ? 'present' : 'invalid', itemIndex: undefined };
+    if (definition.type === 'richtext') {
+      const matches = row?.cells.length === definition.cellCount && !!cell?.richTarget;
+      const field = resolveRichField(definition, cell, matches, `row-${definition.key}`);
+      return [{ ...field, ...rowState, error: row ? field.error : ROW_ERRORS.invalid }];
+    }
+    const fields = matchFieldCount(cell?.fields || [], definition.fieldCount);
+    const field = fields[definition.fieldIndex];
+    const matches = !!row && row.cells.length === definition.cellCount
+      && fields.length >= definition.fieldCount && field?.type === definition.type;
+    const error = matches || !row ? '' : MISMATCH;
+    return [{
+      ...definition,
+      ...(matches ? field : { value: '', readOnly: true }),
+      key: matches && field.target ? targetKey(field.target) : `row-${definition.key}`,
+      target: matches ? field.target : null,
+      multiline: definition.multiline || field?.multiline,
+      items: matches && field.type === 'list' ? (field.items || []).map((entry, index) => ({
+        ...entry,
+        key: entry.target ? targetKey(entry.target) : `row-${definition.key}-item-${index}`,
+        label: `Item ${index + 1}`,
+        multiline: entry.multiline || definition.itemMultiline?.[index] || definition.itemMultiline?.[0],
+      })) : [],
+      ...rowState,
+      error: row ? error : ROW_ERRORS.invalid,
+    }];
+  });
 }
 
 export function resolveBlockFields(block, definitions, { itemIndex = 0 } = {}) {
   if (!block) return [];
+  const map = mapBlockRows(block, definitions);
+  if (map) return resolveMappedFields(block, definitions, map);
   return definitions.map((definition) => {
     const rowIndex = definition.multi ? itemIndex : definition.rowIndex;
     const row = block.rows[rowIndex];
     const cell = row?.cells[definition.cellIndex];
+    if (definition.type === 'richtext') {
+      const matches = (definition.multi || block.rows.length === definition.rowCount)
+        && row?.cells.length === definition.cellCount && !!cell?.richTarget;
+      return {
+        ...resolveRichField(definition, cell, matches, `${rowIndex}-${definition.key}`),
+        itemIndex: definition.multi ? itemIndex : undefined,
+      };
+    }
     const fields = matchFieldCount(cell?.fields || [], definition.fieldCount);
     const field = fields[definition.fieldIndex];
     const matches = (definition.multi || block.rows.length === definition.rowCount)
@@ -98,14 +223,26 @@ export function isMultiBlockConfigured(rows, name) {
     && row.property?.toLowerCase().trim() === 'multi');
 }
 
+// Keyed by the parsed list, so a list's display type always comes from the row that won.
+const listDisplay = new WeakMap();
+const displayType = (value) => {
+  const type = `${value ?? ''}`.trim().toLowerCase();
+  return type === 'select' || type === 'radio' ? type : '';
+};
+
 export function processBlockOptions(data) {
   const map = new Map();
   (data || []).forEach((row) => {
-    if (!row.blocks || !row.key || !row.values) return;
+    if (!row?.blocks || !row.key || !row.values) return;
     const values = row.values.split('|').map((entry) => {
-      const [title, value] = entry.split('=').map((part) => part.trim());
-      return { title, value: value || title };
-    });
+      const at = entry.indexOf('=');
+      const [title = '', value = ''] = (at < 0 ? [entry] : [entry.slice(0, at), entry.slice(at + 1)])
+        .map((part) => part.trim());
+      return { title: title || value, value: value || title };
+    }).filter(({ value }) => value);
+    if (!values.length) return;
+    const type = displayType(row.type);
+    if (type) listDisplay.set(values, type);
     row.blocks.split(',').forEach((name) => {
       const key = normalizeForSlashMenu(name);
       if (!map.has(key)) map.set(key, new Map());
@@ -122,6 +259,19 @@ export function processBlockOptions(data) {
   const get = map.get.bind(map);
   map.get = (name) => get(normalizeForSlashMenu(name)) || get('all');
   return map;
+}
+
+/** The `fields` sheet type overrides the list's own display, except on the fallback from a broken binding. */
+export function resolveFieldOptions(options, { binding, optionKey, type } = {}) {
+  const lookup = (key) => {
+    const values = key?.trim() ? options?.get(normalizeForSlashMenu(key)) : undefined;
+    return values?.length ? values : undefined;
+  };
+  const bound = lookup(binding);
+  const values = bound ?? lookup(optionKey);
+  if (!values) return { values: undefined, optionDisplay: '' };
+  const override = bound || !binding?.trim() ? displayType(type) : '';
+  return { values, optionDisplay: override || listDisplay.get(values) || 'select' };
 }
 
 const fieldLayout = (field) => [field.type, field.tagName, field.href !== undefined];
@@ -180,6 +330,7 @@ function canIdentifyField(before, after, target, edit) {
   if (!samePosition(previousCells, currentCells, target.cellIndex, cellLayout, cellContent, edit)) {
     return false;
   }
+  if (target.fieldIndex === undefined) return true;
   const previousFields = previousCells[target.cellIndex].fields;
   const currentFields = currentCells[target.cellIndex].fields;
   if (!samePosition(previousFields, currentFields, target.fieldIndex, fieldLayout, fieldContent, edit)) {
@@ -237,11 +388,12 @@ export class EditorSession {
   }
 
   _rebase(draft, edit) {
-    const current = snapshotField(this.snapshot, draft.target);
+    const snapshot = projectSnapshot(this.snapshot, this.rich);
+    const current = snapshotField(snapshot, draft.target);
     const unchanged = current
       ? !current.readOnly && JSON.stringify(fieldLayout(current)) === draft.layout
         && current[draft.property] === draft.base
-        && canIdentifyField(draft.snapshot, this.snapshot, draft.target, edit)
+        && canIdentifyField(projectSnapshot(draft.snapshot, this.rich), snapshot, draft.target, edit)
       : this.snapshot === draft.snapshot && !this.snapshot?.blocks;
     if (unchanged) Object.assign(draft, this.capture(draft.target), { snapshot: this.snapshot });
     return unchanged;
@@ -268,19 +420,20 @@ export class EditorSession {
   acknowledge(edit, property, value) {
     const draft = this.drafts.get(edit.key);
     if (!draft || draft !== edit.draft) return false;
-    const current = snapshotField(this.snapshot, draft.target);
-    if (!current || current.readOnly || current[property] !== value
-      || !canIdentifyField(edit.snapshot, this.snapshot, draft.target, {
-        target: draft.target, property, value,
-      })) return false;
-    draft.base = value;
+    const snapshot = projectSnapshot(this.snapshot, this.rich);
+    const current = snapshotField(snapshot, draft.target);
+    // DA rewrites rich markup as it stores it, so for rich text the stored value becomes the base.
+    // Plain text must come back exactly as sent; anything else is someone else's edit.
+    if (!current || current.readOnly || (current.type !== 'richtext' && current[property] !== value)) return false;
+    const own = { target: draft.target, property, value: current[property] };
+    if (!canIdentifyField(projectSnapshot(edit.snapshot, this.rich), snapshot, draft.target, own)) return false;
+    draft.base = own.value;
     Object.assign(draft, this.capture(draft.target), { snapshot: this.snapshot });
     if (draft.value === value) this.drafts.delete(edit.key);
     this.drafts.forEach((pending) => {
       if (pending === draft) return;
       const ownEdit = pending.revision === edit.request.revision
-        && pending.liveBlockSignature === edit.request.liveBlockSignature
-        ? { target: draft.target, property, value } : undefined;
+        && pending.liveBlockSignature === edit.request.liveBlockSignature ? own : undefined;
       this._rebase(pending, ownEdit);
     });
     return true;
