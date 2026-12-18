@@ -1,7 +1,28 @@
 import { expect } from '@esm-bundle/chai';
 import { createDocumentActions, describeBlock, MAX_IMAGE_BYTES } from '../../../tools/block-editor/document.js';
 import { EditorSession } from '../../../tools/block-editor/fields.js';
+import { getTokenFields, hasToken, replaceTokens } from '../../../tools/block-editor/schema.js';
 import { configureLibrary, loadBlockLibrary, resetBlockLibraryCache } from '../../../tools/block-editor/library.js';
+
+describe('block editor without rich fields', () => {
+  it('describes, edits and writes plain fields without loading DA', async () => {
+    let live = '<main><div><div class="hero"><div><div><h1>Plain</h1></div></div></div></div></main>';
+    const sendHTML = async (html, options) => {
+      live = live.replace(/<div class="hero">.*<\/div><\/div><\/div><\/div>/, `${html}</div>`);
+      return { ok: true, html: live, selection: { blockIndex: options.expected.blockIndex }, editable: true };
+    };
+    let snapshot;
+    const actions = createDocumentActions({ project: { org: 'org', repo: 'site', path: '/page' }, capabilities: { sendHTMLReplace: 1 }, actions: { sendHTML } }, { onSnapshot: (next) => { snapshot = next; } });
+    actions.receiveLiveDocument({ html: live, selection: { blockIndex: 0 }, editable: true });
+    const { documentId, revision, liveBlockSignature, selectedBlock } = snapshot;
+    await actions.applyChanges({
+      documentId, revision, liveBlockSignature, changes: [{ type: 'setText', target: { ...selectedBlock, rowIndex: 0, cellIndex: 0, fieldIndex: 0 }, value: 'Still plain' }],
+    });
+    actions.dispose();
+    expect(live).to.include('Still plain');
+    expect(performance.getEntriesByType('resource').map(({ name }) => name).filter((name) => /da-parser|da-y-wrapper|\/block-editor\/rich\//.test(name))).to.deep.equal([]);
+  });
+});
 
 describe('block editor live HTML replacement adapter', () => {
   const original = `<main><div><p>Keep outside content</p><div class="cards compact">
@@ -317,9 +338,9 @@ describe('block editor live HTML replacement adapter', () => {
     const first = session.edit(title, 'value', 'New title');
     const saving = apply({ type: 'setText', target: title.target, value: 'New title' }, first.request);
     session.draft(link, 'value', 'New label');
-    await saving;
+    const { reply } = await saving;
     session.receive(latest());
-    expect(session.acknowledge(first, 'value', 'New title')).to.equal(true);
+    expect(session.acknowledge(first, 'value', 'New title', reply)).to.equal(true);
     const second = session.edit(link, 'value', 'New label');
     expect(second.conflict).to.equal(false);
     expect(second.request.revision).to.equal(latest().html);
@@ -337,14 +358,14 @@ describe('block editor live HTML replacement adapter', () => {
     const first = session.edit(title, 'value', 'First edit');
     const saving = apply({ type: 'setText', target: title.target, value: 'First edit' }, first.request);
     session.draft(title, 'value', 'Second edit');
-    await saving;
+    const { reply } = await saving;
     session.receive(latest());
-    expect(session.acknowledge(first, 'value', 'First edit')).to.equal(true);
+    expect(session.acknowledge(first, 'value', 'First edit', reply)).to.equal(true);
     const second = session.edit(title, 'value', 'Second edit');
     expect(second.conflict).to.equal(false);
-    await apply({ type: 'setText', target: title.target, value: 'Second edit' }, second.request);
+    const next = await apply({ type: 'setText', target: title.target, value: 'Second edit' }, second.request);
     session.receive(latest());
-    expect(session.acknowledge(second, 'value', 'Second edit')).to.equal(true);
+    expect(session.acknowledge(second, 'value', 'Second edit', next.reply)).to.equal(true);
     expect(live).to.include('<h3>Second edit</h3>');
     expect(session.drafts.size).to.equal(0);
   });
@@ -363,6 +384,11 @@ describe('block editor live HTML replacement adapter', () => {
     await apply({ type: 'changeList', target: target({ fieldIndex: 2 }), from: 0, to: null });
     expect(new DOMParser().parseFromString(live, 'text/html').querySelector('ul').textContent).to.equal('New itemUpdated');
   });
+  it('adds a list item with the supplied value', async () => {
+    select();
+    await apply({ type: 'changeList', target: target({ fieldIndex: 2 }), from: null, to: null, value: 'dark' });
+    expect([...new DOMParser().parseFromString(live, 'text/html').querySelectorAll('li')].at(-1).textContent).to.equal('dark');
+  });
   it('supports variant, append, move and delete operations through live replacement', async () => {
     select();
     await apply({ type: 'setBlockVariant', target: latest().selectedBlock, value: 'wide, dark' });
@@ -372,6 +398,150 @@ describe('block editor live HTML replacement adapter', () => {
     expect(latest().blocks[0].variant).to.equal('wide, dark');
     expect(latest().blocks[0].rows).to.have.length(2);
     expect(latest().blocks[0].rows[0].cells[0].fields[0].value).to.equal('Third');
+  });
+  describe('rich cells (v2)', () => {
+    const page = (...cells) => `<main><div><p>Keep</p><div class="hero"><div>${cells.map((cell) => `<div>${cell}</div>`).join('')}</div></div></div></main>`;
+    const writes = () => calls.filter(([action]) => action === 'sendHTML');
+    const cell = (index = 0) => latest().blocks[0].rows[0].cells[index];
+    const setCell = (value) => apply({ type: 'setCellHtml', target: cell().richTarget, value });
+    const open = (...cells) => {
+      live = page(...cells);
+      select();
+    };
+
+    it('refuses two rich values in one write, writing nothing', async () => {
+      open('<p>a</p>', '<p>b</p>');
+      const changes = [0, 1].map((index) => ({ type: 'setCellHtml', target: cell(index).richTarget, value: `<p>${index}</p>` }));
+      const snapshot = latest();
+      const error = await actions.applyChanges({
+        documentId: snapshot.documentId, revision: snapshot.revision, liveBlockSignature: snapshot.liveBlockSignature, changes,
+      }).catch((caught) => caught);
+      expect(error).to.include({ code: 'INVALID_CHANGE', unsent: true });
+      expect(writes()).to.have.length(0);
+    });
+
+    [
+      ['a cell it cannot preserve', '<p><span class="note">a</span></p>', '<p>b</p>', 'READ_ONLY'],
+      ['live-only editor markup', '<p>a</p>', '<p data-prose-index="1">b</p>', 'INVALID_CHANGE'],
+      ['a script', '<p>a</p>', '<script>parent.richProbe = 1</script><p>b</p>', 'INVALID_CHANGE'],
+    ].forEach(([name, current, value, code]) => {
+      it(`refuses ${name} without writing`, async () => {
+        open(current);
+        await expectError(setCell(value), code);
+        expect(writes()).to.have.length(0);
+      });
+    });
+
+    [
+      ['the canonical DA form of a valid value', '<p>a</p>', '<p><strong><em>x</em></strong> <b>y</b></p>', '<p><em><strong>x</strong></em> <strong>y</strong></p>'],
+      ['a cell that only carries live DA markup, guarded by the raw live HTML',
+        '<h2 data-prose-index="4">One<br class="ProseMirror-yjs-selection" style="color: red">two</h2><p>Hi<span class="ProseMirror-yjs-cursor">Ann</span></p>',
+        '<h2>One</h2>', '<h2>One</h2>'],
+    ].forEach(([name, current, value, written]) => {
+      it(`writes ${name}`, async () => {
+        open(current);
+        const raw = live;
+        await setCell(value);
+        expect(writes().map(([, , options]) => options.expected.html)).to.deep.equal([raw]);
+        expect(new DOMParser().parseFromString(live, 'text/html').querySelector('.hero > div > div').innerHTML).to.equal(written);
+      });
+    });
+
+    // [name, sent, the host's reply cell, a newer live cell arriving first, expected received]
+    [
+      ['built from the reply', '<p><em><strong><a href="/g">Go</a></strong></em></p>', null, null,
+        { ok: true, key: '<p><em><strong><a href="/g">Go</a></strong></em></p>' }],
+      ['reading live DA markup in the reply as the same value', '<p><strong>b</strong></p>', '<p data-prose-index="3"><strong>b</strong></p>', null,
+        { ok: true, key: '<p><strong>b</strong></p>' }],
+      ['for the exact reply when a newer live document arrived first', '<p>A</p>', '<p>A</p>', '<p>B from someone else</p>', { ok: true, key: '<p>A</p>' }],
+      ['marking an unreadable reply cell not ok', '<p>A</p>', '<p><font color="red">A</font></p>', null, { ok: false }],
+    ].forEach(([name, sent, replied, newer, received]) => {
+      it(`returns an acknowledgement ${name}`, async () => {
+        open('<p>a</p>', '<p>other</p>');
+        const send = sdk.actions.sendHTML;
+        if (replied) {
+          sdk.actions.sendHTML = async (html, options) => {
+            const reply = await send(html, options);
+            if (newer) actions.receiveLiveDocument({ html: page(newer), selection: { blockIndex: 0 }, editable: true });
+            return { ...reply, html: reply.html.replace(sent, replied) };
+          };
+        }
+        const { richAck } = await setCell(sent);
+        sdk.actions.sendHTML = send;
+        expect(richAck.sentKey).to.equal(sent);
+        expect(richAck.received).to.deep.include(received);
+        if (!received.ok) expect(richAck.received).to.not.have.property('key');
+        if (newer) expect(latest().html).to.include('B from someone else');
+      });
+    });
+
+    it('does not retry or write again after a failed host write', async () => {
+      open('<p>a</p>');
+      resultError = 'STALE_LIVE';
+      await expectError(setCell('<p>b</p>'), 'STALE_LIVE');
+      expect(writes()).to.have.length(1);
+    });
+  });
+
+  describe('optional-row change batches', () => {
+    const heroRows = (...rows) => rows.map((cells) => `<div>${cells.map((cell) => `<div>${cell}</div>`).join('')}</div>`).join('');
+    const heroDiv = `<main><div><p>Keep</p><div class="hero">${heroRows(['<h1>Headline</h1>'], ['align', 'left'])}</div></div></main>`;
+    const heroTable = '<main><div><p>Keep</p><table><tr><td colspan="2">hero</td></tr><tr><td colspan="2"><h1>Headline</h1></td></tr><tr><td>align</td><td>left</td></tr></table></div></main>';
+    const batch = (changes, snapshot = latest()) => actions.applyChanges({
+      documentId: snapshot.documentId, revision: snapshot.revision, liveBlockSignature: snapshot.liveBlockSignature, changes,
+    });
+    const rowValues = () => latest().blocks[0].rows.map((row) => row.cells.map((cell) => cell.fields.map((field) => field.value).join('|')));
+    const insertScale = (value, html = '<p>1</p>') => [
+      { type: 'appendBlockRow', target: latest().selectedBlock, html: `<tr><td>scale</td><td>${html}</td></tr>` },
+      { type: 'moveBlockRow', target: latest().selectedBlock, from: 2, to: 1 },
+      { type: 'setText', target: { ...latest().selectedBlock, rowIndex: 1, cellIndex: 1, fieldIndex: 0 }, value },
+    ];
+    const writes = () => calls.filter(([action]) => action === 'sendHTML');
+
+    for (const [name, html, rows] of [['source div', heroDiv, '.hero > div:not(:has(td))'], ['raw table', heroTable, 'tr']]) {
+      it(`applies an append, move and setText batch as one escaped write: ${name}`, async () => {
+        live = html;
+        select();
+        await batch(insertScale('<b>1.2</b> & up\nnext'));
+        expect(writes()).to.have.length(1);
+        expect(writes()[0][1]).to.include('&lt;b&gt;1.2&lt;/b&gt; &amp; up<br>next');
+        expect(rowValues()).to.deep.equal([['Headline'], ['scale', '<b>1.2</b> & up\nnext'], ['align', 'left']]);
+        expect(live).to.include('Keep');
+        expect(new DOMParser().parseFromString(live, 'text/html').querySelectorAll(rows)).to.have.length(rows === 'tr' ? 4 : 3);
+      });
+    }
+
+    it('keeps multiline text in a bare cell readable and editable', async () => {
+      live = heroDiv;
+      select();
+      await batch(insertScale('first\nsecond', '1'));
+      expect(writes()[0][1]).to.include('<p>first<br>second</p>');
+      expect(rowValues()[1]).to.deep.equal(['scale', 'first\nsecond']);
+      await batch([{ type: 'setText', target: { ...latest().selectedBlock, rowIndex: 1, cellIndex: 1, fieldIndex: 0 }, value: 'Replacement' }]);
+      expect(rowValues()[1]).to.deep.equal(['scale', 'Replacement']);
+    });
+
+    it('writes nothing when any change in the batch is invalid', async () => {
+      live = heroDiv;
+      select();
+      const before = live;
+      const invalidMove = insertScale('2');
+      invalidMove[1] = { ...invalidMove[1], to: 99 };
+      await expectError(batch(invalidMove), 'INVALID_CHANGE');
+      await expectError(batch(insertScale('x', '<p>A <b>rich</b> value</p>')), 'READ_ONLY');
+      expect(writes()).to.have.length(0);
+      expect(live).to.equal(before);
+    });
+
+    it('deletes the actual page row index and keeps the final content row', async () => {
+      live = `<main><div><div class="hero">${heroRows(['<h1>Headline</h1>'], ['align', 'left'], ['scale', '2'])}</div></div></main>`;
+      select();
+      await apply({ type: 'deleteBlockRow', target: latest().selectedBlock, rowIndex: 2 });
+      await apply({ type: 'deleteBlockRow', target: latest().selectedBlock, rowIndex: 0 });
+      expect(rowValues()).to.deep.equal([['align', 'left']]);
+      await expectError(apply({ type: 'deleteBlockRow', target: latest().selectedBlock, rowIndex: 0 }), 'INVALID_CHANGE');
+      expect(rowValues()).to.deep.equal([['align', 'left']]);
+    });
   });
   it('can safely target an identical block by its live ordinal', async () => {
     const doc = new DOMParser().parseFromString(live, 'text/html');
@@ -432,6 +602,20 @@ describe('block editor live HTML replacement adapter', () => {
     release({ ok: true, html: original, selection: { blockIndex: 0 } });
     await expectError(pending, 'WRONG_DOCUMENT');
     expect(actions.receiveLiveDocument({ html: original, selection: { blockIndex: null } })).to.equal(null);
+  });
+  it('marks only failures that certainly wrote nothing as unsent', async () => {
+    const caught = async (promise) => { try { await promise; } catch (error) { return error; } return null; };
+    select();
+    expect(await caught(apply({ type: 'setText', target: target({ rowIndex: 9 }), value: 'No' })))
+      .to.include({ code: 'INVALID_CHANGE', unsent: true });
+    resultError = 'REPLACE_FAILED';
+    expect(await caught(apply({ type: 'setText', target: target(), value: 'No' })))
+      .to.include({ code: 'REPLACE_FAILED', unsent: true });
+    resultError = null;
+    sdk.actions.sendHTML = async () => ({ ok: true });
+    const ambiguous = await caught(apply({ type: 'setText', target: target(), value: 'No' }));
+    expect(ambiguous.code).to.equal('INVALID_RESPONSE');
+    expect(ambiguous.unsent).to.equal(undefined);
   });
   it('rejects malformed live snapshots and acknowledgements', async () => {
     select();
@@ -584,5 +768,48 @@ describe('block editor live HTML replacement adapter', () => {
     release(new Response(JSON.stringify({ source: { contentUrl: 'https://content.da.live/new.png' } })));
     await expectError(disposed, 'WRONG_DOCUMENT');
     expect(calls).to.have.length(0);
+  });
+  describe('variant header writer', () => {
+    const parsed = () => new DOMParser().parseFromString(live, 'text/html');
+    const setVariant = (value) => apply({ type: 'setBlockVariant', target: latest().selectedBlock, value });
+
+    it('writes Name (a, b) on a table, keeping an opening parenthesis, and Name when cleared', async () => {
+      live = `<main><div><table><tbody><tr><td>Hero (dark)</td></tr><tr><td><p>Hero body</p></td></tr></tbody></table>
+        <table><tbody><tr><td>Other (x, y)</td></tr><tr><td><p>Other body</p></td></tr></tbody></table></div></main>`;
+      select();
+      const headers = () => [...parsed().querySelectorAll('table')].map((table) => table.rows[0].textContent);
+      await setVariant('a(b, wide');
+      expect(headers()).to.deep.equal(['Hero (a(b, wide)', 'Other (x, y)']);
+      expect(latest().blocks[0].variant).to.equal('a(b, wide');
+      await setVariant('');
+      expect(headers()).to.deep.equal(['Hero', 'Other (x, y)']);
+      expect(parsed().querySelector('table p').textContent).to.equal('Hero body');
+    });
+
+    it('writes one class per token on a div block, hyphenating multi-word tokens like EDS', async () => {
+      select();
+      const block = () => parsed().querySelector('main > div > div[class]');
+      const rows = () => [...block().children].map((row) => row.outerHTML);
+      const body = rows();
+      await setVariant('compact, Text  Start');
+      expect(block().className).to.equal('cards compact Text-Start');
+      expect(latest().blocks[0].variant).to.equal('compact, Text-Start');
+      await setVariant('');
+      expect(block().className).to.equal('cards');
+      expect(rows()).to.deep.equal(body);
+    });
+
+    it('reads a multi-word switch back on after the div write and turns it off again', async () => {
+      select();
+      const fields = [{ block: 'cards', field: 'Full bleed', type: 'boolean', token: 'Full Bleed' }];
+      const toggle = (on) => {
+        const [{ token }] = getTokenFields(fields, 'cards', latest().blocks[0].variant);
+        return setVariant(replaceTokens(latest().blocks[0].variant, [token], on ? [token] : []));
+      };
+      await toggle(true);
+      expect(hasToken(latest().blocks[0].variant, 'Full Bleed')).to.equal(true);
+      await toggle(false);
+      expect(parsed().querySelector('main > div > div[class]').className).to.equal('cards compact');
+    });
   });
 });

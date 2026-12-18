@@ -1,10 +1,13 @@
 import { config as libraryConfig } from './config.js';
 import {
-  normalizeBlockName, normalizeVariant, isMultiBlockConfigured,
+  normalizeBlockName, isMultiBlockConfigured,
   buildBlockFieldDefinitions, resolveBlockFields, blockFieldStructure,
 } from './fields.js';
+import { mapBlockRows } from './rows.js';
+import { tokenKeys } from './schema.js';
 
 const libraries = new Map();
+const stylesheets = new Map();
 const descriptions = new WeakMap();
 let dependencies;
 
@@ -100,6 +103,26 @@ async function fetchJson(url) {
   return response.json();
 }
 
+async function fetchStylesheet(href) {
+  const response = await fetchLibraryResource(href);
+  if (!response.ok) throw new Error(`Unable to fetch ${href}: ${response.status}`);
+  // The base keeps url() references relative to the stylesheet rather than to the editor.
+  return new CSSStyleSheet({ baseURL: href }).replace(await response.text());
+}
+
+/**
+ * A stylesheet fetched like the library itself, so DA content gets authentication. Each href loads once,
+ * and a failure is kept too, until the library cache resets.
+ */
+export function loadStylesheet(href) {
+  if (stylesheets.has(href)) return stylesheets.get(href);
+  const sheet = fetchStylesheet(href);
+  // A caller may stop listening before it settles; the failure still reaches every caller that awaits it.
+  sheet.catch(() => {});
+  stylesheets.set(href, sheet);
+  return sheet;
+}
+
 async function getBlockVariants(path) {
   const hosted = ['hlx.page', 'hlx.live', 'aem.page', 'aem.live'].some((suffix) => {
     try { return new URL(path).hostname.endsWith(suffix); } catch { return false; }
@@ -108,6 +131,10 @@ async function getBlockVariants(path) {
   if (!response.ok) throw new Error(`Unable to load block template ${path}: ${response.status}`);
   return parseVariants(await response.text(), path);
 }
+
+const emptyLibrary = () => ({
+  ext: null, blocks: [], options: [], editor: [], fields: [], richtext: [],
+});
 
 async function load(org, site) {
   let sources;
@@ -119,7 +146,7 @@ async function load(org, site) {
     const rows = configs.flatMap((config) => config?.library?.data || []);
     const row = rows.find((entry) => entry.title?.trim().toLowerCase() === 'blocks'
       && (!entry.ref || entry.ref === 'main' || libraryConfig.ref === 'local' || entry.ref === libraryConfig.ref));
-    if (!row) return { ext: null, blocks: [], options: [], editor: [] };
+    if (!row) return emptyLibrary();
     sources = (row.path || '').split(',').map((path) => {
       const value = path.trim();
       if (!value.startsWith('/')) return value;
@@ -148,11 +175,15 @@ async function load(org, site) {
     warnings,
     options: indexes.flatMap((index) => index.options?.data || []),
     editor: indexes.flatMap((index) => index.editor?.data || []),
+    fields: indexes.flatMap((index) => (Array.isArray(index.fields?.data) ? index.fields.data : [])),
+    // Each row keeps the index it came from, which a preview stylesheet must share an origin with.
+    richtext: indexes.flatMap((index, i) => (index.richtext?.data || [])
+      .map((row) => ({ ...row, source: sources[i] }))),
   };
 }
 
 export function loadBlockLibrary(org, site) {
-  if (!org || !site) return Promise.resolve({ ext: null, blocks: [], options: [], editor: [] });
+  if (!org || !site) return Promise.resolve(emptyLibrary());
   const key = `${org}/${site}`;
   if (!libraries.has(key)) {
     libraries.set(key, load(org, site).catch((error) => { libraries.delete(key); throw error; }));
@@ -163,22 +194,48 @@ export const loadBlockOptions = async (org, site) => (await loadBlockLibrary(org
 export const isMultiBlock = async (org, site, name) => (
   isMultiBlockConfigured((await loadBlockLibrary(org, site)).editor, name)
 );
-export const resetBlockLibraryCache = () => libraries.clear();
+export const resetBlockLibraryCache = () => {
+  libraries.clear();
+  stylesheets.clear();
+};
 export const resetBlockOptionsCache = resetBlockLibraryCache;
 
 const blockTables = (item) => (item.dom.tagName === 'TABLE' ? [item.dom]
   : [...item.dom.children].filter((child) => child.tagName === 'TABLE'));
 
-function fieldFit(candidate, { block, multi }) {
-  if (!('fields' in candidate.item)) return 0;
-  let definitions;
-  try { definitions = buildBlockFieldDefinitions(candidate, { multi, includeIgnored: true }); } catch { return 1; }
-  if (!block) return 2;
+// fieldFit: 3 fields fit, 2 fields built, 1 fields metadata broken, 0 no fields metadata.
+// Indexed by fieldFit: a fallback example with broken metadata ranks below one without any.
+const FALLBACK_FIT = [1, 0, 2, 3];
+
+function outranks(rank, other) {
+  const index = rank.findIndex((value, i) => value !== other[i]);
+  return index >= 0 && rank[index] > other[index];
+}
+
+export function tryFieldDefinitions(candidate, options) {
+  try { return buildBlockFieldDefinitions(candidate, options); } catch { return null; }
+}
+
+// rich is the sidebar's own rich text test, so rich text metadata ranks as valid.
+function fieldFit(candidate, { block, multi, isOptional, rich }) {
+  if (!('fields' in candidate.item)) return { fit: 0 };
+  const definitions = tryFieldDefinitions(candidate, { multi, includeIgnored: true, isOptional, rich });
+  if (!definitions) return { fit: 1 };
+  if (!block) return { fit: 2 };
   const fits = definitions.length
     ? resolveBlockFields(block, definitions).every((field) => !field.error)
     : blockFieldStructure(block, { multi }) === blockFieldStructure(candidate.template, { multi });
-  return fits ? 3 : 2;
+  if (!fits) return { fit: 2 };
+  const map = mapBlockRows(block, definitions);
+  return {
+    fit: 3,
+    optional: !!map,
+    tie: [map ? map.bindings.size : block.rows.length, candidate.template.rows.length],
+  };
 }
+
+// Equal full fits keep library order unless one is optional-aware: then more bound rows, then the larger template.
+const winsTie = (fit, other) => fit.fit === 3 && (fit.optional || other.optional) && outranks(fit.tie, other.tie);
 
 export async function getBlockFieldTemplate(blocks, name, variant, actions, selection = {}) {
   if (!descriptions.has(actions)) descriptions.set(actions, new Map());
@@ -196,10 +253,18 @@ export async function getBlockFieldTemplate(blocks, name, variant, actions, sele
       }
       return { ...candidate, template: await cache.get(html) };
     }));
-  return candidates.filter(({ template }) => normalizeBlockName(template.name) === normalizeBlockName(name)
-    && normalizeVariant(template.variant) === normalizeVariant(variant))
-    .map((candidate) => ({ candidate, fit: fieldFit(candidate, selection) }))
-    .reduce((best, entry) => (!best || entry.fit > best.fit ? entry : best), null)?.candidate || null;
+  const wanted = new Set(tokenKeys(variant));
+  const best = candidates.reduce((top, candidate) => {
+    if (normalizeBlockName(candidate.template.name) !== normalizeBlockName(name)) return top;
+    const keys = tokenKeys(candidate.template.variant);
+    if (!keys.every((key) => wanted.has(key))) return top;
+    const fit = fieldFit(candidate, selection);
+    const rank = keys.length === wanted.size ? [1, fit.fit, 0] : [0, FALLBACK_FIT[fit.fit], keys.length];
+    const wins = !top || outranks(rank, top.rank) || (rank[0] && !outranks(top.rank, rank) && winsTie(fit, top.fit));
+    return wins ? { candidate, rank, fit } : top;
+  }, null);
+  if (!best) return null;
+  return best.rank[0] ? best.candidate : { ...best.candidate, fallback: true };
 }
 
 export async function getBlockVariantOptions(blocks, name) {

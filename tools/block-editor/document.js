@@ -1,12 +1,32 @@
 import { normalizeBlockName } from './fields.js';
 import { getBlockTableHtml } from './library.js';
+import { splitTokens } from './schema.js';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const parse = (html) => new DOMParser().parseFromString(html, 'text/html');
+// DA's live HTML carries editor-only markup: prose indexes, ProseMirror widgets and collaborators'
+// cursor and selection decorations. None of it is content, so it is dropped before anything reads it.
+const cleanLive = (doc) => {
+  doc.querySelectorAll('.ProseMirror-yjs-cursor, .ProseMirror-trailingBreak, .ProseMirror-separator')
+    .forEach((element) => element.remove());
+  doc.querySelectorAll('span.ProseMirror-yjs-selection').forEach((span) => span.replaceWith(...span.childNodes));
+  doc.querySelectorAll('.ProseMirror-yjs-selection').forEach((element) => {
+    element.removeAttribute('class');
+    element.removeAttribute('style');
+  });
+  doc.querySelectorAll('[data-prose-index]').forEach((element) => element.removeAttribute('data-prose-index'));
+  return doc;
+};
+const parseLive = (html) => cleanLive(parse(html));
 const text = (value) => value.replace(/\s+/g, ' ').trim();
 const targetFor = (index, extra = {}) => ({ attribute: 'source-block', index, ...extra });
 const sourceRows = new WeakMap();
 const sourceCells = new WeakMap();
+// The DA parser and ProseMirror load only when a rich text cell is written.
+const loadRichCodec = async (styles) => {
+  const { loadRichCodecs } = await import('./rich/codec.js');
+  return (await loadRichCodecs())(styles);
+};
 export const IMAGE_FILE_TYPES = {
   png: 'image/png',
   jpg: 'image/jpeg',
@@ -33,6 +53,9 @@ function contentFields(cell) {
     element.tagName === 'BLOCKQUOTE' ? [...element.children] : [element]
   ));
 }
+
+const dropsText = (cell) => !!cell.children.length && [cell, ...cell.querySelectorAll(':scope > blockquote')]
+  .some((node) => [...node.childNodes].some((child) => child.nodeType === Node.TEXT_NODE && child.textContent.trim()));
 
 function textContainer(element) {
   const child = element.firstElementChild;
@@ -96,12 +119,16 @@ export function describeBlock({ html, index = 0 }) {
   const variant = match?.[2] || '';
   const target = targetFor(index);
   const rows = [...table.rows].slice(1).map((row, rowIndex) => ({
+    // Rich cells stay unparsed here: the codec reads `html` only once a rich field needs it.
     cells: [...row.cells].map((cell, cellIndex) => ({
       colspan: cell.colSpan,
       rowspan: cell.rowSpan,
-      fields: contentFields(cell).map((element, fieldIndex) => (
-        describeField(element, { ...target, rowIndex, cellIndex, fieldIndex })
-      )),
+      fields: contentFields(cell).map((element, fieldIndex) => ({
+        ...describeField(element, { ...target, rowIndex, cellIndex, fieldIndex }),
+        ...(dropsText(cell) ? { partial: true } : {}),
+      })),
+      html: cell.innerHTML,
+      richTarget: { ...target, rowIndex, cellIndex },
     })),
   }));
   rows.forEach((row) => {
@@ -138,14 +165,18 @@ function fieldElement(table, target) {
 }
 
 function replaceText(element, value) {
-  element.replaceChildren();
-  String(value).split('\n').forEach((line, index) => {
-    if (index) element.append(document.createElement('br'));
-    element.append(document.createTextNode(line));
+  const written = String(value);
+  // A bare cell holding a <br> would read back as only the <br>, so multiline text gets its own paragraph.
+  const container = element.matches('td, th') && written.includes('\n') ? document.createElement('p') : element;
+  container.replaceChildren();
+  written.split('\n').forEach((line, index) => {
+    if (index) container.append(document.createElement('br'));
+    container.append(document.createTextNode(line));
   });
+  if (container !== element) element.replaceChildren(container);
 }
 
-function applyChange(table, change) {
+function applyChange(table, change, codec, richValue) {
   const { target } = change;
   const row = table.rows[change.rowIndex + 1];
   if (change.type === 'setBlockVariant') {
@@ -170,6 +201,13 @@ function applyChange(table, change) {
     if (!moved || change.to < 0 || change.to > rows.length) throw fail('INVALID_CHANGE', 'Invalid row destination.');
     rows.splice(change.to, 0, moved);
     rows.forEach((entry) => table.tBodies[0].append(entry));
+    return;
+  }
+  if (change.type === 'setCellHtml') {
+    // The cell itself was audited from the host's raw HTML before this write began.
+    const cell = table.rows[target.rowIndex + 1].cells[target.cellIndex];
+    if (!richValue.ok) throw fail('INVALID_CHANGE', 'The rich text value is not one this field can store.');
+    cell.replaceChildren(codec.fragment(richValue.doc, cell.ownerDocument));
     return;
   }
   const element = fieldElement(table, target);
@@ -199,7 +237,7 @@ function applyChange(table, change) {
     const items = [...element.children];
     if (change.from === null) {
       const item = document.createElement('li');
-      item.textContent = 'New item';
+      item.textContent = typeof change.value === 'string' && change.value.trim() ? change.value : 'New item';
       element.append(item);
     } else {
       const moved = items.splice(change.from, 1)[0];
@@ -218,11 +256,19 @@ function writeTable(element, table, change) {
     element.replaceWith(table);
     return table;
   }
+  if (change.type === 'setCellHtml') {
+    // Patch only the source cell so the rest of the block keeps its markup and whitespace.
+    const cell = table.rows[change.target.rowIndex + 1].cells[change.target.cellIndex];
+    const nodes = [...cell.childNodes].map((node) => element.ownerDocument.importNode(node, true));
+    sourceCells.get(cell).replaceChildren(...nodes);
+    return element;
+  }
   if (change.type === 'setBlockVariant') {
     const { name, variant } = describeBlock({ html: table.outerHTML });
     element.className = [
       normalizeBlockName(name).replaceAll(' ', '-'),
-      ...variant.split(',').map((v) => v.trim()).filter(Boolean),
+      // One class per token with inner spaces hyphenated, like EDS: `Columns (fullsize center)` → `fullsize-center`.
+      ...splitTokens(variant).map((token) => token.replace(/\s+/g, '-')),
     ].join(' ');
   }
   element.replaceChildren(...[...table.rows].slice(1).map((row) => {
@@ -260,19 +306,63 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
     return siteType;
   };
   const base = `${previewOrigin}${pathname}`;
+  // Fields read the cleaned document; rich cells keep the host's raw cell HTML for the codec to clean.
+  const describeLive = (html) => {
+    const rawDoc = parse(html);
+    const doc = cleanLive(rawDoc.cloneNode(true));
+    if (!doc.querySelector('main')) throw fail('INVALID_LIVE', 'The live document has no main content.');
+    const elements = sourceBlocks(doc);
+    const raw = sourceBlocks(rawDoc);
+    const blocks = elements.map((element, blockIndex) => {
+      const block = describeBlock({ html: blockTable(element).outerHTML, index: blockIndex });
+      const rawRows = [...blockTable(raw[blockIndex]).rows].slice(1);
+      block.rows.forEach((row, rowIndex) => row.cells.forEach((cell, cellIndex) => {
+        cell.html = rawRows[rowIndex]?.cells[cellIndex]?.innerHTML ?? cell.html;
+        cell.fields.forEach((field) => {
+          if (field.type === 'image' && field.value) {
+            const src = field.value.startsWith('./media') ? field.value.slice(1) : field.value;
+            field.previewSrc = new URL(src, base).href;
+          }
+        });
+      }));
+      return block;
+    });
+    return {
+      html, blocks, raw, signatures: elements.map((element) => element.outerHTML),
+    };
+  };
+  const snapshotOf = (state) => ({
+    documentId,
+    revision: state.html,
+    html: state.html,
+    liveBlockSignature: state.signatures[state.index] ?? null,
+    editable: state.editable,
+    blocks: state.blocks,
+    selectedBlock: state.blocks[state.index] ? targetFor(state.index) : null,
+  });
   const publish = () => {
     if (disposed || !live) return null;
-    const snapshot = {
-      documentId,
-      revision: live.html,
-      html: live.html,
-      liveBlockSignature: live.signatures[live.index] ?? null,
-      editable: live.editable,
-      blocks: live.blocks,
-      selectedBlock: live.blocks[live.index] ? targetFor(live.index) : null,
-    };
+    const snapshot = snapshotOf(live);
     onSnapshot?.(snapshot);
     return snapshot;
+  };
+  const rawCell = (state, { rowIndex, cellIndex }) => {
+    const block = state.raw[state.index];
+    return block && blockTable(block).rows[rowIndex + 1]?.cells[cellIndex];
+  };
+  // What the host returned for a rich write, read from that exact reply rather than the latest live document.
+  const richAck = (codec, change, sent, reply) => {
+    const cell = rawCell(reply, change.target);
+    return { sentKey: sent.key, received: cell ? codec.inspectCell(cell, { source: 'live' }) : { ok: false } };
+  };
+  // The document-wide cleanup above drops every class and style on a selection host, so the rich cell is
+  // first audited from the host's raw HTML with the codec's own, narrower live cleanup.
+  const auditRawCell = (codec, change) => {
+    const cell = rawCell(live, change.target);
+    if (!cell) throw fail('INVALID_CHANGE', 'The field is no longer available.');
+    if (!codec.inspectCell(cell, { source: 'live' }).ok) {
+      throw fail('READ_ONLY', 'This cell has content the rich text editor cannot preserve.');
+    }
   };
   const assertLiveTarget = (request) => {
     if (!live || live.index === null || !live.blocks[live.index]
@@ -313,29 +403,14 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
       }));
       return { configs: configs.filter(Boolean), hasAemAssets: false };
     },
-    receiveLiveDocument({ html, selection, editable = true }) {
+    receiveLiveDocument({ html, selection, editable = true }, described = null) {
       if (disposed) return null;
       const index = selection?.blockIndex;
       if (typeof html !== 'string' || typeof editable !== 'boolean'
         || (index !== null && (!Number.isSafeInteger(index) || index < 0))) {
         throw fail('INVALID_LIVE', 'The host did not provide a valid live document and block selection.');
       }
-      if (!live || live.html !== html) {
-        const doc = parse(html);
-        if (!doc.querySelector('main')) throw fail('INVALID_LIVE', 'The live document has no main content.');
-        const elements = sourceBlocks(doc);
-        const blocks = elements.map((element, blockIndex) => {
-          const block = describeBlock({ html: blockTable(element).outerHTML, index: blockIndex });
-          block.rows.forEach((row) => row.cells.forEach((cell) => cell.fields.forEach((field) => {
-            if (field.type === 'image' && field.value) {
-              const src = field.value.startsWith('./media') ? field.value.slice(1) : field.value;
-              field.previewSrc = new URL(src, base).href;
-            }
-          })));
-          return block;
-        });
-        live = { html, blocks, signatures: elements.map((element) => element.outerHTML) };
-      }
+      if (!live || live.html !== html) live = described ?? describeLive(html);
       live.index = index;
       live.editable = editable;
       return publish();
@@ -345,7 +420,7 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
       const change = { type: 'setImage', target: request.target };
       const guarded = { ...request, changes: [change] };
       assertRequest(guarded);
-      const element = sourceBlocks(parse(live.html))[live.index];
+      const element = sourceBlocks(parseLive(live.html))[live.index];
       const field = fieldElement(blockTable(element), request.target);
       const descriptor = field && describeField(field, request.target);
       if (descriptor?.type !== 'image' || descriptor.readOnly) {
@@ -379,28 +454,53 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
     },
     async applyChanges(request) {
       if (busy) throw fail('BUSY', 'Wait for the current document operation.');
-      assertRequest(request);
+      // Errors before sendHTML, and an explicit host rejection, certainly wrote nothing.
+      let sending = false;
+      try {
+        assertRequest(request);
+        // One rich value per write: each is audited and acknowledged on its own.
+        if (request.changes.filter((change) => change.type === 'setCellHtml').length > 1) {
+          throw fail('INVALID_CHANGE', 'Save one rich text field at a time.');
+        }
+      } catch (error) { throw Object.assign(error, { unsent: true }); }
       busy = true;
       try {
+        const rich = request.changes.find((change) => change.type === 'setCellHtml');
+        const codec = rich ? await loadRichCodec(rich.styles ?? []) : null;
+        if (codec) assertRequest(request);
         const expected = { html: live.html, blockIndex: live.index };
-        const doc = parse(live.html);
+        if (rich) auditRawCell(codec, rich);
+        const sent = rich && codec.inspectCell(rich.value);
+        const doc = parseLive(live.html);
         const elements = sourceBlocks(doc);
         let element = elements[live.index];
         request.changes.forEach((change) => {
           const table = blockTable(element);
-          applyChange(table, change);
+          applyChange(table, change, codec, sent);
           element = writeTable(element, table, change);
         });
+        sending = true;
         const result = await sdk.actions.sendHTML(element.outerHTML, { replace: true, expected });
         if (disposed) throw fail('WRONG_DOCUMENT', 'The extension was closed.');
-        if (!result?.ok) throw fail(result?.error || 'REPLACE_FAILED', result?.message || 'Unable to replace the live block.');
+        if (!result?.ok) {
+          const message = result?.message || 'Unable to replace the live block.';
+          throw Object.assign(fail(result?.error || 'REPLACE_FAILED', message), { unsent: true });
+        }
         if (typeof result.html !== 'string' || !result.selection) {
           throw fail('INVALID_RESPONSE', 'The host did not return the updated live document.');
         }
+        const described = describeLive(result.html);
+        // What the host stored for this write, which a newer live document may already have replaced.
+        const reply = { ...described, index: result.selection.blockIndex, editable: result.editable ?? true };
+        const ack = rich && richAck(codec, rich, sent, reply);
         if (live.html === expected.html || live.html === result.html) {
-          this.receiveLiveDocument(result);
+          this.receiveLiveDocument(result, described);
         }
-        return publish();
+        const snapshot = { ...publish(), reply: snapshotOf(reply) };
+        return ack ? { ...snapshot, richAck: ack } : snapshot;
+      } catch (error) {
+        if (!sending) error.unsent = true;
+        throw error;
       } finally { busy = false; }
     },
   };
