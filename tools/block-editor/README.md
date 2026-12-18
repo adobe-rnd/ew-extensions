@@ -147,6 +147,64 @@ library index's `options` sheet:
 the label itself is stored. These options are separate from the field labels in
 Library Metadata.
 
+### Field settings
+
+To guide authors, add a `fields` sheet to the block library index. Each row adds
+settings to one field, identified by its label in the block's **Fields** metadata.
+Keep the blocks sheet first in the index; `fields` is an additional sheet, like
+`options`.
+
+| block | variant | field | type | help | placeholder | default |
+| --- | --- | --- | --- | --- | --- | --- |
+| all | | Title | | Keep titles under 60 characters. | | |
+| hero | | Title | | | Enter a headline | |
+| hero | dark | Call to action | textarea | Shown on the dark background. | | Learn more |
+| hero, cards | dark, large | Title | | Use a short title on large dark blocks. | | |
+
+- `block` is a comma-separated list of block names, or `all` for every block.
+  Names are matched like block names elsewhere: case, spaces, hyphens and
+  underscores are ignored.
+- `variant` is optional. A comma-separated list of variant tokens applies the row
+  only when the block has **all** of those tokens, in any order or case.
+- `field` matches a Fields label, ignoring case and extra spaces. Fields that share
+  a label share its settings. Labels with no matching field are ignored.
+- `type` is optional. `text` keeps the field's current control. `textarea` shows a
+  multi-line text box for a single-line text field. A field that is already
+  multi-line is never narrowed to one line, and dropdowns, lists and images keep
+  their controls. Any other value is ignored for now.
+- `help` is shown under the field and announced as the control's description.
+- `placeholder` is shown in an empty text box, or in a dropdown with no selection
+  instead of "Please Select".
+- `default` is shown under the field as `Default: …` for reference. It is not
+  written into the document.
+
+Column names are case-insensitive. Sheet values are always shown as plain text.
+
+**Precedence.** Rows that apply to the selected block are applied in this order,
+and later rows override earlier ones:
+
+1. `all` rows without a variant.
+2. Rows naming the block without a variant.
+3. Rows with a variant whose tokens are all present, the most specific last:
+   rows with fewer tokens first; at the same count, `all` rows before rows that
+   name the block.
+
+Rows of the same rank apply in sheet order (and in library source order when
+several indexes have a `fields` sheet), so the later row wins. A row that lists
+both `all` and the block counts as naming the block. Each row overrides only the
+columns it fills in: blank cells inherit the earlier value, and an unsupported
+`type` never replaces a supported one. A blank cell cannot clear an inherited
+value.
+
+For a list field, the help and default notes appear once below the list, and the
+placeholder and description apply to each item's text box. For an image, the
+notes appear below **Replace image**; `placeholder` and `type` do not apply.
+
+**Known limitation.** For dropdowns, the description is set on the outer picker
+element only. The picker does not pass it to its inner button, so screen readers
+may not announce the help text when the dropdown has focus; it is still shown on
+screen. A supported way to forward it depends on a future picker update.
+
 ## Using the sidebar
 
 Place the caret anywhere inside a block; selecting text is unnecessary. Moving
