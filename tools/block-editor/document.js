@@ -1,5 +1,6 @@
 import { normalizeBlockName } from './fields.js';
 import { getBlockTableHtml } from './library.js';
+import { splitTokens } from './schema.js';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const parse = (html) => new DOMParser().parseFromString(html, 'text/html');
@@ -33,6 +34,9 @@ function contentFields(cell) {
     element.tagName === 'BLOCKQUOTE' ? [...element.children] : [element]
   ));
 }
+
+const dropsText = (cell) => !!cell.children.length && [cell, ...cell.querySelectorAll(':scope > blockquote')]
+  .some((node) => [...node.childNodes].some((child) => child.nodeType === Node.TEXT_NODE && child.textContent.trim()));
 
 function textContainer(element) {
   const child = element.firstElementChild;
@@ -99,9 +103,10 @@ export function describeBlock({ html, index = 0 }) {
     cells: [...row.cells].map((cell, cellIndex) => ({
       colspan: cell.colSpan,
       rowspan: cell.rowSpan,
-      fields: contentFields(cell).map((element, fieldIndex) => (
-        describeField(element, { ...target, rowIndex, cellIndex, fieldIndex })
-      )),
+      fields: contentFields(cell).map((element, fieldIndex) => ({
+        ...describeField(element, { ...target, rowIndex, cellIndex, fieldIndex }),
+        ...(dropsText(cell) ? { partial: true } : {}),
+      })),
     })),
   }));
   rows.forEach((row) => {
@@ -138,11 +143,15 @@ function fieldElement(table, target) {
 }
 
 function replaceText(element, value) {
-  element.replaceChildren();
-  String(value).split('\n').forEach((line, index) => {
-    if (index) element.append(document.createElement('br'));
-    element.append(document.createTextNode(line));
+  const written = String(value);
+  // A bare cell holding a <br> would read back as only the <br>, so multiline text gets its own paragraph.
+  const container = element.matches('td, th') && written.includes('\n') ? document.createElement('p') : element;
+  container.replaceChildren();
+  written.split('\n').forEach((line, index) => {
+    if (index) container.append(document.createElement('br'));
+    container.append(document.createTextNode(line));
   });
+  if (container !== element) element.replaceChildren(container);
 }
 
 function applyChange(table, change) {
@@ -199,7 +208,7 @@ function applyChange(table, change) {
     const items = [...element.children];
     if (change.from === null) {
       const item = document.createElement('li');
-      item.textContent = 'New item';
+      item.textContent = typeof change.value === 'string' && change.value.trim() ? change.value : 'New item';
       element.append(item);
     } else {
       const moved = items.splice(change.from, 1)[0];
@@ -222,7 +231,8 @@ function writeTable(element, table, change) {
     const { name, variant } = describeBlock({ html: table.outerHTML });
     element.className = [
       normalizeBlockName(name).replaceAll(' ', '-'),
-      ...variant.split(',').map((v) => v.trim()).filter(Boolean),
+      // One class per token with inner spaces hyphenated, like EDS: `Columns (fullsize center)` → `fullsize-center`.
+      ...splitTokens(variant).map((token) => token.replace(/\s+/g, '-')),
     ].join(' ');
   }
   element.replaceChildren(...[...table.rows].slice(1).map((row) => {
