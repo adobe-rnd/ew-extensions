@@ -11,7 +11,9 @@
  */
 import { expect } from '@esm-bundle/chai';
 import '../../blocks/skills/nx-skills-editor.js';
-import { renderChatDrawer, renderMarketplacePluginDetail, renderMcpsCatalog } from '../../blocks/skills/renderers.js';
+import {
+  renderChatDrawer, renderMarketplacePluginDetail, renderMcpForm, renderMcpsCatalog,
+} from '../../blocks/skills/renderers.js';
 import { setSkillsBackend, setSkillsSite, getSkillsSite } from '../../blocks/skills/skills-editor-api.js';
 import { initAuth } from '../../blocks/skills/utils/da-fetch.js';
 
@@ -782,6 +784,58 @@ describe('renderMcpsCatalog — presets vs bridge list', () => {
     const out = flatten(renderMcpsCatalog(vm({ mcpCma: false })));
     expect(out).to.include('da-tools');
     expect(out).to.include('eds-preview');
+  });
+});
+
+describe('renderMcpForm authentication (#602)', () => {
+  function flatten(node) {
+    if (node == null || typeof node === 'function') return '';
+    if (typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(flatten).join('');
+    if (node.strings) return node.strings.reduce((acc, str, i) => acc + str + flatten(node.values[i]), '');
+    return '';
+  }
+  const formVm = (over = {}) => ({
+    mcpKey: '',
+    mcpUrl: '',
+    mcpDescription: '',
+    mcpHeaders: [],
+    mcpAuth: 'none',
+    mcpCma: true,
+    mcpPassthroughAvailable: false,
+    ...over,
+  });
+  const out = (over) => flatten(renderMcpForm(formVm(over))).replace(/\s+/g, ' ');
+
+  it('CMA: None by default, passthrough offered on a trusted host, other methods disabled, no headers', () => {
+    const o = out({ mcpPassthroughAvailable: true });
+    expect(o).to.include('<select id="mcp-auth" class="mcp-select" .value=none @change=');
+    expect(o).to.include('value="none" ?selected=true');
+    expect(o).to.include('value="passthrough" ?selected=false ?disabled=false');
+    expect(o).to.include('value="api-key" disabled');
+    expect(o).to.include('value="oauth" disabled');
+    expect(o).to.not.include('mcp-headers-head');
+  });
+
+  it('CMA: passthrough is disabled for an untrusted host', () => {
+    const o = out({ mcpUrl: 'https://evil.example/mcp' });
+    expect(o).to.include('value="passthrough" ?selected=false ?disabled=true');
+    expect(o).to.include('on a trusted Adobe MCP host');
+  });
+
+  it('CMA: an edited passthrough entry shows passthrough selected', () => {
+    expect(out({ mcpAuth: 'passthrough', mcpPassthroughAvailable: true })).to.include('value="passthrough" ?selected=true');
+  });
+
+  it('CMA: the select is bound by .value, so it follows mcpAuth after user changes', () => {
+    const t = renderMcpForm(formVm({ mcpAuth: 'passthrough', mcpPassthroughAvailable: true }));
+    expect(flatten(t)).to.include('.value=passthrough');
+  });
+
+  it('not CMA: keeps the disabled None select and the headers section', () => {
+    const o = out({ mcpCma: false });
+    expect(o).to.include('<select id="mcp-auth" class="mcp-select" disabled>');
+    expect(o).to.include('mcp-headers-head');
   });
 });
 

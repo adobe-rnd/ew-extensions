@@ -816,6 +816,26 @@ export function renderAssociatedToolsSelector(vm) {
 // (aem-sites-claudebridge#526).
 const MCP_UNSUPPORTED_HINT = 'Not configurable yet.';
 
+// CMA: passthrough sends the user's Adobe token, only to hosts the bridge trusts (aem-sites-claudebridge#602).
+function renderMcpAuthCma(vm) {
+  const passthrough = vm.mcpAuth === 'passthrough';
+  let hint = 'Adobe sign-in needs an https URL (no port or #) on a trusted Adobe MCP host.';
+  if (vm.mcpPassthroughAvailable) hint = 'Adobe sign-in sends the signed-in user\'s Adobe token to this server.';
+  if (passthrough && !vm.mcpPassthroughAvailable) hint = `${hint} Choose None or change the URL.`;
+  return html`
+    <div class="form-field">
+      <label class="form-label" for="mcp-auth">Authentication</label>
+      <select id="mcp-auth" class="mcp-select" .value=${passthrough ? 'passthrough' : 'none'} @change=${(e) => vm.setMcpAuth(e.target.value)}>
+        <option value="none" ?selected=${!passthrough}>None</option>
+        <option value="passthrough" ?selected=${passthrough} ?disabled=${!vm.mcpPassthroughAvailable && !passthrough}>Adobe sign-in (passthrough)</option>
+        <option value="api-key" disabled>API key (not configurable yet)</option>
+        <option value="oauth" disabled>OAuth (not configurable yet)</option>
+      </select>
+      <p class="form-hint">${hint}</p>
+    </div>
+  `;
+}
+
 export function renderMcpForm(vm) {
   const headers = vm.mcpHeaders || [];
   const hasSecret = headers.some((h) => isSensitiveHeaderName(h.name) && String(h.value || '').trim());
@@ -860,13 +880,15 @@ export function renderMcpForm(vm) {
         <input id="mcp-timeout" type="number" placeholder="Default" disabled>
         <p class="form-hint">${MCP_UNSUPPORTED_HINT}</p>
       </div>
+      ${vm.mcpCma === true ? renderMcpAuthCma(vm) : html`
       <div class="form-field">
         <label class="form-label" for="mcp-auth">Authentication</label>
         <select id="mcp-auth" class="mcp-select" disabled>
           <option selected>None</option>
         </select>
         <p class="form-hint">${MCP_UNSUPPORTED_HINT} Pass credentials as headers below.</p>
-      </div>
+      </div>`}
+      ${vm.mcpCma === true ? nothing : html`
       <div class="form-field mcp-auth-section ${hasSecret ? 'is-sensitive' : ''}">
         <div class="mcp-headers-head">
           <span class="form-label">Headers</span>
@@ -905,7 +927,7 @@ export function renderMcpForm(vm) {
             Warning: saving headers makes them available to all authors with configuration permission.
           </p>
         ` : nothing}
-      </div>
+      </div>`}
     </form>
   `;
 }

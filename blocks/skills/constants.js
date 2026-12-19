@@ -96,6 +96,7 @@ const FRESH_FORM_STATE = Object.freeze({
   mcpUrl: '',
   mcpDescription: '',
   mcpHeaders: [],
+  mcpAuth: 'none',
   editingMcpKey: null,
   viewingMcpServerId: null,
   newAgentId: '',
