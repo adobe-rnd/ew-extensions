@@ -4,8 +4,8 @@ import { safeHref } from './rich-html.js';
 // Files a browser can play natively in a <video>; anything else (a provider page) only gets a link.
 const VIDEO_FILES = ['.mp4', '.webm', '.mov'];
 
-/** A `video` field is a linked text field whose sheet type is `video`, or a model field with `ew.kind: "video"`. */
-export const isVideoField = (field) => field?.type === 'text' && (field.schema?.type === 'video' || field.kind === 'video');
+/** A `video` field is a model link field with `ew.kind: "video"`. */
+export const isVideoField = (field) => field?.type === 'text' && field.kind === 'video';
 
 const absoluteUrl = (href) => (typeof href === 'string' && safeHref(href, { allowRelative: false })
   ? URL.parse(href.trim()) : null);

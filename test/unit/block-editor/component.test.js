@@ -834,10 +834,16 @@ describe('block editor sidebar workflow', () => {
 
     describe('video fields', () => {
       const VIDEO = 'https://cdn.example/clips/a.mp4';
-      const showVideo = (html, schema = { label: 'CTA', type: 'video' }) => {
+      // The link field as a model text field with `ew.kind: "video"` and an [href] selector resolves it.
+      const showVideo = (html, video = true) => {
+        const base = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), '_fields').get;
+        Object.defineProperty(element, '_fields', {
+          configurable: true,
+          get: () => base.call(element).map((current) => (video && current.href !== undefined ? {
+            ...current, name: 'cta', modelField: true, property: 'href', kind: 'video',
+          } : current)),
+        });
         show(html);
-        element._fieldSchema = new Map(schema ? [['cta', schema]] : []);
-        paint();
       };
       const toggle = () => group().querySelector('.ew-video-preview-toggle');
       const media = () => [...element.shadowRoot.querySelectorAll('video, iframe, embed, object')];
@@ -1021,18 +1027,10 @@ describe('block editor sidebar workflow', () => {
           .to.deep.equal([0, null, true]);
       });
 
-      it('keeps the text control and explains when the cell has no link', () => {
-        showVideo(`<p>${VIDEO}</p>`);
-        expect([[...group().querySelectorAll('input')].map((input) => input.value), toggle(),
-          group().textContent.includes('No video link in this cell')]).to.deep.equal([[VIDEO], null, true]);
-      });
-
-      it('leaves a linked field without the video type unchanged', () => {
-        [null, { label: 'CTA', type: '' }].forEach((schema) => {
-          showVideo(`<p><a href="${VIDEO}">Watch</a></p>`, schema);
-          expect([group().querySelectorAll('input:not([name])').length, !!control('link-type'), toggle()])
-            .to.deep.equal([1, true, null]);
-        });
+      it('leaves a linked field without the video kind unchanged', () => {
+        showVideo(`<p><a href="${VIDEO}">Watch</a></p>`, false);
+        expect([group().querySelectorAll('input:not([name])').length, !!control('link-type'), toggle()])
+          .to.deep.equal([1, true, null]);
       });
     });
   });

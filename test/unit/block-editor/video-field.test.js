@@ -13,12 +13,12 @@ describe('video field', () => {
     ].forEach((href) => expect(directVideoUrl(href), String(href)).to.equal(null));
   });
 
-  it('applies only to text fields with the video type', () => {
+  it('applies only to text fields with the video kind', () => {
     expect([
+      { type: 'text', kind: 'video' },
+      { type: 'image', kind: 'video' },
+      { type: 'list', kind: 'video' },
       { type: 'text', schema: { type: 'video' } },
-      { type: 'image', schema: { type: 'video' } },
-      { type: 'list', schema: { type: 'video' } },
-      { type: 'text', schema: { type: 'text' } },
       { type: 'text' },
       undefined,
     ].map(isVideoField)).to.deep.equal([true, false, false, false, false, false]);

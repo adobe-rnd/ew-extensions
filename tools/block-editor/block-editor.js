@@ -616,12 +616,8 @@ export class EwBlockProperties extends LitElement {
     this.requestUpdate();
   }
 
-  // Only the link's href is edited; a cell without a link keeps its text control and says why.
+  // Only the link's href is edited; the model's [href] selector guarantees the link exists.
   _renderVideoField(field, disabled, locked) {
-    if (field.href === undefined) {
-      return html`${this._renderTextField(field, disabled, undefined, locked)}
-        <p class="ew-block-field-help">No video link in this cell. Link the video URL in the document to edit it here.</p>`;
-    }
     const id = `ew-block-field-${field.key}`;
     const open = this._isVideoPreviewOpen(field);
     const result = this._linkResult(field, this._linkState(field));
@@ -2059,8 +2055,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         : this._renderModelLink(field, locked);
     } else if (this._isModelAlt(field)) control = this._renderModelAlt(field, disabled, locked);
     else if (field.type === 'text' || (field.modelField && field.property !== 'value')) {
-      control = isVideoField(field) ? this._renderVideoField(field, disabled, locked)
-        : this._renderTextField(field, disabled, undefined, locked);
+      control = this._renderTextField(field, disabled, undefined, locked);
     }
     if (field.type === 'list') control = this._renderListField(field, disabled, locked);
     if (field.type === 'richtext') control = this._renderRichField(field);

@@ -466,8 +466,10 @@ The sidebar shows the field label, one **URL** input and a **Preview** button.
   absolute URL, such as a YouTube or Vimeo page, gets an **Open video** link in a
   new tab instead; the sidebar never embeds third-party players. A relative link
   has no preview.
-- A block with no link to the video has no link for the selector to match; link
-  the video URL in the document. The sidebar does not create the link.
+- If the block has no link yet, the selector matches nothing and the field shows
+  the selector error (or **Add** for an `ew.optional` field with a template).
+  Otherwise link the video URL in the document; the URL box does not create the
+  link.
 - `ew.kind` must be `video`, needs a `text` component and a selector ending in
   `[href]`, and cannot be combined with `ew.linkTypes`; otherwise the field shows
   a model error. Poster and title stay separate fields.
