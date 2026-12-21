@@ -1137,6 +1137,8 @@ describe('block editor sidebar workflow', () => {
     });
 
     it('takes rich text settings from the settings file without waiting for its preview stylesheet', async () => {
+      // The preview stylesheet must be https on the settings file's origin, the page's code origin.
+      element._actions.codeOrigin = 'https://main--site--org.preview.da.live';
       const css = { fetches: 0, settle: null };
       settings = () => Response.json({
         richtext: { styles: [{ name: 'glow', label: 'Glow', value: '[[glow|{text}]]' }], preview: '/preview.css' },
