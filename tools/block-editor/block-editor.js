@@ -740,7 +740,7 @@ export class EwBlockProperties extends LitElement {
       // Only model fields name option lists in the site's settings file.
       const [multi, { ext, blocks, warnings = [] }, options, settings] = await Promise.all([
         isMultiBlock(org, site, name), loadBlockLibrary(org, site), loadBlockOptions(org, site),
-        model ? loadSettings(org, site) : null,
+        model ? loadSettings(this._actions.codeOrigin) : null,
       ]);
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
       this._model = model;

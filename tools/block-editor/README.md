@@ -157,8 +157,8 @@ repository, the same way `tools/sidekick/config.json` configures Sidekick. The
 editor reads it from the site's code through DA's CORS-enabled preview proxy,
 the same origin block models come from:
 `https://<ref>--<site>--<org>.preview.da.live/tools/block-editor/settings.json`
-(`ref` is `main` unless the extension URL sets `ref`; with `ref=local` it reads
-`main`, as models do). It is not read from `aem.live`: that origin sends no
+(`ref` is the branch of the page being edited, so a page opened with
+`?ref=<branch>` reads that branch's settings and models together). It is not read from `aem.live`: that origin sends no
 `Access-Control-Allow-Origin` header, so the browser blocks the request from the
 extension's origin. The preview proxy allows the extension's origin, so the site
 needs no CORS header configuration.

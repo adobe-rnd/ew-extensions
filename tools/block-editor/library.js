@@ -102,17 +102,14 @@ async function fetchJson(url) {
 }
 
 export const SETTINGS_PATH = '/tools/block-editor/settings.json';
-const HOST_LABEL = /^[a-z0-9-]+$/i;
 
 /**
- * The settings file on DA's preview proxy for the site's code, as block models are read (document.js
- * `codeOrigin`), or `''` when that origin cannot be formed. aem.live sends no CORS headers, so the browser
- * blocks it; the proxy allows the extension's origin. `ref=local` reads `main`, as models do.
+ * The settings file at the site's code origin, the DA preview proxy block models are read from (document.js
+ * `codeOrigin`), so both follow the page's ref. aem.live sends no CORS headers, so the browser would block it.
+ * `''` when there is no code origin.
  */
-export function siteSettingsUrl(org, site, { ref } = libraryConfig) {
-  const branch = ref === 'local' ? 'main' : ref;
-  return [branch, site, org].every((part) => HOST_LABEL.test(part ?? ''))
-    ? `https://${branch}--${site}--${org}.preview.da.live${SETTINGS_PATH}` : '';
+export function siteSettingsUrl(codeOrigin) {
+  return (codeOrigin && URL.parse(SETTINGS_PATH, codeOrigin)?.href) || '';
 }
 
 async function fetchSettings(href) {

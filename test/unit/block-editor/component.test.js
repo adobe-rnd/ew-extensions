@@ -1004,11 +1004,11 @@ describe('block editor sidebar workflow', () => {
       expect([...radios].map((radio) => radio.textContent.trim())).to.deep.equal(['Warm', 'Cool']);
       expect(link.values.map(({ value }) => value)).to.deep.equal(['warm', 'cool']);
       expect(link.readOnly).to.equal(false);
-      expect(requests.filter((url) => url.endsWith('/settings.json'))).to.deep.equal([library.siteSettingsUrl('org', 'site')]);
+      expect(requests.filter((url) => url.endsWith('/settings.json'))).to.deep.equal([library.siteSettingsUrl(window.location.origin)]);
     });
 
     it('disables only a field whose named list is unknown, invalid or unavailable, naming the file and list', async () => {
-      const file = library.siteSettingsUrl('org', 'site');
+      const file = library.siteSettingsUrl(window.location.origin);
       response = () => Response.json([{
         ...model[0],
         fields: [
@@ -1068,7 +1068,7 @@ describe('block editor sidebar workflow', () => {
       expect(requests).to.deep.equal([
         `${window.location.origin}/blocks/hero/model.json`,
         `${window.location.origin}/fixture/library.json`,
-        library.siteSettingsUrl('org', 'site'),
+        library.siteSettingsUrl(window.location.origin),
       ]);
       expect(element._generateFieldsContext).to.equal(null);
       expect(element._variantOptions).to.deep.equal([]);

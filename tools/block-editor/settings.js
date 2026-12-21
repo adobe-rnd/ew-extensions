@@ -19,11 +19,11 @@ export function parseOptionList(options) {
 }
 
 /**
- * The site's settings file as `{ href, json }`. `json` is `undefined` when there is no file, and `failed` is set
- * when it could not be loaded.
+ * The site's settings file at `codeOrigin` as `{ href, json }`. `json` is `undefined` when there is no file,
+ * and `failed` is set when it could not be loaded.
  */
-export async function loadSettings(org, site) {
-  const href = siteSettingsUrl(org, site);
+export async function loadSettings(codeOrigin) {
+  const href = siteSettingsUrl(codeOrigin);
   if (!href) return { href };
   try {
     return { href, json: await loadSiteSettings(href) };
