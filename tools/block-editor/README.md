@@ -96,8 +96,7 @@ Fields named `classes` or `classes_<group>` edit the block's variant tokens in
 its header, not content, and appear with the variant controls rather than in the
 form. Use `select` for a group where one choice applies or `multiselect` for
 independent switches, with inline `options`; `label` is the group name. They
-take no `ew` settings. In model mode these fields replace the options sheet's
-`variant:` rows; the groups otherwise behave exactly as described under
+take no `ew` settings. The groups behave as described under
 [Variant groups](#variant-groups).
 
 `component`, `name`, `label` and `ew.selector` are required. Optional settings
@@ -319,8 +318,7 @@ library index's `options` sheet:
 `Label=value` provides a display label and a stored value. If `=value` is omitted,
 the label itself is stored; `=value` alone shows the value as its label. Empty
 choices are ignored. These options are separate from the field labels in
-Library Metadata. Keys starting with `variant:` (case-insensitive) are reserved
-for [variant groups](#variant-groups) and are never used as field option lists.
+Library Metadata.
 Block models do not use this sheet; their lists come from the
 model or the [Block Editor settings file](#block-editor-settings-file).
 
@@ -331,27 +329,17 @@ until you choose a listed option. Matching is exact, including case.
 ### Variant groups
 
 To let authors combine variant tokens without a library example for every
-combination, add `variant:` rows to the library index's `options` sheet:
-
-| blocks | key | values | type |
-| --- | --- | --- | --- |
-| hero | variant: Theme | Light=light\|Dark=dark | one |
-| hero, cards | variant: Layout | Wide=wide\|Tall=tall | many |
-
-- `blocks` names the blocks, matched like block names. `all` is not a wildcard
-  here.
-- `key` is `variant:` followed by the group name. These rows never appear as
-  field dropdown options. A later valid row for the same group replaces the
-  earlier one.
-- `values` lists `Label=token` entries separated by `|`; a bare `token` is its
-  own label. Tokens containing `,` or `)` cannot be written in the header, so
-  they are shown as read-only notes.
-- `type` is `one` (default: a dropdown with **None**) or `many` (checkboxes).
+combination, define `classes` or `classes_<group>` fields in the block's model
+(see [Block models](#block-models)). Each field is one group: `select` shows a
+dropdown with **None** (one token from the group), `multiselect` shows
+checkboxes (any tokens). Option values are the tokens and option names their
+labels; a blank name shows the token. Tokens containing `,` or `)` cannot be
+written in the header, so they are shown as read-only notes.
 
 Changing a group rewrites the header as `Name (token, token)`, or `Name` when no
 tokens remain. Only that group's tokens change; new ones take the place of the
 first removed one. Tokens outside every group are kept and listed as read-only
-text. If a `one` group already has several tokens, the dropdown shows them all
+text. If a dropdown group already has several tokens, the dropdown shows them all
 until the author picks one or **None**. On a `div` block a multi-word token is
 written as one hyphenated class, as EDS renders it. Without groups, the sidebar
 keeps the single **Variant** dropdown.
@@ -359,10 +347,9 @@ keeps the single **Variant** dropdown.
 **Closest example.** When no library example has the block's exact tokens (in
 any order), fields come from the example of the same block whose tokens are all
 on the block, preferring fields that fit the block, then any fields, then no
-`fields` metadata, then broken metadata, and then the most tokens.
-**Generate fields** targets the selected
-variant, and a fallback example's broken metadata is never offered for
-**Repair fields**.
+`fields` metadata, then broken metadata, and then the most tokens. **Generate
+fields** targets the selected variant, and a fallback example's broken metadata
+is never offered for **Repair fields**.
 
 ## Using the sidebar
 

@@ -1816,8 +1816,7 @@ describe('block editor sidebar workflow', () => {
       `<div class="${classes}"><div><div><p>Title</p><p>Body</p></div></div></div>${metadata}`);
     let describeBlock;
     let originalFetch;
-    let optionRows;
-    let fieldRows;
+    let modelFields;
     let templates;
     let revision;
 
@@ -1850,21 +1849,28 @@ describe('block editor sidebar workflow', () => {
     beforeEach(async () => {
       ({ describeBlock } = await import('../../../tools/block-editor/document.js'));
       revision = 1;
-      optionRows = [
-        { blocks: 'Hero, Cards', key: 'Variant: Theme', values: 'Dark=dark|Light=light' },
-        { blocks: 'hero', key: 'variant:Layout', values: 'Wide=wide|Tall=tall', type: 'many' },
-        { blocks: 'hero', key: 'variant: Broken', values: 'a,b' },
-        { blocks: 'hero', key: 'Color', values: 'Red=red' },
+      modelFields = [
+        { component: 'select', name: 'classes', label: 'Theme', options: [{ name: 'Dark', value: 'dark' }, { name: 'Light', value: 'light' }] },
+        { component: 'multiselect', name: 'classes_layout', label: 'Layout', options: [{ name: 'Wide', value: 'wide' }, { name: 'Tall', value: 'tall' }] },
+        { component: 'select', name: 'classes_broken', label: 'Broken', options: [{ name: '', value: 'a,b' }] },
       ];
-      fieldRows = [];
       templates = heroExample('hero');
       originalFetch = window.fetch;
-      window.fetch = async (url) => (url.endsWith('.json') ? Response.json({
-        data: [{ name: 'hero', path: `${window.location.origin}/fixture/hero.html` }],
-        options: { data: optionRows },
-        fields: { data: fieldRows },
-      }) : new Response(`<main><div>${templates}</div></main>`));
-      const actions = { ...sdk.actions, describeBlock: async (args) => describeBlock(args) };
+      resetBlockModelCache();
+      window.fetch = async (url) => {
+        const href = String(url);
+        if (href.endsWith('/model.json')) {
+          return modelFields ? Response.json([{ id: 'hero', ew: { version: 1 }, fields: modelFields }])
+            : new Response('', { status: 404 });
+        }
+        if (href.endsWith('/settings.json')) return new Response('', { status: 404 });
+        return href.endsWith('.json') ? Response.json({
+          data: [{ name: 'hero', path: `${window.location.origin}/fixture/hero.html` }],
+        }) : new Response(`<main><div>${templates}</div></main>`);
+      };
+      const actions = {
+        ...sdk.actions, codeOrigin: window.location.origin, describeBlock: async (args) => describeBlock(args),
+      };
       library.configureLibrary(actions);
       element._hashState = { org: 'org', site: 'site' };
       element._actions = actions;
@@ -1873,6 +1879,7 @@ describe('block editor sidebar workflow', () => {
       window.fetch = originalFetch;
       library.configureLibrary(sdk.actions);
       library.resetBlockLibraryCache();
+      resetBlockModelCache();
     });
 
     it('renders a control per group with conflicts, unusable and other tokens as notes', async () => {
@@ -1891,29 +1898,20 @@ describe('block editor sidebar workflow', () => {
           'Unavailable tokens (commas and closing parentheses cannot be written): a,b=a,b',
           'Other tokens (kept): zeta',
         ]);
-      expect([...element._blockOptions.get('Hero').keys()]).to.deep.equal(['color']);
     });
 
-    it('takes groups from model classes fields instead of the options sheet', async () => {
+    it('takes groups only from valid model classes fields, labelling a blank name with its value', async () => {
       const options = [{ name: 'Wide', value: 'wide' }, { name: 'Tall', value: 'tall' }];
-      const libraryFetch = window.fetch;
-      window.fetch = async (url, init) => (String(url).endsWith('/model.json') ? Response.json([{
-        id: 'hero',
-        ew: { version: 1 },
-        fields: [
-          { component: 'select', name: 'classes', label: 'Theme', options: [{ name: 'Dark', value: 'dark' }, { name: '', value: 'light' }] },
-          { component: 'multiselect', name: 'classes_layout', label: 'Layout', options },
-          { component: 'text', name: 'classes_bad', label: 'Bad', options },
-        ],
-      }]) : libraryFetch(url, init));
-      resetBlockModelCache();
-      element._actions = { ...element._actions, codeOrigin: window.location.origin };
+      modelFields = [
+        { component: 'select', name: 'classes', label: 'Theme', options: [{ name: 'Dark', value: 'dark' }, { name: '', value: 'light' }] },
+        { component: 'multiselect', name: 'classes_layout', label: 'Layout', options },
+        { component: 'text', name: 'classes_bad', label: 'Bad', options },
+      ];
       await load('Hero (dark)');
       expect(element._variantGroups.map(({ name, type, options: list }) => [name, type, list.map(({ label }) => label)]))
         .to.deep.equal([['Theme', 'one', ['Dark', 'light']], ['Layout', 'many', ['Wide', 'Tall']]]);
       await check('tall', true);
       expect(writes()).to.deep.equal(['dark, tall']);
-      resetBlockModelCache();
     });
 
     it('rewrites only the changed group, keeping other tokens in place, and skips unchanged sets', async () => {
@@ -1961,6 +1959,7 @@ describe('block editor sidebar workflow', () => {
     });
 
     it('takes fields from the closest example, never offering Repair for its broken metadata', async () => {
+      modelFields = null;
       await load('Hero (dark, zeta)');
       expect(element._fields.map(({ label }) => label)).to.deep.equal(['Title', 'Body']);
       expect(element._generateFieldsContext).to.equal(null);
@@ -1974,7 +1973,7 @@ describe('block editor sidebar workflow', () => {
     });
 
     it('keeps the single variant picker without groups, matching its value in any token order', async () => {
-      optionRows = [];
+      modelFields = null;
       templates = heroExample('hero glow top');
       await load('Hero (top, glow)');
       expect(view().querySelector('[aria-label="Block variant"]').getAttribute('.value')).to.equal('glow, top');

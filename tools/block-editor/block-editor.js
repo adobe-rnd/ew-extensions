@@ -19,7 +19,7 @@ import {
   getBlockFieldTemplate, getBlockVariantChoices,
 } from './library.js';
 import {
-  splitTokens, hasToken, sameTokens, replaceTokens, isVariantGroupRow, getVariantGroups,
+  splitTokens, hasToken, sameTokens, replaceTokens,
 } from './schema.js';
 import { loadSettings, namedOptions } from './settings.js';
 
@@ -778,7 +778,7 @@ export class EwBlockProperties extends LitElement {
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
       this._multiTemplateRow = row;
       if (model) return;
-      this._blockOptions = processBlockOptions(options.filter((option) => !isVariantGroupRow(option)));
+      this._blockOptions = processBlockOptions(options);
       if (!match && warnings.some((warning) => (
         normalizeBlockName(warning.name) === normalizeBlockName(name)
       ))) throw new Error(`The template for ${name} is unavailable. Retry loading the library.`);
@@ -1174,13 +1174,11 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const context = this._variantContext;
     if (!context) return;
     const { org, site, name } = context;
-    // A model replaces the options sheet's variant groups, and still applies if the library fails.
-    const modelGroups = this._model ? modelVariantGroups(this._model) : null;
-    if (modelGroups) this._variantGroups = modelGroups;
-    const { blocks, options: rows } = await loadBlockLibrary(org, site);
+    // Groups come only from model classes fields, and still apply if the library fails.
+    this._variantGroups = this._model ? modelVariantGroups(this._model) : [];
+    const { blocks } = await loadBlockLibrary(org, site);
     const options = await getBlockVariantChoices(blocks, name);
     if (loadId !== this._variantLoadId || !this._isVariantContextCurrent(context)) return;
-    this._variantGroups = modelGroups ?? getVariantGroups(rows, name);
     this._variantOptions = options;
   }
 
