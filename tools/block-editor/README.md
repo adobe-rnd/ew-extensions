@@ -126,7 +126,7 @@ apply. Other field settings are not supported yet: a field that uses one is
 shown read-only and names the unsupported setting, rather than ignoring it.
 
 `condition` shows a field only while a [JsonLogic](https://jsonlogic.com) rule
-is true, as in Universal Editor, and replaces the sheet's `show-when`:
+is true, as in Universal Editor:
 `{"condition": {"==": [{"var": "plan"}, "team"]}}`. Supported operators are
 `var`, `==`, `===`, `!=`, `!==`, `!`, `!!`, `and`, `or` and `in`, with
 json-logic-js's meaning. `var` names another content field of the model (not a
@@ -135,8 +135,10 @@ trimmed, including unsaved typing. In a repeating block, `var` reads the field
 in the same item (Universal Editor does not support conditions there). A hidden
 field reads as empty, so its dependents usually hide too. Conditions may not
 depend on each other in a loop. A field with an unsupported operator or an
-unknown name is shown read-only with the reason. Hidden fields are not
-validated, and their content stays on the page.
+unknown name is shown read-only with the reason. Visibility updates as you type
+or choose; text is still saved when focus leaves. Hiding never edits, clears or
+saves a value, and hidden fields are not validated; their content stays on the
+page. If the focused field is hidden, focus moves to the block name button.
 
 A `richtext` field edits a whole cell with the editor described under
 [Rich text](#rich-text), so its `ew.selector` must select a cell, such as
