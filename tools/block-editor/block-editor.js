@@ -78,6 +78,9 @@ const hasRules = (settings) => settings.type === 'number' || settings.required =
 // An option list supplies the values, so they are checked as text whatever the field type says.
 const textSettings = (control, schema) => (control.values?.length ? { ...schema, type: 'text' } : schema);
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+// Cached per model so a group keeps its identity across renders.
+const groupsByModel = new WeakMap();
+
 const sameView = (a, b) => !!a && !!b && a.connection === b.connection
   && a.documentId === b.documentId && sameTarget(a.block, b.block);
 
@@ -90,7 +93,6 @@ export class EwBlockProperties extends LitElement {
     _hasBlock: { state: true },
     _variant: { state: true },
     _variantOptions: { state: true },
-    _variantGroups: { state: true },
     _isMulti: { state: true },
     _multiTemplateRow: { state: true },
     _itemCount: { state: true },
@@ -126,7 +128,6 @@ export class EwBlockProperties extends LitElement {
     this.shadowRoot.adoptedStyleSheets = [formStyle, buttonsStyle, pageStyle, style];
     this._hashState = undefined;
     this._variantOptions = [];
-    this._variantGroups = [];
     this._variantContext = null;
     this._isMulti = false;
     this._multiTemplateRow = null;
@@ -147,7 +148,6 @@ export class EwBlockProperties extends LitElement {
     this._generateFieldsContext = null;
     this._fieldsGenerationRequested = false;
     this._session = new EditorSession();
-    this._linkDrafts = new Map();
     // Field key -> hrefs of the video the author opened a preview for; nothing loads before that.
     // Keys are coordinates, so the hrefs bind the opt-in to that video, and _refresh clears it per block.
     this._videoPreviews = new Map();
@@ -442,18 +442,14 @@ export class EwBlockProperties extends LitElement {
   }
 
   _discardDrafts() {
-    this._session.drafts.clear();
-    this._linkDrafts.clear();
+    this._session.discard();
     this._fieldError = '';
     this._fieldErrorCode = '';
     this._refresh();
   }
 
   _dropLinkDrafts(alsoDrop = () => false) {
-    this._linkDrafts.clear();
-    this._session.drafts.forEach((draft, key) => {
-      if (draft.property === 'linkValue' || alsoDrop(draft)) this._session.drafts.delete(key);
-    });
+    this._session.discard((draft) => draft.property === 'linkValue' || alsoDrop(draft));
   }
 
   _linkState(field) {
@@ -463,7 +459,7 @@ export class EwBlockProperties extends LitElement {
       this._linkView = view;
     }
     const types = this._linkTypes(field);
-    let state = this._linkDrafts.get(field.key);
+    let state = this._session.forms.get(field.key);
     if (!state || (!state.edited && (state.pair !== field.linkValue || state.types !== types))) {
       const base = { ...parseLink(field.href, types), style: field.buttonStyle ?? null };
       // A model's ew.linkTypes limits the offered types; the link's current type stays so it is never changed silently.
@@ -472,7 +468,7 @@ export class EwBlockProperties extends LitElement {
       state = {
         base, value: { ...base }, pair: field.linkValue, types, offered, version: 0, edited: false, error: null,
       };
-      this._linkDrafts.set(field.key, state);
+      this._session.forms.set(field.key, state);
     }
     return state;
   }
@@ -487,7 +483,7 @@ export class EwBlockProperties extends LitElement {
   }
 
   _changeLink(field, state, property, value) {
-    if (this._linkDrafts.get(field.key) !== state || this._disabled || field.readOnly
+    if (this._session.forms.get(field.key) !== state || this._disabled || field.readOnly
       || state.value[property] === value) return;
     if (!state.edited) this._session.draft(field, 'linkValue', field.linkValue);
     state.edited = true;
@@ -500,7 +496,7 @@ export class EwBlockProperties extends LitElement {
   }
 
   async _applyLink(field, owner, state) {
-    if (!state.edited || this._linkDrafts.get(field.key) !== state
+    if (!state.edited || this._session.forms.get(field.key) !== state
       || this._isHiddenKey(owner.key)) return null;
     const result = this._linkResult(field, state);
     state.error = result.ok ? null : result;
@@ -519,9 +515,9 @@ export class EwBlockProperties extends LitElement {
     let written = null;
     try {
       written = await pending.promise;
-      if (this._linkDrafts.get(field.key) === state && state.version === version
+      if (this._session.forms.get(field.key) === state && state.version === version
         && !this._session.drafts.has(`${targetKey(field.target)}:linkValue`)) {
-        if (written || pair === state.pair) this._linkDrafts.delete(field.key);
+        if (written || pair === state.pair) this._session.forms.delete(field.key);
       }
       return written;
     } finally {
@@ -911,7 +907,6 @@ export class EwBlockProperties extends LitElement {
     this._fieldWriteQueue = Promise.resolve();
     this._variantLoadId = (this._variantLoadId ?? 0) + 1;
     this._variantContext = null;
-    this._variantGroups = [];
     this._variantOptions = [];
     this._fieldLoadId = (this._fieldLoadId ?? 0) + 1;
     this._clearDragState();
@@ -1772,7 +1767,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   // The codec for the site's custom styles, once DA's modules have loaded.
-  get _richCodec() { return this._richCodecs?.(this._richConfig.styles); }
+  get _richCodec() { return this._richModules?.codecs?.(this._richConfig.styles); }
 
   // The selected block's rich cells and, once loaded, the codec that reads them.
   _richContext() {
@@ -1782,21 +1777,21 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     return projection && (inspectCell ? { ...projection, inspectCell } : projection);
   }
 
-  // Loaded on first use, so blocks without rich text never load DA's parser.
+  // Loaded on first use, so blocks without rich text never load DA's parser. `_richModules` is `{ pending }`
+  // while loading, then `{ codecs }`, or `{ error }`, which the next load retries.
   _loadRich() {
-    if (this._richReady || this._richLoading) return this._richLoading;
-    this._richError = '';
+    if (this._richModules?.codecs) return null;
+    if (this._richModules?.pending) return this._richModules.pending;
     const codecs = import('./rich/codec.js').then((module) => module.loadRichCodecs());
-    this._richLoading = Promise.all([codecs, import('./rich-text.js')]).then(([loaded]) => {
-      this._richCodecs = loaded;
-      this._richReady = true;
-    }, (error) => {
-      this._richError = `The rich text editor is unavailable: ${error.message}`;
-    }).finally(() => {
-      this._richLoading = null;
+    const pending = Promise.all([codecs, import('./rich-text.js')]).then(
+      ([loaded]) => ({ codecs: loaded }),
+      (error) => ({ error: `The rich text editor is unavailable: ${error.message}` }),
+    ).then((result) => {
+      this._richModules = result;
       this.requestUpdate();
     });
-    return this._richLoading;
+    this._richModules = { pending };
+    return pending;
   }
 
   // The session keys drafts by target, which is not the field key for model fields.
@@ -1907,8 +1902,9 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const discard = html`<button type="button" class="nx-form-btn-secondary"
       @click=${() => this._discardRich(field.key)}>Discard changes</button>`;
     // Loading and dependency state come first: until the codec runs, no cell is known to be lossy.
-    if (this._richError) return html`<p class="nx-input-error-msg" role="alert">${this._richError}</p>`;
-    if (!this._richReady) return html`<p>Loading editor…</p>`;
+    const { codecs, error } = this._richModules ?? {};
+    if (error) return html`<p class="nx-input-error-msg" role="alert">${error}</p>`;
+    if (!codecs) return html`<p>Loading editor…</p>`;
     const policy = richCapabilities(field.schema, this._richConfig);
     if (policy.error) return html`<p class="nx-input-error-msg" role="alert">${policy.error}</p>`;
     if (field.readOnly) {
@@ -2206,9 +2202,16 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     if (!this._sameVariantContext(this._variantContext, next)) {
       this._variantContext = next;
       this._variantOptions = [];
-      this._variantGroups = [];
-    }
+      }
     return loadId;
+  }
+
+  // Groups come only from model classes fields, and still apply if the library fails.
+  get _variantGroups() {
+    const model = this._variantContext && this._model;
+    if (!model) return [];
+    if (!groupsByModel.has(model)) groupsByModel.set(model, modelVariantGroups(model));
+    return groupsByModel.get(model);
   }
 
   async _loadVariants() {
@@ -2216,8 +2219,6 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const context = this._variantContext;
     if (!context) return;
     const { org, site, name } = context;
-    // Groups come only from model classes fields, and still apply if the library fails.
-    this._variantGroups = this._model ? modelVariantGroups(this._model) : [];
     const { blocks } = await loadBlockLibrary(org, site);
     const options = await getBlockVariantChoices(blocks, name);
     if (loadId !== this._variantLoadId || !this._isVariantContextCurrent(context)) return;

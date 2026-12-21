@@ -1815,13 +1815,12 @@ describe('block editor sidebar workflow', () => {
       }]);
       expect(element._fields[0], 'read-only until the codec loads').to.include({ readOnly: true, value: '' });
       const inspectCell = (cell) => (cell.includes('<h1>') ? { ok: true, key: `key:${cell}` } : { ok: false });
-      element._richCodecs = () => ({ inspectCell });
+      element._richModules = { codecs: () => ({ inspectCell }) };
       const [body] = element._fields;
       expect(body).to.include({
         type: 'richtext', label: 'Body', readOnly: false, value: `key:${body.html}`,
       });
       expect(element._session.rich.inspectCell).to.equal(inspectCell);
-      element._richReady = true;
       expect(renderDom(element._renderRichField(body)).querySelector('[role="alert"]').textContent)
         .to.equal('Unknown rich text settings: sparkle', 'site styles come from the settings file');
       response = () => Response.json(model);
@@ -1872,7 +1871,7 @@ describe('block editor sidebar workflow', () => {
       }]);
       element._loadRich = async () => {};
       await selectHero();
-      element._richCodecs = () => ({ inspectCell: (cell) => ({ ok: true, key: `key:${cell}` }) });
+      element._richModules = { codecs: () => ({ inspectCell: (cell) => ({ ok: true, key: `key:${cell}` }) }) };
       const applied = [];
       element._apply = async (request, change) => { applied.push(change); return null; };
       const [{ key }] = element._fields;
@@ -3832,8 +3831,7 @@ describe('block editor sidebar workflow', () => {
     [['loading', '', 'Loading'], ['a dependency error', 'The rich text editor is unavailable: DA changed.', 'unavailable']]
       .forEach(([name, error, shown]) => {
         it(`shows ${name} before any loss gate`, () => {
-          element._richReady = false;
-          element._richError = error;
+          element._richModules = error ? { error } : null;
           [richField(), richField({ readOnly: true, value: '' }), richField({ readOnly: true, reason: 'Cannot keep this.' })]
             .forEach((value) => {
               const dom = control(value);
@@ -3847,7 +3845,7 @@ describe('block editor sidebar workflow', () => {
       const [unparsed] = showRichCell('<p><b>x</b></p>');
       expect(unparsed).to.include({ readOnly: true, value: '' });
       await element._loadRich();
-      expect(element._richError).to.equal('');
+      expect(element._richModules).to.have.property('codecs');
       expect(showRichCell('<p><b>x</b></p>')[0]).to.include({ readOnly: false, value: '<p><strong>x</strong></p>' });
       const config = bound(element._renderRichControl(richField({ schema: { marks: ['strong', 'link'] } })), '.config');
       expect([...config.policy.allowed]).to.include.members(['strong', 'link', 'body']).and.not.include('em');

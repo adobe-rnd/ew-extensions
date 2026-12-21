@@ -264,6 +264,14 @@ export class EditorSession {
   constructor() {
     this.snapshot = null;
     this.drafts = new Map();
+    // Open link forms by field key: what the author is typing before it resolves to one stored value.
+    this.forms = new Map();
+  }
+
+  /** Closes every open form and drops the drafts that match. */
+  discard(match = () => true) {
+    this.forms.clear();
+    this.drafts.forEach((draft, key) => { if (match(draft)) this.drafts.delete(key); });
   }
 
   receive(snapshot) {
