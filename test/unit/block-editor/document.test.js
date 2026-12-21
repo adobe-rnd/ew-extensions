@@ -852,6 +852,15 @@ describe('block editor live HTML replacement adapter', () => {
     expect((await actions.getEditorConfig()).configs).to.have.length(2);
     expect(calls.filter(([, url]) => url.includes('/ping/'))).to.have.length(2);
   });
+  it('keeps authored classes and styles in other cells when a collaborator\'s selection highlights them', async () => {
+    const highlight = 'background-color: rgba(1, 2, 3, 0.44)';
+    live = original.replace('<h3>Second title</h3>', `<h3>Second title</h3><p><strong class="ProseMirror-yjs-selection keep-me" style="color: red; ${highlight}">Kept</strong> <span class="ProseMirror-yjs-selection" style="${highlight}">bare</span> <span class="ProseMirror-yjs-selection note">noted</span></p>`);
+    select();
+    await apply({ type: 'setText', target: target(), value: 'New title' });
+    const doc = new DOMParser().parseFromString(live, 'text/html');
+    expect(doc.querySelectorAll('.cards > div')[1].querySelector('p').innerHTML)
+      .to.equal('<strong class="keep-me" style="color: red;">Kept</strong> bare <span class="note">noted</span>');
+  });
   it('sends only the full changed block with a host-side document and selection precondition', async () => {
     select();
     const signature = latest().liveBlockSignature;

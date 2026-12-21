@@ -17,16 +17,25 @@ const restoreIcons = (doc) => {
   return doc;
 };
 const parse = (html) => restoreIcons(new DOMParser().parseFromString(html, 'text/html'));
+const SELECTION = 'ProseMirror-yjs-selection';
+// y-prosemirror (DA uses 1.2.x) marks a collaborator's selection with this class and an inline
+// `background-color`, on the selected element or on a span it wraps around selected text. Only those
+// are dropped, so authored classes and styles on a highlighted element stay.
+const clearSelection = (element) => {
+  element.classList.remove(SELECTION);
+  if (!element.classList.length) element.removeAttribute('class');
+  if (element.style.getPropertyValue('background-color')) {
+    element.style.removeProperty('background-color');
+    if (!element.style.length) element.removeAttribute('style');
+  }
+  if (element.localName === 'span' && !element.attributes.length) element.replaceWith(...element.childNodes);
+};
 // DA's live HTML carries editor-only markup: prose indexes, ProseMirror widgets and collaborators'
 // cursor and selection decorations. None of it is content, so it is dropped before anything reads it.
 const cleanLive = (doc) => {
   doc.querySelectorAll('.ProseMirror-yjs-cursor, .ProseMirror-trailingBreak, .ProseMirror-separator')
     .forEach((element) => element.remove());
-  doc.querySelectorAll('span.ProseMirror-yjs-selection').forEach((span) => span.replaceWith(...span.childNodes));
-  doc.querySelectorAll('.ProseMirror-yjs-selection').forEach((element) => {
-    element.removeAttribute('class');
-    element.removeAttribute('style');
-  });
+  doc.querySelectorAll(`.${SELECTION}`).forEach(clearSelection);
   doc.querySelectorAll('[data-prose-index]').forEach((element) => element.removeAttribute('data-prose-index'));
   return doc;
 };
