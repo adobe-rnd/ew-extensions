@@ -266,6 +266,9 @@ export class EditorSession {
     this.drafts = new Map();
     // Open link forms by field key: what the author is typing before it resolves to one stored value.
     this.forms = new Map();
+    // Replaced images whose alt text the author has not reviewed yet, by document and stored source. Keyed by
+    // document, so they outlive a document switch.
+    this.altReminders = new Map();
   }
 
   /** Closes every open form and drops the drafts that match. */
