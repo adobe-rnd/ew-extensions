@@ -7,9 +7,8 @@ shows its configured fields, variant, images, and repeating items.
 ![Block editor sidebar showing block fields and image controls](docs/example.png)
 
 Changes update the live canvas, including unsaved content, and use the editor's
-normal undo/redo, collaboration, and autosave. Field labels come from your block
-library, so authors see names such as **Title**, **Image**, and **Link** rather than
-the underlying block structure.
+normal undo/redo, collaboration, and autosave. Field labels come from a block
+model in the site's codebase, or from the existing block library metadata.
 
 ## Installation
 
@@ -24,7 +23,93 @@ Library sheet:
 | Block Inspector | https://main--ew-extensions--adobe-rnd.aem.live/tools/block-editor/block-editor.html | | | | |
 
 
-## Configs
+## Block models
+
+Add `/blocks/<block-name>/model.json` to the edited site's codebase to define a
+block's form without library field metadata. The extension requests the file
+from the site's code through DA's CORS-enabled preview proxy, using the SDK's
+branch (default `main`), not from the extension's origin or a shared block
+library. The file contains a non-empty array of models:
+
+```json
+[
+  {
+    "id": "hero",
+    "fields": [
+      { "component": "reference", "name": "img[src]", "label": "Image" },
+      { "component": "text", "name": "img[alt]", "label": "Alternative text" },
+      { "component": "text", "name": "h1", "label": "Title" }
+    ]
+  },
+  {
+    "id": "hero.compact",
+    "fields": [
+      { "component": "text", "name": "h1", "label": "Compact title" }
+    ]
+  }
+]
+```
+
+Model IDs identify the block's EDS classes, without a leading dot:
+`hero.compact` matches a `hero` block with the `compact` variant. IDs use lowercase
+letters, digits and hyphen-separated words; dots separate the block name from
+variant classes. IDs must be unique, and class tokens cannot repeat within an ID.
+Variant class order does not matter. The model whose variant classes all match
+and which has the most classes wins: `hero.compact.dark` wins over `hero.compact`
+for a `hero` with both variants. A base ID such as `hero` is the fallback for
+variants without a more specific model. Equally specific matches or no matching
+model produce an error, not a fallback to library fields.
+
+Each model defines its complete form; fields are not inherited from the base
+model. Changing the block's variant reselects the model from the cached file.
+Use the existing block switch action to open the library and choose a different
+block or variant; model selection adds no new variant control or model property.
+
+The file uses the Universal Editor model shape, but `name` is a selector rather
+than a property path. Selectors run within the selected **undecorated source
+block**, not the preview DOM. The root's children represent content rows, whose
+children represent cells. Table sources expose that same `div > div` structure;
+the block header is excluded. Use `:scope` to anchor structural selectors.
+
+The model is the complete form: only its fields appear, in model order.
+Unlisted content is preserved. Supported components are `text`, `textarea` and
+`reference` (image replacement only). Optional `valueType` must be `string`.
+`component`, `name` and `label` are required. Other field settings and rich text
+are not supported in this first version.
+
+Multi-item blocks still use the existing block library `editor` configuration
+(`block=<block-name>`, `property=multi`), not a new model setting. For these blocks,
+the same model fields are repeated for every content row. Selectors run within
+each row, so `:scope > div` selects its cells and `img[src]` selects that item's
+image. Each selector must match exactly one field within each item; an invalid
+field in one item does not disable fields in other items. The existing item
+previews, expand/collapse, reorder, delete and undo behavior is unchanged.
+**Add item** uses the existing library template's first content row and is
+disabled when no template is available. The model describes fields, not the
+HTML needed to create new items. Model files do not support UE `multi` containers,
+nested repeaters, or a mixture of fixed and repeated rows.
+
+Recognized terminal suffixes select an editable property:
+
+- `img[src]`: image replacement using the existing upload workflow.
+- `img[alt]`: alternative text, including images without an existing `alt`.
+- `a[href]`: link destination.
+- An element selector without a suffix: the existing text field's content,
+  including link text. Define link text and destination separately if both
+  should appear.
+
+Each selector must match exactly one supported source field. Invalid or
+ambiguous selectors, conflicting bindings, unsupported settings and unsafe
+mixed content disable only their affected fields and show diagnostics.
+Selectors cannot replace structural containers or enable arbitrary HTML edits.
+Existing stale-document, selection and read-only protections still apply.
+
+Use **Refresh model** to reload changes to the file. Only a missing file (404)
+uses the existing library-based form below; invalid files and fetch failures
+show an error rather than silently falling back. Loading a model does not
+persist defaults or change document content.
+
+## Library metadata fallback
 
 Blocks must be part of the site's configured **Blocks** library. The extension
 matches the selected block's name and variant to a library template, then uses
