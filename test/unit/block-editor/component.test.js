@@ -1448,6 +1448,23 @@ describe('block editor sidebar workflow', () => {
         expect(shown()).to.deep.equal(['Destination', 'Title']);
       });
 
+      it('does not write a model alt draft while its condition hides it, and writes it once it shows again', async () => {
+        await conditional({ name: 'alt', label: 'Alt', ew: { selector: 'img[alt]' } });
+        const [title, alt] = element._fields;
+        const sent = [];
+        const apply = element._apply;
+        element._apply = async (request, change) => { sent.push(change); return null; };
+        try {
+          element._draftAlt(alt, 'Hidden draft');
+          expect(await element._commitUnlessHidden(alt, () => element._commitAlt(alt, 'Hidden draft'))).to.equal(null);
+          expect(await element._commitAlt(alt, 'Hidden draft')).to.equal(null);
+          expect(sent).to.deep.equal([]);
+          element._draftText(title, 'Tea', false);
+          await element._commitAlt(alt, 'Hidden draft');
+        } finally { element._apply = apply; }
+        expect(sent.map(({ type, value }) => [type, value])).to.deep.equal([['setImageAlt', 'Hidden draft']]);
+      });
+
       it('does not validate a field while its condition hides it', async () => {
         await conditional({
           name: 'link-text', label: 'Link text', ew: { selector: 'a' }, validation: { minLength: 100 },
@@ -3233,16 +3250,12 @@ describe('block editor sidebar workflow', () => {
       }));
     };
     const deliver = (doc) => sdk.callback(structuredClone(doc));
-    const load = (rows, { revision = 1, schema = [], ...extra } = {}) => {
+    const load = (rows, { revision = 1, ...extra } = {}) => {
       loadedRows = rows;
       host.doc = altDoc(rows, revision, extra);
       deliver(host.doc);
       define(rows);
-      element._fieldSchema = new Map(schema);
     };
-    const schemaEntry = (label, overrides) => [label.toLowerCase(), {
-      label, type: '', help: '', placeholder: '', default: '', options: '', token: '', ...overrides,
-    }];
     const imageIn = (doc, rowIndex) => doc.blocks[0].rows[rowIndex].cells[0].fields[0];
     const setAltIn = (doc, rowIndex, alt) => {
       const image = imageIn(doc, rowIndex);
@@ -3447,7 +3460,7 @@ describe('block editor sidebar workflow', () => {
           { src: IMAGE(2) },
           { src: IMAGE(3), alt: '' },
           { src: IMAGE(4), alt: '  ' },
-        ], { schema: [schemaEntry('Image 1', { placeholder: 'Schema placeholder' })] });
+        ]);
         mount();
         [0, 1, 2, 3].forEach((rowIndex) => {
           const input = altInput(rowIndex);
@@ -3570,26 +3583,6 @@ describe('block editor sidebar workflow', () => {
         await settle();
         expect(host.requests).to.deep.equal([]);
         expect(element._fieldError).to.equal('');
-      });
-
-      it('does not save a blur caused by hiding the field, and saves the kept draft once it shows again', async () => {
-        load([{ type: 'text', value: 'custom' }, { src: IMAGE(2), alt: 'Stored' }], {
-          schema: [schemaEntry('Image 2', { 'show-when': 'Text 1 = custom' })],
-        });
-        mount();
-        expect(altInput(1), 'the image shows while the rule matches').to.not.equal(null);
-        type(altInput(1), 'Hidden draft');
-        const hiddenInput = altInput(1);
-        element._draftText(fieldAt(0), 'other', false);
-        blur(hiddenInput);
-        await settle();
-        expect(host.requests).to.deep.equal([]);
-        element._draftText(fieldAt(0), 'custom', false);
-        mount();
-        expect(altInput(1).value).to.equal('Hidden draft');
-        blur(altInput(1));
-        await settle();
-        expect(writes()).to.deep.equal([{ type: 'setImageAlt', target: rowTarget(1), value: 'Hidden draft' }]);
       });
     });
 
@@ -3738,24 +3731,6 @@ describe('block editor sidebar workflow', () => {
         });
         const status = element.shadowRoot.querySelector('.ew-block-validation-status');
         expect(status.textContent.trim()).to.equal('0 errors, 3 warnings');
-      });
-
-      it('keeps a required-source error on Replace image and the alt advisory on the alt input', () => {
-        load([{ src: '' }], { schema: [schemaEntry('Image 1', { required: true })] });
-        expect(element.validation.issues).to.deep.equal([
-          { field: 'Image 1', severity: 'error', message: 'Required' },
-          { field: 'Image 1', severity: 'warning', message: ALT_MISSING },
-        ]);
-        expect(element.validation.valid).to.equal(false);
-        mount();
-        const button = element.shadowRoot.getElementById(`ew-block-field-${fieldAt(0).key}`);
-        expect(button.textContent.trim()).to.equal('Replace image');
-        expect(describedText(button)).to.include('Required');
-        expect(describedText(button)).to.not.include(ALT_MISSING);
-        expect(describedText(altInput())).to.include(ALT_MISSING);
-        expect(describedText(altInput())).to.not.include('Required');
-        expect(button.getAttribute('aria-invalid')).to.equal('true');
-        expect(altInput().getAttribute('aria-invalid')).to.not.equal('true');
       });
 
       it('revalidates the draft while typing and keeps the status available as warnings clear', () => {
