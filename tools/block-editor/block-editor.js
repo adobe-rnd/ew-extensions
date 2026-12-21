@@ -16,7 +16,6 @@ import {
   resetBlockOptionsCache, isMultiBlock, getMultiBlockTemplateRow,
   getBlockFieldTemplate, getBlockVariantChoices,
 } from './library.js';
-import { labelKey, resolveFieldSchema } from './schema.js';
 
 const codeBase = new URL('.', import.meta.url).href.replace(/\/$/, '');
 await setConfig({ codeBase });
@@ -60,7 +59,6 @@ export class EwBlockProperties extends LitElement {
     _model: { state: true },
     _modelError: { state: true },
     _modelNotice: { state: true },
-    _fieldSchema: { state: true },
     _blockOptions: { state: true },
     _fieldError: { state: true },
     _fieldErrorCode: { state: true },
@@ -84,7 +82,6 @@ export class EwBlockProperties extends LitElement {
     this._model = null;
     this._modelError = '';
     this._modelNotice = '';
-    this._fieldSchema = new Map();
     this._blockOptions = null;
     this._fieldError = '';
     this._fieldErrorCode = '';
@@ -258,7 +255,7 @@ export class EwBlockProperties extends LitElement {
           .labelOverride=${field.values.some(({ value }) => value === field.value) ? '' : field.value}
           @focusin=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
           @change=${(e) => this._commitText(field, e.detail.value)}></nx-picker>`;
-    } else if (field.multiline || field.schema?.type === 'textarea') {
+    } else if (field.multiline) {
       control = html`
         <textarea id=${id} class="nx-input ew-block-textarea" rows="4" .value=${this._session.value(field, property)}
           placeholder=${placeholder || nothing} aria-describedby=${describedBy || nothing}
@@ -667,7 +664,6 @@ export class EwBlockProperties extends LitElement {
     if (!keep) {
       this._isMulti = false;
       this._fieldDefinitions = [];
-      this._fieldSchema = new Map();
       this._blockOptions = null;
       this._generateFieldsContext = null;
       this._model = null;
@@ -693,7 +689,7 @@ export class EwBlockProperties extends LitElement {
       }
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
       const model = loaded?.model ?? null;
-      const [multi, { ext, blocks, warnings = [], fields = [] }, options] = await Promise.all([
+      const [multi, { ext, blocks, warnings = [] }, options] = await Promise.all([
         isMultiBlock(org, site, name), loadBlockLibrary(org, site), loadBlockOptions(org, site),
       ]);
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
@@ -730,7 +726,6 @@ export class EwBlockProperties extends LitElement {
       };
       const definitions = buildBlockFieldDefinitions(match, { multi });
       this._fieldDefinitions = definitions;
-      this._fieldSchema = resolveFieldSchema(fields, name, variant);
       if (match && 'fields' in match.item) this._generateFieldsContext = null;
     } catch (error) {
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
@@ -866,15 +861,11 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         resolveBlockFields(block, definitions, { itemIndex })
       )).flat()
       : resolveBlockFields(block, definitions);
-    return fields.map((field) => {
-      const settings = this._fieldSchema.get(labelKey(field.label));
-      return {
-        ...field,
-        values: field.optionKey
-          ? options?.get(normalizeForSlashMenu(field.optionKey)) : undefined,
-        ...(settings ? { schema: settings } : {}),
-      };
-    });
+    return fields.map((field) => ({
+      ...field,
+      values: field.optionKey
+        ? options?.get(normalizeForSlashMenu(field.optionKey)) : undefined,
+    }));
   }
 
   _captureField(field) {

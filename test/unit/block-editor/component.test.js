@@ -1524,10 +1524,7 @@ describe('block editor sidebar workflow', () => {
       }
   });
 
-  const fieldsMetadata = (...rows) => `<div class="library-metadata"><div><div>fields</div><div><table>
-    <tr><td>Fields</td></tr>${rows.map((row) => `<tr><td>${row}</td></tr>`).join('')}</table></div></div></div>`;
-
-  describe('library field settings', () => {
+  describe('field settings rendering', () => {
     const entry = (label, overrides) => [label.toLowerCase(), {
       label, type: '', help: '', placeholder: '', default: '', ...overrides,
     }];
@@ -1548,52 +1545,16 @@ describe('block editor sidebar workflow', () => {
         rowCount: 1, cellCount: 1, fieldCount: specs.length,
       }));
       element._blockOptions = processBlockOptions([{ blocks: 'cards', key: 'Color', values: 'Red=red' }]);
-      element._fieldSchema = new Map(schema);
-      return element._fields.map((current) => ({ field: current, doc: renderDom(element._renderField(current)) }));
+      // Settings come from a model; the rendering only reads `field.schema`.
+      const settings = new Map(schema);
+      return element._fields.map((current) => {
+        const shown = settings.has(current.label.toLowerCase())
+          ? { ...current, schema: settings.get(current.label.toLowerCase()) } : current;
+        return { field: shown, doc: renderDom(element._renderField(shown)) };
+      });
     };
     const control = ({ field: current, doc }) => doc.getElementById(`ew-block-field-${current.key}`);
     const notes = ({ doc }) => [...doc.querySelectorAll('.ew-block-field-help')].map((note) => note.textContent);
-
-    it('resolves the fields sheet for the selected block and variant on load', async () => {
-      const { describeBlock } = await import('../../../tools/block-editor/document.js');
-      const originalFetch = window.fetch;
-      window.fetch = async (url) => (url.endsWith('.json') ? Response.json({
-        data: [{ name: 'content', path: `${window.location.origin}/fixture/content.html` }],
-        fields: { data: [
-          { Block: 'all', Field: 'Title', Help: 'Global help' },
-          { block: 'content', variant: 'alt', field: 'title', help: 'Alt help' },
-          { block: 'cards', field: 'Body', help: 'Wrong block' },
-        ] },
-      }) : new Response(`<main><div>
-        <div class="content"><div><div><p>Title</p><p>Body</p></div></div></div>${fieldsMetadata('<p>Title</p><p>Body</p>')}
-        <div class="content alt"><div><div><p>Title</p><p>Body</p></div></div></div>${fieldsMetadata('<p>Title</p><p>Body</p>')}
-      </div></main>`));
-      const actions = { ...sdk.actions, describeBlock: async (args) => describeBlock(args) };
-      library.configureLibrary(actions);
-      library.resetBlockLibraryCache();
-      element._hashState = { org: 'org', site: 'site' };
-      element._actions = actions;
-      const select = async (header) => {
-        const selected = describeBlock({
-          html: `<table><tr><td>${header}</td></tr><tr><td><p>Hello</p><p>World</p></td></tr></table>`,
-        });
-        sdk.callback({ ...snapshot(3), blocks: [selected], selectedBlock: selected.target });
-        await element._reloadLibrary();
-        return element._fields.map((current) => current.schema?.help);
-      };
-      try {
-        expect(await select('content')).to.deep.equal(['Global help', undefined]);
-        expect(await select('content (alt)')).to.deep.equal(['Alt help', undefined]);
-        library.resetBlockLibraryCache();
-        window.fetch = async () => { throw new Error('Library unavailable'); };
-        await element._loadFields();
-        expect(element._fieldSchema.size).to.equal(0);
-      } finally {
-        window.fetch = originalFetch;
-        library.configureLibrary(sdk.actions);
-        library.resetBlockLibraryCache();
-      }
-    });
 
     it('shows help and default as text notes that describe the control, without writing the default', () => {
       const payload = '<img src=x onerror=alert(1)>';
@@ -1616,17 +1577,6 @@ describe('block editor sidebar workflow', () => {
       const [, picker] = show([{ label: 'Title' }, { label: 'Color', value: 'red', optionKey: 'Color' }], [
         entry('Color', { placeholder: 'Choose a colour' })]);
       expect(control(picker).getAttribute('placeholder')).to.equal('Choose a colour');
-    });
-
-    it('widens text to a textarea for the textarea type but never narrows or replaces a control', () => {
-      const rendered = show([
-        { label: 'Wide', value: 'One line' },
-        { label: 'Multi', value: 'Line 1\nLine 2', multiline: true },
-        { label: 'Color', value: 'red', optionKey: 'Color' },
-        { label: 'Number', value: '12' },
-      ], [entry('Wide', { type: 'textarea' }), entry('Multi', { type: 'text' }), entry('Color', { type: 'textarea' })]);
-      expect(rendered.map((current) => control(current).localName))
-        .to.deep.equal(['textarea', 'textarea', 'nx-picker', 'input']);
     });
 
     it('renders list notes once below the list and shares them with each item', () => {
