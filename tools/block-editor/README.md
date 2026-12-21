@@ -131,8 +131,8 @@ and the block's last row cannot be removed. When the selector matches nothing,
 the field shows "Not on this page." and an **Add** button instead of an error.
 Add needs `ew.template`: the HTML to insert, exactly one element (for `"row"`, a
 `div` row of `div` cells). It cannot contain scripts, styles, embeds, forms or
-event handlers. Unlike the library form, a model never falls back to a library
-example for new content; without `ew.template`, Add is disabled and says why.
+event handlers. A model never falls back to a library example for new content;
+without `ew.template`, Add is disabled and says why.
 New content goes after the nearest earlier field that is on the page, or before
 the next one. In element mode it needs one of them; a new row with neither is
 appended. A nonempty `ew.default` is written into a new text field. Add and
@@ -246,17 +246,12 @@ example, a group on one library page can contain a block that has its own page
 elsewhere. The extension uses the first template whose fields metadata fits the
 selected block. If no template fits, it uses the first template that has fields
 metadata. If no template has fields metadata, it uses the first match.
-For non-repeating fits involving optional rows, ties first prefer coverage of
-more page rows, then the complete optional-aware template with more slots.
-Other ties keep library source order.
 
 The extension rechecks the match when the selected block's structure changes,
 even if its name, variant, and position stay the same. For repeating blocks,
 the first item's structure determines the match. Ordinary content edits preserve
-the match unless empty image spacers change field matching. With optional
-settings on a non-repeating selection, normalized two-cell key changes also
-recheck the candidates. Hidden `IGNORE` fields still participate in template
-compatibility checks.
+the match unless empty image spacers change field matching. Hidden `IGNORE`
+fields still participate in template compatibility checks.
 
 ### Using AI
 
