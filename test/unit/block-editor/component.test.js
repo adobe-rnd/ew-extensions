@@ -2515,10 +2515,10 @@ describe('block editor sidebar workflow', () => {
       // Settings and choices come from a model; rendering only reads `schema`, `values` and `optionDisplay`.
       const settings = new Map(schema);
       const decorate = (current) => {
-        const { options, ...rest } = settings.get(current.label.toLowerCase()) ?? {};
+        const { options, section, ...rest } = settings.get(current.label.toLowerCase()) ?? {};
         const withList = (entry) => (entry.type === 'text' && lists[options] ? { ...entry, ...lists[options] } : entry);
         return settings.has(current.label.toLowerCase()) ? {
-          ...withList(current), items: current.items?.map(withList), schema: rest,
+          ...withList(current), items: current.items?.map(withList), schema: rest, ...(section && { section }),
         } : current;
       };
       const base = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), '_fields').get;
@@ -2871,6 +2871,17 @@ describe('block editor sidebar workflow', () => {
     });
 
     describe('field sections', () => {
+      // A section as a model container or tab gives it to its fields.
+      const sec = (label, id = label.toLowerCase()) => ({ id, label, description: '', collapsible: true });
+      const content = sec('Content');
+      // Hides fields as a model condition would, so sections can be checked with hidden members.
+      const hideWhile = (isHidden) => {
+        element._projectFields = () => ({
+          fields: element._fields.map((current) => (isHidden(current) ? { ...current, hidden: true } : current)),
+          controllers: new Set(),
+          configured: true,
+        });
+      };
       // Top-level entries: a field label, or [summary, member labels] for a section.
       const layout = (root) => [...root.children].flatMap((node) => {
         if (node.matches('.ew-block-field-section')) {
@@ -2905,7 +2916,16 @@ describe('block editor sidebar workflow', () => {
           rowCount: 1, cellCount: 1, fieldCount: rows[0].length,
         }));
         element._blockOptions = processBlockOptions([]);
-        element._fieldSchema = new Map(schema);
+        const settings = new Map(schema);
+        const base = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), '_fields').get;
+        Object.defineProperty(element, '_fields', {
+          configurable: true,
+          get: () => base.call(element).map((current) => {
+            if (!settings.has(current.label.toLowerCase())) return current;
+            const { section, ...rest } = settings.get(current.label.toLowerCase());
+            return { ...current, schema: rest, ...(section && { section }) };
+          }),
+        });
         element._expandedItems = new Set(expanded);
       };
       const useUpdates = () => Object.defineProperty(element, 'updateComplete', {
@@ -2916,8 +2936,8 @@ describe('block editor sidebar workflow', () => {
       it('groups fields into open native disclosures at their first field, keeping metadata order', () => {
         const payload = '<img src=x onerror=alert(1)>';
         show(['Eyebrow', 'Note', 'Title', 'Alt', 'Footer', 'Body'].map((label) => ({ label })), [
-          entry('Eyebrow', { section: 'Main Content' }), entry('Title', { section: 'MAIN   content' }),
-          entry('Alt', { section: payload }), entry('Body', { section: 'main content' }),
+          entry('Eyebrow', { section: sec('Main Content', 'main') }), entry('Title', { section: sec('Main Content', 'main') }),
+          entry('Alt', { section: sec(payload, 'alt') }), entry('Body', { section: sec('Main Content', 'main') }),
         ]);
         const root = fieldList();
         expect(layout(root)).to.deep.equal([['Main Content', ['Eyebrow', 'Title', 'Body']], 'Note', [payload, ['Alt']], 'Footer']);
@@ -2933,7 +2953,7 @@ describe('block editor sidebar workflow', () => {
         delete Map.groupBy;
         try {
           show(['Title', 'Note', 'Body'].map((label) => ({ label })), [
-            entry('Title', { section: 'Content' }), entry('Body', { section: 'content' })]);
+            entry('Title', { section: content }), entry('Body', { section: content })]);
           expect(layout(fieldList())).to.deep.equal([['Content', ['Title', 'Body']], 'Note']);
         } finally {
           if (native) Object.defineProperty(Map, 'groupBy', native);
@@ -2941,19 +2961,21 @@ describe('block editor sidebar workflow', () => {
       });
 
       it('anchors and names a section by its first member while hidden, and omits a section whose fields are all hidden', () => {
-        const [type] = show(['Type', 'Details', 'Note', 'More', 'Expert'].map((label) => ({ label, value: '' })), [
-          entry('Details', { section: 'Extra Info', 'show-when': 'Type = custom' }),
-          entry('More', { section: 'extra  info' }),
-          entry('Expert', { section: 'Advanced', 'show-when': 'Type = custom' }),
+        show(['Type', 'Details', 'Note', 'More', 'Expert'].map((label) => ({ label, value: '' })), [
+          entry('Details', { section: sec('Extra Info') }),
+          entry('More', { section: sec('Extra Info') }),
+          entry('Expert', { section: sec('Advanced') }),
         ]);
+        let custom = false;
+        hideWhile((current) => !custom && ['Details', 'Expert'].includes(current.label));
         expect(layout(fieldList())).to.deep.equal(['Type', ['Extra Info', ['More']], 'Note']);
-        element._draftText(type.field, 'custom', false);
+        custom = true;
         expect(layout(fieldList())).to.deep.equal(['Type', ['Extra Info', ['Details', 'More']], 'Note', ['Advanced', ['Expert']]]);
       });
 
       it('groups each expanded repeating item separately and renders nothing for a collapsed one', () => {
         showItems([0, 1, 2].map(() => [{ label: 'Title' }, { label: 'Note' }, { label: 'Body' }]), [
-          entry('Title', { section: 'Content' }), entry('Body', { section: 'content' })], [0, 2]);
+          entry('Title', { section: content }), entry('Body', { section: content })], [0, 2]);
         const doc = renderDom(element._renderItems());
         const item = (index) => doc.getElementById(`ew-block-item-fields-${index}`);
         expect([0, 2].map((index) => layout(item(index)))).to.deep.equal([0, 2].map(() => [['Content', ['Title', 'Body']], 'Note']));
@@ -2963,8 +2985,8 @@ describe('block editor sidebar workflow', () => {
       });
 
       it('renders the legacy flat list, hidden slots included, when no section is configured', () => {
-        show([{ label: 'Type', value: 'std' }, { label: 'Details' }, { label: 'Note' }], [
-          entry('Details', { 'show-when': 'Type = custom', help: 'Help' })]);
+        show([{ label: 'Type', value: 'std' }, { label: 'Details' }, { label: 'Note' }], [entry('Details', { help: 'Help' })]);
+        hideWhile((current) => current.label === 'Details');
         const { fields, configured } = element._projectFields();
         const list = element._renderFieldList(fields, configured);
         expect(list).to.be.an('array').with.length(3);
@@ -2981,7 +3003,7 @@ describe('block editor sidebar workflow', () => {
       describe('open state', () => {
         it('remembers a close per block and section across an immediate switch, in memory only', async () => {
           const specs = [{ label: 'Title' }, { label: 'Body' }];
-          const schema = [entry('Title', { section: 'Content' }), entry('Body', { section: 'Media' })];
+          const schema = [entry('Title', { section: content }), entry('Body', { section: sec('Media') })];
           show(specs, schema);
           const stored = [localStorage.length, sessionStorage.length];
           mountSidebar(element);
@@ -3032,8 +3054,9 @@ describe('block editor sidebar workflow', () => {
         });
 
         it('keeps a close through an unrelated update before its toggle event, and through removal and return', async () => {
-          const [type] = show([{ label: 'Type', value: 'on' }, { label: 'Title' }], [
-            entry('Title', { section: 'Content', 'show-when': 'Type is set' })]);
+          show([{ label: 'Type', value: 'on' }, { label: 'Title' }], [entry('Title', { section: content })]);
+          let removed = false;
+          hideWhile((current) => removed && current.label === 'Title');
           mountSidebar(element);
           const [section] = sectionsOf(element);
           const closing = activate(section);
@@ -3046,10 +3069,10 @@ describe('block editor sidebar workflow', () => {
           await closing;
           patchSidebar(element);
           expect(section.open).to.equal(false);
-          element._draftText(type.field, '', false);
+          removed = true;
           mountSidebar(element);
           expect(sectionsOf(element)).to.deep.equal([]);
-          element._draftText(type.field, 'back', false);
+          removed = false;
           mountSidebar(element);
           const [returned] = sectionsOf(element);
           expect(returned.open).to.equal(false);
@@ -3057,7 +3080,7 @@ describe('block editor sidebar workflow', () => {
         });
 
         it('keeps sibling items in step without one sibling undoing the other', async () => {
-          showItems([[{ label: 'Title' }], [{ label: 'Title' }]], [entry('Title', { section: 'Content' })]);
+          showItems([[{ label: 'Title' }], [{ label: 'Title' }]], [entry('Title', { section: content })]);
           mountSidebar(element);
           const [first, second] = sectionsOf(element);
           expect(opened()).to.deep.equal([true, true]);
@@ -3074,7 +3097,7 @@ describe('block editor sidebar workflow', () => {
         });
 
         it('shares state across reordered equivalent variant tokens and keeps distinct variants apart', async () => {
-          show([{ label: 'Title' }], [entry('Title', { section: 'Content' })]);
+          show([{ label: 'Title' }], [entry('Title', { section: content })]);
           element._variant = 'dark, wide';
           mountSidebar(element);
           const [section] = sectionsOf(element);
@@ -3111,7 +3134,7 @@ describe('block editor sidebar workflow', () => {
         };
 
         it('opens a collapsed section before focusing its control from the summary', async () => {
-          show([{ label: 'Title' }, { label: 'Note' }], [entry('Title', { section: 'Content', required: true })]);
+          show([{ label: 'Title' }, { label: 'Note' }], [entry('Title', { section: content, required: true })]);
           useUpdates();
           mountSidebar(element);
           await activate(sectionsOf(element)[0]);
@@ -3130,7 +3153,7 @@ describe('block editor sidebar workflow', () => {
           showItems([
             [{ label: 'Title', value: 'Hi' }, { label: 'Links', type: 'list', items: [{ value: 'ok' }, { value: 'long' }] }],
             [{ label: 'Title', value: '' }, { label: 'Links', type: 'list', items: [{ value: 'ok' }] }],
-          ], [entry('Title', { section: 'Content', required: true }), entry('Links', { section: 'content', max: '3' })], [0]);
+          ], [entry('Title', { section: content, required: true }), entry('Links', { section: content, max: '3' })], [0]);
           useUpdates();
           mountSidebar(element);
           await activate(sectionsOf(element)[0]);
@@ -3148,7 +3171,7 @@ describe('block editor sidebar workflow', () => {
         });
 
         it('neither opens the section nor focuses a control the existing guards refuse', async () => {
-          show([{ label: 'Title' }], [entry('Title', { section: 'Content', required: true })]);
+          show([{ label: 'Title' }], [entry('Title', { section: content, required: true })]);
           useUpdates();
           mountSidebar(element);
           await activate(sectionsOf(element)[0]);
@@ -3163,36 +3186,6 @@ describe('block editor sidebar workflow', () => {
         });
       });
 
-      it('documents the section column, its behaviour and validation navigation in the README', async () => {
-        const readme = await (await fetch('/tools/block-editor/README.md')).text();
-        const start = readme.indexOf('### Field settings');
-        const settingsDoc = readme.slice(start, readme.indexOf('\n### ', start + 1));
-        const lines = settingsDoc.split('\n');
-        const first = lines.findIndex((line) => line.startsWith('|'));
-        const last = lines.findIndex((line, index) => index > first && !line.startsWith('|'));
-        const rows = lines.slice(first, last).map((line) => line.split('|').slice(1, -1).map((cell) => cell.trim()));
-        const column = rows[0].indexOf('section');
-        expect(column, 'section column in the main fields-sheet table').to.be.above(-1);
-        expect(rows.map((row) => row.length)).to.deep.equal(rows.map(() => rows[0].length));
-        expect(rows.slice(2).some((row) => row[column])).to.equal(true);
-        const bullet = settingsDoc.match(/^- `section`[\s\S]*?(?=\n- `|\n\n(?! ))/m)?.[0] ?? '';
-        const sentences = (text) => text.replace(/\s+/g, ' ').split(/(?<=[.;])\s/);
-        const says = (text, ...terms) => sentences(text).some((sentence) => terms.every((term) => term.test(sentence)));
-        const claims = (text, terms, unless) => sentences(text)
-          .some((sentence) => terms.every((term) => term.test(sentence)) && !unless.test(sentence));
-        expect(says(bullet, /\b(open|expanded)\b/i, /\b(default|start|starts|begin|begins|initially)\b/i),
-          'sections start open/expanded by default').to.equal(true);
-        expect(claims(bullet, [/\b(start|starts|begin|begins|default|initially)\b/i, /\b(closed|collapsed)\b/i],
-          /\b(open|expanded)\b/i), 'does not say sections start closed').to.equal(false);
-        expect(says(bullet, /\bblank\b/i, /\binherit/i), 'a blank cell inherits').to.equal(true);
-        expect(claims(bullet, [/\bblank\b/i, /\b(clears?|removes?|resets?|unsets?)\b/i], /\b(never|not|without)\b|n't\b/i),
-          'does not say blank clears').to.equal(false);
-        const inline = settingsDoc.match(/\*\*Inline messages and summary\.\*\*[\s\S]*?(?=\n\n)/)?.[0] ?? '';
-        expect(says(inline, /\bopen(s|ed|ing)?\b|\bexpand(s|ed|ing)?\b/i, /\bsection/i),
-          'validation navigation opens the section').to.equal(true);
-        expect(says(inline, /\bsection/i, /\b(does not|doesn't|won't|will not|never)\s+(open|expand)/i),
-          'does not say navigation leaves the section closed').to.equal(false);
-      });
     });
   });
 
@@ -3619,9 +3612,9 @@ describe('block editor sidebar workflow', () => {
       });
 
       it('keeps the mounted editor and its unsaved draft while its section is collapsed and reopened', async () => {
-        element._fieldSchema = new Map([['body', {
-          label: 'Body', type: '', help: '', placeholder: '', default: '', options: '', token: '', section: 'Text',
-        }]]);
+        element._model = {
+          ...richModel, fields: [{ component: 'container', name: 'text', label: 'Text', collapsible: true, fields: richModel.fields }],
+        };
         element._richChange(richKey, typed);
         const saved = draft();
         mountSidebar(element);
