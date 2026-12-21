@@ -2324,18 +2324,20 @@ describe('block editor sidebar workflow', () => {
       const originalFetch = window.fetch;
       const originalLibrary = config.library;
       const libraryIndex = 'https://library.test/library.json';
-      const settings = `https://${config.ref}--site--org.preview.da.live/tools/block-editor/settings.json`;
+      const codeOrigin = 'https://main--site--org.preview.da.live';
+      const settings = `${codeOrigin}/tools/block-editor/settings.json`;
       config.library = libraryIndex;
       let reply;
       const fetched = [];
       window.fetch = async (url) => {
         fetched.push(url);
         if (url === settings) return reply;
+        if (String(url).endsWith('/model.json')) return new Response('', { status: 404 });
         return url === libraryIndex ? Response.json({ data: [{ name: 'content', path: 'https://library.test/content' }] })
           : new Response(`<main><div>
           <div class="content"><div><div><p>Title</p></div></div></div>${fieldsMetadata('<p>Title</p>')}</div></main>`);
       };
-      const actions = { ...sdk.actions, describeBlock: async (args) => describeBlock(args) };
+      const actions = { ...sdk.actions, codeOrigin, describeBlock: async (args) => describeBlock(args) };
       library.configureLibrary(actions);
       element._hashState = { org: 'org', site: 'site' };
       element._actions = actions;
