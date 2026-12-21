@@ -154,17 +154,19 @@ persist defaults or change document content.
 Site-specific editor settings live in the site's code, not in the editor or in
 DA sheets. A developer adds `tools/block-editor/settings.json` to the site's code
 repository, the same way `tools/sidekick/config.json` configures Sidekick. The
-editor reads it from the site's code origin for the current organization and
-site, `https://<ref>--<site>--<org>.aem.live` (`ref` is `main` unless the
-extension URL sets `ref`). With `ref=local`, it reads it from the `live` origin,
-which must be `https`; a local `http` server gets no settings file.
+editor reads it from the site's code through DA's CORS-enabled preview proxy,
+the same origin block models come from:
+`https://<ref>--<site>--<org>.preview.da.live/tools/block-editor/settings.json`
+(`ref` is `main` unless the extension URL sets `ref`; with `ref=local` it reads
+`main`, as models do). It is not read from `aem.live`: that origin sends no
+`Access-Control-Allow-Origin` header, so the browser blocks the request from the
+extension's origin. The preview proxy allows the extension's origin, so the site
+needs no CORS header configuration.
 
 The file is fetched without DA authentication, once per URL, when a block with a
 model is selected. It is fetched again only after the library reloads. A missing
-file (404), or a request the browser blocks (no CORS headers, or a network
-failure), means the site has no settings. The extension runs on a different
-origin from the site, so the site must send `Access-Control-Allow-Origin` for
-`/tools/block-editor/settings.json`.
+file (404), or a request the browser blocks (a network failure, or a proxy that
+does not allow the extension's origin), means the site has no settings.
 
 The file is a JSON object. `options` holds named option lists for `ew.options`;
 each list uses the same `{ "name": "Label", "value": "stored" }` pairs as inline

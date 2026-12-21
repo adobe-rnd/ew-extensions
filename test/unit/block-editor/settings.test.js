@@ -2,7 +2,7 @@ import { expect } from '@esm-bundle/chai';
 import { namedOptions, parseOptionList } from '../../../tools/block-editor/settings.js';
 
 describe('block editor settings: named option lists', () => {
-  const href = 'https://main--site--org.aem.live/tools/block-editor/settings.json';
+  const href = 'https://main--site--org.preview.da.live/tools/block-editor/settings.json';
   const at = `Block Editor settings: ${href}`;
   const icons = [{ name: 'Checkmark', value: ' :checkmark: ' }, { name: '', value: ':magnifying-glass:' }];
 

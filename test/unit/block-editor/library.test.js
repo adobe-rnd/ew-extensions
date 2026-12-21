@@ -410,14 +410,13 @@ describe('block editor settings file', () => {
     resetBlockLibraryCache();
   });
 
-  it('finds the settings file at a fixed path on the site code origin, over https only', () => {
+  it('finds the settings file on DA\'s CORS-enabled preview proxy, not aem.live, reading main for a local ref', () => {
     const path = '/tools/block-editor/settings.json';
     expect(siteSettingsUrl('org', 'site', { ref: 'main', live: 'https://da.live' }))
-      .to.equal(`https://main--site--org.aem.live${path}`);
-    expect(siteSettingsUrl('org', 'site', { ref: 'feature-1' })).to.equal(`https://feature-1--site--org.aem.live${path}`);
-    expect(siteSettingsUrl('org', 'site', { ref: 'local', live: 'https://local.test:3000' }))
-      .to.equal(`https://local.test:3000${path}`);
-    expect(siteSettingsUrl('org', 'site', { ref: 'local', live: 'http://localhost:3000' })).to.equal('');
+      .to.equal(`https://main--site--org.preview.da.live${path}`);
+    expect(siteSettingsUrl('org', 'site', { ref: 'feature-1' })).to.equal(`https://feature-1--site--org.preview.da.live${path}`);
+    expect(siteSettingsUrl('org', 'site', { ref: 'local', live: 'http://localhost:3000' }))
+      .to.equal(`https://main--site--org.preview.da.live${path}`);
     ['x.evil.test/', 'a@b', 'a/b', '', undefined].forEach((ref) => {
       expect(siteSettingsUrl('org', 'site', { ref }), String(ref)).to.equal('');
       expect(siteSettingsUrl(ref, 'site', { ref: 'main' }), String(ref)).to.equal('');
