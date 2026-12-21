@@ -5,6 +5,42 @@ import {
 import { EditorSession } from '../../../tools/block-editor/fields.js';
 import { configureLibrary, loadBlockLibrary, resetBlockLibraryCache } from '../../../tools/block-editor/library.js';
 
+describe('block editor icons', () => {
+  it('reads DA icon spans as their :name: text and writes them back as text', async () => {
+    const tout = (icon, title) => `<div><p>${icon}</p><h6>${title}</h6><p>Body ${title}</p></div>`;
+    let live = `<main><div><div class="touts"><div>${tout('<span class="icon icon-video"></span>', 'One')}${tout('<span class="icon icon-shield"></span>', 'Two')}</div></div></div></main>`;
+    const sent = [];
+    const sendHTML = async (html, options) => {
+      sent.push(html);
+      live = `<main><div>${html}</div></main>`;
+      return { ok: true, html: live, selection: { blockIndex: options.expected.blockIndex }, editable: true };
+    };
+    let snapshot;
+    const actions = createDocumentActions({ project: { org: 'org', repo: 'site', path: '/page' }, capabilities: { sendHTMLReplace: 1 }, actions: { sendHTML } }, { onSnapshot: (next) => { snapshot = next; } });
+    actions.receiveLiveDocument({ html: live, selection: { blockIndex: 0 }, editable: true });
+    const [icon, title] = resolveModelFields(snapshot, {
+      id: 'touts',
+      ew: { version: 1 },
+      fields: [
+        { component: 'text', name: 'icon', label: 'Icon', ew: { selector: 'div:nth-child(1) > p:first-child' } },
+        { component: 'text', name: 'title', label: 'Title', ew: { selector: 'div:nth-child(1) > h6' } },
+      ],
+    });
+    expect(icon.error).to.not.be.ok;
+    expect(icon.value).to.equal(':video:');
+    const { documentId, revision, liveBlockSignature } = snapshot;
+    await actions.applyChanges({
+      documentId, revision, liveBlockSignature, changes: [{ type: 'setText', target: icon.target, value: ':repeat:' }],
+    });
+    actions.dispose();
+    expect(title.value).to.equal('One');
+    expect(sent).to.have.length(1);
+    expect(sent[0]).to.include('<p>:repeat:</p><h6>One</h6>');
+    expect(sent[0]).to.include('<p>:shield:</p><h6>Two</h6>');
+    expect(sent[0]).not.to.include('icon-');
+  });
+});
+
 describe('block editor live HTML replacement adapter', () => {
   const original = `<main><div><p>Keep outside content</p><div class="cards compact">
     <div><div><h3>Unique title</h3><p><a href="/old">Link label</a></p><ul><li>One</li><li>Two</li></ul><picture><img src="/media.png"></picture></div></div>

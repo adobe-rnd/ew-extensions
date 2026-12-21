@@ -2,7 +2,19 @@ import { normalizeBlockName } from './fields.js';
 import { getBlockTableHtml } from './library.js';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
-const parse = (html) => new DOMParser().parseFromString(html, 'text/html');
+// DA's live HTML shows the `:name:` text it stores as an empty `span.icon.icon-name`. Read it back as that text so
+// selects match their options and a write keeps the icon instead of dropping the span.
+const restoreIcons = (doc) => {
+  doc.querySelectorAll('span.icon').forEach((span) => {
+    const [, name] = span.className.match(/^icon icon-(#?[a-z_-]+[a-z\d]*)$/i) ?? [];
+    if (!name || span.childNodes.length || span.attributes.length > 1) return;
+    const parent = span.parentNode;
+    span.replaceWith(`:${name}:`);
+    parent.normalize();
+  });
+  return doc;
+};
+const parse = (html) => restoreIcons(new DOMParser().parseFromString(html, 'text/html'));
 const text = (value) => value.replace(/\s+/g, ' ').trim();
 const targetFor = (index, extra = {}) => ({ attribute: 'source-block', index, ...extra });
 const sourceRows = new WeakMap();
