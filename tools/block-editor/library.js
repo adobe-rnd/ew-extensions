@@ -87,9 +87,11 @@ export function parseVariants(source, path) {
   });
 }
 
+// DA and Helix 6 source APIs need authentication; public AEM hosts do not allow Authorization in CORS.
+const AUTHENTICATED_ORIGINS = ['https://content.da.live', 'https://api.aem.live'];
+
 function fetchLibraryResource(url) {
-  // DA content needs authentication; public AEM hosts do not allow Authorization in CORS.
-  return new URL(url, window.location.href).origin === 'https://content.da.live'
+  return AUTHENTICATED_ORIGINS.includes(new URL(url, window.location.href).origin)
     ? dependencies.daFetch(url, { noRedirect: true })
     : fetch(url);
 }
@@ -102,7 +104,10 @@ async function fetchJson(url) {
 
 async function getBlockVariants(path) {
   const hosted = ['hlx.page', 'hlx.live', 'aem.page', 'aem.live'].some((suffix) => {
-    try { return new URL(path).hostname.endsWith(suffix); } catch { return false; }
+    try {
+      const { hostname } = new URL(path);
+      return hostname !== 'api.aem.live' && hostname.endsWith(suffix);
+    } catch { return false; }
   });
   const response = await fetchLibraryResource(`${path}${hosted ? '.plain.html' : ''}`);
   if (!response.ok) throw new Error(`Unable to load block template ${path}: ${response.status}`);
