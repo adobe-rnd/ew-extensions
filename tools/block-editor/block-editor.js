@@ -9,13 +9,14 @@ import { createImagePreviews } from './image-preview.js';
 import { loadBlockModel, resetBlockModelCache } from './models.js';
 import {
   normalizeBlockName, buildBlockFieldDefinitions, resolveBlockFields,
-  processBlockOptions, resolveFieldOptions, sameTarget, blockFieldStructure, EditorSession,
+  processBlockOptions, normalizeForSlashMenu, sameTarget, blockFieldStructure, EditorSession,
 } from './fields.js';
 import {
   configureLibrary, loadBlockLibrary, loadBlockOptions, resetBlockLibraryCache,
   resetBlockOptionsCache, isMultiBlock, getMultiBlockTemplateRow,
   getBlockFieldTemplate, getBlockVariantChoices,
 } from './library.js';
+import { loadSettings, namedOptions } from './settings.js';
 
 const codeBase = new URL('.', import.meta.url).href.replace(/\/$/, '');
 await setConfig({ codeBase });
@@ -65,6 +66,7 @@ export class EwBlockProperties extends LitElement {
     _modelError: { state: true },
     _modelNotice: { state: true },
     _blockOptions: { state: true },
+    _siteSettings: { state: true },
     _fieldError: { state: true },
     _fieldErrorCode: { state: true },
     _libraryError: { state: true },
@@ -88,6 +90,7 @@ export class EwBlockProperties extends LitElement {
     this._modelError = '';
     this._modelNotice = '';
     this._blockOptions = null;
+    this._siteSettings = null;
     this._fieldError = '';
     this._fieldErrorCode = '';
     this._fieldErrorGeneration = 0;
@@ -709,7 +712,8 @@ export class EwBlockProperties extends LitElement {
       this._isMulti = false;
       this._fieldDefinitions = [];
       this._blockOptions = null;
-        this._generateFieldsContext = null;
+      this._siteSettings = null;
+      this._generateFieldsContext = null;
       this._model = null;
       this._modelError = '';
       this._modelNotice = '';
@@ -733,18 +737,21 @@ export class EwBlockProperties extends LitElement {
       }
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
       const model = loaded?.model ?? null;
-      const [multi, { ext, blocks, warnings = [] }, options] = await Promise.all([
+      // Only model fields name option lists in the site's settings file.
+      const [multi, { ext, blocks, warnings = [] }, options, settings] = await Promise.all([
         isMultiBlock(org, site, name), loadBlockLibrary(org, site), loadBlockOptions(org, site),
+        model ? loadSettings(org, site) : null,
       ]);
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
       this._model = model;
       this._modelError = '';
       this._modelNotice = loaded?.notice ?? '';
       this._isMulti = multi;
-      this._blockOptions = processBlockOptions(options);
+      this._siteSettings = settings;
       if (model) {
         this._fieldDefinitions = [];
         this._generateFieldsContext = null;
+        this._blockOptions = null;
       }
       const match = model && !multi ? null : await getBlockFieldTemplate(blocks, name, variant, this._actions, {
         block: this._itemTable, multi,
@@ -754,6 +761,7 @@ export class EwBlockProperties extends LitElement {
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
       this._multiTemplateRow = row;
       if (model) return;
+      this._blockOptions = processBlockOptions(options);
       if (!match && warnings.some((warning) => (
         normalizeBlockName(warning.name) === normalizeBlockName(name)
       ))) throw new Error(`The template for ${name} is unavailable. Retry loading the library.`);
@@ -893,16 +901,15 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   get _fields() {
-    const options = this._blockOptions?.get(this._name);
     if (this._model) {
       return resolveModelFields(this._session.snapshot, this._model, { multi: this._isMulti })
         .map((field) => {
           if (!field.optionsKey || field.readOnly) return field;
-          const { values } = resolveFieldOptions(options, { binding: field.optionsKey });
-          const error = `Option list not found in the options sheet: ${field.optionsKey}`;
+          const { values, error } = namedOptions(this._siteSettings, field.optionsKey);
           return values ? { ...field, values } : { ...field, readOnly: true, error };
         });
     }
+    const options = this._blockOptions?.get(this._name);
     const block = this._itemTable;
     const definitions = this._fieldDefinitions ?? [];
     const fields = this._isMulti
@@ -910,9 +917,11 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         resolveBlockFields(block, definitions, { itemIndex })
       )).flat()
       : resolveBlockFields(block, definitions);
-    const withOptions = (entry) => (entry.type === 'text'
-      ? { ...entry, ...resolveFieldOptions(options, { optionKey: entry.optionKey }) } : entry);
-    return fields.map((field) => ({ ...withOptions(field), items: field.items?.map(withOptions) }));
+    return fields.map((field) => ({
+      ...field,
+      values: field.optionKey
+        ? options?.get(normalizeForSlashMenu(field.optionKey)) : undefined,
+    }));
   }
 
   _captureField(field) {

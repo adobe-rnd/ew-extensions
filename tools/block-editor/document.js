@@ -1,5 +1,6 @@
 import { normalizeBlockName } from './fields.js';
 import { getBlockTableHtml } from './library.js';
+import { parseOptionList } from './settings.js';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 // DA's live HTML shows the `:name:` text it stores as an empty `span.icon.icon-name`. Read it back as that text so
@@ -181,7 +182,7 @@ function modelFieldSchema(definition) {
   };
 }
 
-// UE `options` lists choices inline; `ew.options` names a list in the library options sheet instead.
+// UE `options` lists choices inline; `ew.options` names a list under `options` in the site's settings file instead.
 function modelFieldOptions(definition) {
   const { options } = definition;
   const key = definition.ew?.options;
@@ -198,17 +199,9 @@ function modelFieldOptions(definition) {
     return typeof key === 'string' && key.trim()
       ? { optionsKey: key.trim(), optionDisplay } : { error: 'Model ew.options must name an option list.' };
   }
-  const values = Array.isArray(options) ? options.map((option) => {
-    if (typeof option?.name !== 'string' || typeof option.value !== 'string') return null;
-    const value = option.value.trim();
-    return value ? { title: option.name.trim() || value, value } : null;
-  }) : [];
-  if (!values.length || values.includes(null)) {
-    return { error: 'Model options must be a non-empty list of { name, value } text pairs.' };
-  }
-  if (new Set(values.map(({ value }) => value)).size !== values.length) {
-    return { error: 'Model option values must be unique.' };
-  }
+  const { values, error } = parseOptionList(options);
+  if (error === 'unique') return { error: 'Model option values must be unique.' };
+  if (error) return { error: 'Model options must be a non-empty list of { name, value } text pairs.' };
   return { values, optionDisplay };
 }
 

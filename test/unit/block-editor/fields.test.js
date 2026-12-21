@@ -1,7 +1,7 @@
 import { expect } from '@esm-bundle/chai';
 import {
   buildBlockFieldDefinitions, resolveBlockFields, matchFieldCount, isMultiBlockConfigured,
-  processBlockOptions, EditorSession, sameTarget, blockFieldStructure, resolveFieldOptions,
+  processBlockOptions, EditorSession, sameTarget, blockFieldStructure,
 } from '../../../tools/block-editor/fields.js';
 
 const blockTarget = { attribute: 'data-block-index', index: 10 };
@@ -415,50 +415,18 @@ describe('revision-bound draft lifecycle', () => {
   });
 });
 
-describe('option lists for any field', () => {
+describe('options sheet parsing', () => {
   const choice = (title, value = title) => ({ title, value });
-  const pick = (data, request) => resolveFieldOptions(processBlockOptions(data).get('Cards'), request);
 
   it('parses choices, skipping empty ones and rows with none so they never mask a usable list', () => {
     const options = processBlockOptions([
-      { blocks: 'all', key: 'Size', values: 'S=s', type: 'radio' },
+      { blocks: 'all', key: 'Size', values: 'S=s' },
       { blocks: ' cards ', key: ' Color ', values: '  Red = r | | =xl |  Only= | = | Ratio=16=9' },
       { blocks: 'cards', key: 'Size', values: ' | = |' },
       { blocks: 'cards', key: 'Color', values: ' | ' },
       null,
     ]).get('cards');
     expect(options.get('color')).to.deep.equal([choice('Red', 'r'), choice('xl'), choice('Only'), choice('Ratio', '16=9')]);
-    expect(resolveFieldOptions(options, { binding: 'Size' })).to.deep.equal({ values: [choice('S', 's')], optionDisplay: 'radio' });
-  });
-
-  it('takes values and display from the same winning row', () => {
-    const rows = [
-      { blocks: 'all', key: 'Size', values: 'A=a', type: 'radio' },
-      { blocks: 'cards', key: 'Size', values: 'B=b', type: ' RADIO ' },
-    ];
-    expect(pick(rows, { binding: 'size' })).to.deep.equal({ values: [choice('B', 'b')], optionDisplay: 'radio' });
-    expect(pick([...rows, { blocks: 'cards', key: 'Size', values: 'C=c', type: 'radios' }], { binding: 'size' }))
-      .to.deep.equal({ values: [choice('C', 'c')], optionDisplay: 'select' });
-  });
-
-  it('binds by normalized key ahead of the 2-cell key and falls back when the binding has no choices', () => {
-    const rows = [
-      { blocks: 'cards', key: 'Shirt Size', values: 'S=s' },
-      { blocks: 'cards', key: 'Color', values: 'Red=red', type: 'radio' },
-    ];
-    const cases = [
-      [{ binding: ' shirt  SIZE ', optionKey: 'Color' }, 's', 'select'],
-      [{ binding: 'shirt-size', type: 'radio' }, 's', 'radio'],
-      [{ binding: ' ', optionKey: 'Color', type: 'select' }, 'red', 'select'],
-      [{ binding: 'Nope', optionKey: 'Color', type: 'select' }, 'red', 'radio'],
-    ];
-    cases.forEach(([request, value, optionDisplay]) => {
-      const { values, optionDisplay: display } = pick(rows, request);
-      expect([values[0].value, display], JSON.stringify(request)).to.deep.equal([value, optionDisplay]);
-    });
-    const none = { values: undefined, optionDisplay: '' };
-    expect(pick(rows, { binding: 'Nope' })).to.deep.equal(none);
-    expect(resolveFieldOptions(undefined, { optionKey: 'Color' })).to.deep.equal(none);
-    expect(resolveFieldOptions(new Map([['color', []]]), { optionKey: 'Color' })).to.deep.equal(none);
+    expect(options.get('size')).to.deep.equal([choice('S', 's')]);
   });
 });

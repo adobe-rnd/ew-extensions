@@ -938,6 +938,7 @@ describe('block editor sidebar workflow', () => {
     let modelFetch;
     let index;
     let template;
+    let settings;
     const model = [{
       id: 'hero',
       ew: { version: 1 },
@@ -955,10 +956,12 @@ describe('block editor sidebar workflow', () => {
       response = () => Response.json(model);
       index = { data: [] };
       template = '';
+      settings = () => new Response('', { status: 404 });
       modelFetch = window.fetch;
       window.fetch = async (url, options) => {
         requests.push(String(url));
         if (String(url).endsWith('/model.json')) return response();
+        if (String(url).endsWith('/tools/block-editor/settings.json')) return settings();
         if (String(url).endsWith('/fixture/library.json')) return Response.json(index);
         if (String(url).endsWith('/fixture/model-cards.html')) return new Response(template);
         return modelFetch(url, options);
@@ -979,9 +982,8 @@ describe('block editor sidebar workflow', () => {
       await element._reloadLibrary();
     };
 
-    it('renders model choices inline or from the options sheet and disables a missing list', async () => {
-      index = { data: [], options: { data: [{ blocks: 'hero', key: 'Tones', values: 'Warm=warm|Cool=cool' }] } };
-      library.resetBlockOptionsCache();
+    it('renders model choices inline or from a named list in the settings file', async () => {
+      settings = () => Response.json({ options: { tones: [{ name: 'Warm', value: 'warm' }, { name: 'Cool', value: 'cool' }] } });
       response = () => Response.json([{
         ...model[0],
         fields: [
@@ -1002,12 +1004,40 @@ describe('block editor sidebar workflow', () => {
       expect([...radios].map((radio) => radio.textContent.trim())).to.deep.equal(['Warm', 'Cool']);
       expect(link.values.map(({ value }) => value)).to.deep.equal(['warm', 'cool']);
       expect(link.readOnly).to.equal(false);
+      expect(requests.filter((url) => url.endsWith('/settings.json'))).to.deep.equal([library.siteSettingsUrl('org', 'site')]);
+    });
+
+    it('disables only a field whose named list is unknown, invalid or unavailable, naming the file and list', async () => {
+      const file = library.siteSettingsUrl('org', 'site');
       response = () => Response.json([{
-        ...model[0], fields: [{ component: 'select', name: 'title', label: 'Title', ew: { selector: 'h1', options: 'Missing' } }],
+        ...model[0],
+        fields: [
+          { component: 'select', name: 'title', label: 'Title', ew: { selector: 'h1', options: 'tones' } },
+          { component: 'text', name: 'link-text', label: 'Link text', ew: { selector: 'a' } },
+        ],
       }]);
-      resetBlockModelCache();
-      await selectHero();
-      expect(element._fields[0]).to.include({ readOnly: true, error: 'Option list not found in the options sheet: Missing' });
+      const errorFor = async (serve) => {
+        settings = serve;
+        library.resetBlockLibraryCache();
+        resetBlockModelCache();
+        await selectHero();
+        const [title, link] = element._fields;
+        expect(link.readOnly).to.equal(false);
+        expect(title.readOnly).to.equal(true);
+        return title.error;
+      };
+      expect(await errorFor(() => Response.json({ options: { other: [{ name: 'A', value: 'a' }] } })))
+        .to.equal(`Block Editor settings: ${file} has no option list "tones".`);
+      expect(await errorFor(() => new Response('', { status: 404 })))
+        .to.equal(`Block Editor settings: ${file} has no option list "tones".`);
+      expect(await errorFor(() => Response.json({ options: { tones: [{ name: 'A', value: 'a' }, { name: 'B', value: 'a' }] } })))
+        .to.equal(`Block Editor settings: ${file}: option list "tones" repeats a value; values must be unique.`);
+      expect(await errorFor(() => Response.json({ options: { tones: [] } })))
+        .to.equal(`Block Editor settings: ${file}: option list "tones" must be a non-empty list of { name, value } text pairs.`);
+      expect(await errorFor(() => Response.json({ options: [] })))
+        .to.equal(`Block Editor settings: ${file}: options must be an object of named option lists, so "tones" is unavailable.`);
+      expect(await errorFor(() => new Response('', { status: 500 })))
+        .to.equal(`Block Editor settings: ${file} could not be loaded, so the option list "tones" is unavailable.`);
     });
 
     it('renders model description, placeholder and default as field settings', async () => {
@@ -1038,6 +1068,7 @@ describe('block editor sidebar workflow', () => {
       expect(requests).to.deep.equal([
         `${window.location.origin}/blocks/hero/model.json`,
         `${window.location.origin}/fixture/library.json`,
+        library.siteSettingsUrl('org', 'site'),
       ]);
       expect(element._generateFieldsContext).to.equal(null);
       expect(element._variantOptions).to.deep.equal([]);

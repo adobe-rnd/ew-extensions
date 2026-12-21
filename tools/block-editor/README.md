@@ -85,9 +85,9 @@ Unlisted content is preserved. Supported components are `text`, `textarea`,
 
 `select` and `radio-group` fields need exactly one source of choices: UE
 `options`, a list of `{ "name": "Label", "value": "stored" }` pairs, or
-`ew.options`, the key of a list in the library's `options` sheet (see
-[Dropdown options](#dropdown-options); the sheet's `type` column is ignored
-because the component decides). Option values must be unique and non-empty, and choice fields can only edit text, not alt text or link
+`ew.options`, the name of a list under `options` in the site's
+[Block Editor settings file](#block-editor-settings-file). Option values must be
+unique and non-empty, and choice fields can only edit text, not alt text or link
 URLs. Lists are closed: only option values are written to the document. A value
 already in the document that is not in the list is kept and shown with a warning
 until you choose a listed option. Matching is exact, including case.
@@ -148,6 +148,44 @@ file with no model for the block (see above), uses the existing library-based
 form below; invalid files and fetch failures show an error rather than silently
 falling back. Loading a model does not
 persist defaults or change document content.
+
+### Block Editor settings file
+
+Site-specific editor settings live in the site's code, not in the editor or in
+DA sheets. A developer adds `tools/block-editor/settings.json` to the site's code
+repository, the same way `tools/sidekick/config.json` configures Sidekick. The
+editor reads it from the site's code origin for the current organization and
+site, `https://<ref>--<site>--<org>.aem.live` (`ref` is `main` unless the
+extension URL sets `ref`). With `ref=local`, it reads it from the `live` origin,
+which must be `https`; a local `http` server gets no settings file.
+
+The file is fetched without DA authentication, once per URL, when a block with a
+model is selected. It is fetched again only after the library reloads. A missing
+file (404), or a request the browser blocks (no CORS headers, or a network
+failure), means the site has no settings. The extension runs on a different
+origin from the site, so the site must send `Access-Control-Allow-Origin` for
+`/tools/block-editor/settings.json`.
+
+The file is a JSON object. `options` holds named option lists for `ew.options`;
+each list uses the same `{ "name": "Label", "value": "stored" }` pairs as inline
+`options`:
+
+```json
+{
+  "options": {
+    "tout-icon": [
+      { "name": "Checkmark", "value": ":checkmark:" },
+      { "name": "Magnifying glass", "value": ":magnifying-glass:" }
+    ]
+  }
+}
+```
+
+A field whose `ew.options` names a list the file does not have, or a list that
+is not a non-empty list of text pairs with unique values, is shown read-only
+with an error naming the settings file and the list. So is every such field when
+the file cannot be loaded or read. Other fields are unaffected. Unknown keys are
+ignored.
 
 ## Library metadata fallback
 
@@ -259,27 +297,20 @@ same as a repeating block item.
 
 ### Dropdown options
 
-You can provide predefined choices through the block library index's `options`
-sheet:
+For simple key/value rows, you can provide predefined choices through the block
+library index's `options` sheet:
 
-| blocks | key | values | type |
-| --- | --- | --- | --- |
-| hero | Color | Green=green\|Blue=blue\|Purple=purple | |
-| all | Size | Small=s\|Medium=m\|Large=l | radio |
+| blocks | key | values |
+| --- | --- | --- |
+| hero | Color | Green=green\|Blue=blue\|Purple=purple |
 
 `blocks` is a comma-separated list of block names, or `all` for shared options.
-For simple key/value rows, `key` matches the key in the block's key/value row, so
-the value gets that list automatically. Block models can name a list with
-`ew.options`. Keys ignore case and extra spaces.
-
-Separate choices with `|`; `Label=value` provides a display label and a stored
-value. If `=value` is omitted, the label itself is stored; `=value` alone shows the
-value as its label. Empty choices are ignored. These options are separate from the
-field labels in Library Metadata.
-
-`type` is optional: `radio` shows radio buttons; `select`, blank or any other
-value shows a dropdown. A row for the block wins over an `all` row with the same
-key, and among rows for the same block and key the last one with choices wins.
+`key` matches the key in the block's key/value row. Separate choices with `|`;
+`Label=value` provides a display label and a stored value. If `=value` is omitted,
+the label itself is stored; `=value` alone shows the value as its label. Empty
+choices are ignored. These options are separate from the field labels in
+Library Metadata. Block models do not use this sheet; their lists come from the
+model or the [Block Editor settings file](#block-editor-settings-file).
 
 Option lists are closed: only option values are written to the document. A value
 already in the document that is not in the list is kept and shown with a warning
