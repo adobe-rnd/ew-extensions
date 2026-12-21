@@ -1,6 +1,6 @@
 import { expect } from '@esm-bundle/chai';
 import {
-  richCapabilities, richConfig, withPreview,
+  richCapabilities, richConfig, richtextSettings, withPreview,
 } from '../../../tools/block-editor/rich-config.js';
 
 const SOURCE = 'https://main--site--org.aem.live/tools/block-editor/settings.json';
@@ -106,5 +106,57 @@ describe('rich text site settings', () => {
       .to.equal('Unknown rich text settings: accent, bold, h7, eyebrow');
     expect(richCapabilities({}, richConfig([{ kind: 'mark', name: 'x' }])).error)
       .to.equal('Rich text configuration: only strong and em can be relabelled, not "x".');
+  });
+});
+
+describe('rich text settings from the settings file', () => {
+  const settings = (richtext) => ({ href: SOURCE, json: { richtext } });
+  const at = `Block Editor settings: ${SOURCE}`;
+
+  it('reads styles, buttons, marks and a preview resolved against the settings file', () => {
+    expect(richtextSettings(settings({
+      styles: [{ name: 'eyebrow', label: 'Eyebrow', value: '[[eyebrow|{text}]]' }],
+      buttons: [
+        { name: 'primary', label: 'Primary', marks: 'strong' },
+        { name: 'glass', label: 'Glass', marks: 'em strong' },
+      ],
+      marks: [{ name: 'em', label: 'Accent' }],
+      preview: '/styles/editor-preview.css',
+    }))).to.deep.equal({
+      styles: [{
+        name: 'eyebrow', label: 'Eyebrow', prefix: '[[eyebrow|', suffix: ']]',
+      }],
+      buttons: [{ name: 'primary', label: 'Primary', marks: 'strong' }, { name: 'glass', label: 'Glass', marks: 'em strong' }],
+      labels: { strong: 'Bold', em: 'Accent' },
+      preview: 'https://main--site--org.aem.live/styles/editor-preview.css',
+      error: '',
+    });
+  });
+
+  it('uses the defaults without a settings file or without richtext in it', () => {
+    [{}, { href: SOURCE }, { href: SOURCE, json: { options: {} } }, settings({})].forEach((value) => {
+      expect(richtextSettings(value), JSON.stringify(value)).to.deep.equal(richConfig());
+    });
+  });
+
+  [
+    [settings('eyebrow'), `${at}: richtext must be an object.`],
+    [settings([]), `${at}: richtext must be an object.`],
+    [settings({ styles: { name: 'eyebrow' } }), `${at}: richtext.styles must be a list of objects.`],
+    [settings({ buttons: ['strong'] }), `${at}: richtext.buttons must be a list of objects.`],
+    [settings({ preview: 5 }), `${at}: richtext.preview must be text.`],
+    [{ href: SOURCE, json: [] }, `${at} must hold an object.`],
+    [{ href: SOURCE, failed: true }, `${at} could not be loaded.`],
+  ].forEach(([value, error]) => {
+    it(`refuses ${JSON.stringify(value.json ?? value)} with an error naming the file`, () => {
+      expect(richtextSettings(value)).to.deep.equal({ ...richConfig(), error });
+    });
+  });
+
+  it('names the settings file in entry errors and keeps the preview on its origin', () => {
+    expect(richtextSettings(settings({
+      buttons: [{ name: 'link', marks: 'link' }], preview: 'https://elsewhere.test/p.css',
+    })).error).to.equal(`${at}: richtext: button "link" must be strong, em or em strong; `
+      + 'the preview stylesheet must be an https URL on https://main--site--org.aem.live.');
   });
 });

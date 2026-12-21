@@ -392,6 +392,52 @@ with an error naming the settings file and the list. So is every such field when
 the file cannot be loaded or read. Other fields are unaffected. Unknown keys are
 ignored.
 
+#### Rich text settings
+
+`richtext` holds the site's rich text settings. Every key is optional:
+
+```json
+{
+  "richtext": {
+    "styles": [ { "name": "eyebrow", "label": "Eyebrow", "value": "[[eyebrow|{text}]]" } ],
+    "buttons": [
+      { "name": "primary", "label": "Primary", "marks": "strong" },
+      { "name": "secondary", "label": "Secondary", "marks": "em" },
+      { "name": "glass", "label": "Glass", "marks": "em strong" }
+    ],
+    "marks": [ { "name": "em", "label": "Accent" } ],
+    "preview": "/styles/editor-preview.css"
+  }
+}
+```
+
+- `styles` adds paragraph styles. `value` is how the site's code expects it
+  stored, with `{text}` once and text on both sides of it; the example stores an
+  eyebrow as `<p>[[eyebrow|text]]</p>`. Its `name` can then be listed in
+  `ew.styles`, and `label` is shown in **Text style**.
+- `buttons` replaces the default variants. `marks` is `strong`, `em` or
+  `em strong`, and `label` is shown in **Add button** and **Edit button**. A
+  button whose variant the site does not list stays editable but cannot be
+  extended, and **Edit button** shows its variant as **Current style**.
+- `marks` relabels `strong` or `em` in the toolbar.
+- `preview` is a stylesheet for the editing surface. It must be an `https` URL
+  on the same origin as the settings file (a relative path is read from the
+  file), so a settings file served over `http` cannot use one. It is fetched
+  once per URL and applied to the editor's shadow root when it arrives; fields
+  do not wait for it. `@import` rules in it are ignored. If it cannot be
+  fetched, rich text fields show a warning above the editor and go on working
+  without the site's styling, and it is not fetched again until the library is
+  reloaded. It can style `p[data-style="<name>"]` for a custom style,
+  `p[data-buttons]` for a row of buttons and `[data-button="<name>"]` for each
+  button's text (empty for a variant the site does not list).
+
+`name` is case-insensitive and `label` defaults to `name`. A `richtext` that is
+not an object, a member that is not a list of objects, an entry the editor
+cannot use, or a name or button value set twice shows a configuration error
+naming the settings file on every rich text field instead of an editor; only
+the first of a repeated entry is kept. So does a settings file that cannot be
+loaded or read.
+
 ## Library metadata fallback
 
 Blocks must be part of the site's configured **Blocks** library. The extension
