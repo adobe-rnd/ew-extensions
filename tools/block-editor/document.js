@@ -346,7 +346,9 @@ function planOptional(root, { definitions, index, itemIndex, present }) {
   if (!present && value !== undefined && !/\[(src|alt|href)\]$/.test(located[index])) {
     const added = scope.querySelector(modelSelector(located[index]));
     const place = locate(copy, added);
-    const fieldIndex = place.cell ? contentFields(place.cell).indexOf(added) : -1;
+    // A link's text belongs to the content field that holds the link, as resolveModelFields reads it.
+    const fieldIndex = place.cell ? contentFields(place.cell).findIndex((element) => (
+      element === added || (added.matches('a') && element.querySelector('a') === added))) : -1;
     if (fieldIndex >= 0) {
       changes.push({
         type: 'setText', rowIndex: place.rowIndex, cellIndex: place.cellIndex, fieldIndex, value: `${value}`,

@@ -223,6 +223,24 @@ describe('block editor live HTML replacement adapter', () => {
       expect(hero()).to.equal(intro);
     });
 
+    it('writes ew.default into new link text, which belongs to the paragraph holding the link', async () => {
+      live = page('<div><div><h1>Title</h1></div></div>');
+      select();
+      const [, missing] = resolveModelFields(latest(), {
+        id: 'hero',
+        ew: { version: 1 },
+        fields: [
+          { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' } },
+          {
+            component: 'text', name: 'cta', label: 'CTA',
+            ew: { selector: 'a', optional: true, template: '<p><a href="/go">Template label</a></p>', default: 'Default label' },
+          },
+        ],
+      });
+      await run(missing.optional.changes);
+      expect(hero()).to.equal('<div><div><h1>Title</h1><p><a href="/go">Default label</a></p></div></div>');
+    });
+
     it('adds and removes whole rows, keeping the last row', async () => {
       const row = {
         component: 'text', name: 'plan', label: 'Plan', ew: { selector: ':scope > div:nth-child(2) > div:nth-child(2) > p', optional: 'row', template: plan },
