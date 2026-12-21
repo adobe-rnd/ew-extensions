@@ -13,6 +13,7 @@ import { buildBlockFieldDefinitions, resolveBlockFields } from '../../../tools/b
 describe('block editor library authentication', () => {
   const da = { name: 'DA', base: 'https://content.da.live/org/site', authenticated: true };
   const aem = { name: 'AEM', base: 'https://main--site--org.aem.page', authenticated: false };
+  const api = { name: 'AEM source API', base: 'https://api.aem.live/org/sites/site/source', authenticated: true };
   let originalFetch;
 
   beforeEach(() => {
@@ -26,7 +27,7 @@ describe('block editor library authentication', () => {
   });
 
   [
-    [da, da], [aem, aem], [da, aem], [aem, da],
+    [da, da], [aem, aem], [da, aem], [aem, da], [api, api], [api, aem],
   ].forEach(([index, template]) => {
     it(`loads ${index.name} indexes and ${template.name} templates with destination-specific authentication`, async () => {
       const indexUrl = `${index.base}/library/blocks.json`;
@@ -71,6 +72,7 @@ describe('block editor library authentication', () => {
     const origins = [
       'https://content.da.live.example.com', 'https://other.content.da.live',
       'http://content.da.live', 'https://content.da.live:8443', 'https://library.example.com',
+      'https://api.aem.live.example.com', 'https://other.api.aem.live', 'http://api.aem.live',
       'https://main--site--org.aem.live', 'https://main--site--org.hlx.page',
       'https://main--site--org.hlx.live', window.location.origin,
     ];
@@ -85,7 +87,7 @@ describe('block editor library authentication', () => {
       getEditorConfig: async () => ({
         configs: [{ library: { data: [{ title: 'Blocks', path: sources.join(',') }] } }],
       }),
-      daFetch: () => { throw new Error('Only the trusted DA content origin may receive Authorization.'); },
+      daFetch: () => { throw new Error('Only trusted source origins may receive Authorization.'); },
     });
 
     await loadBlockLibrary('org', 'site');
