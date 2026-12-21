@@ -190,8 +190,8 @@ export const MODEL_FIELD_EW_KEYS = new Set([
 const MODEL_COMPONENTS = new Set(['text', 'textarea', 'number', 'richtext', 'reference', 'select', 'radio-group']);
 const RICH_UNSUPPORTED = ['placeholder', 'required', 'validation'];
 
-// UE `richtext` edits a whole cell. `ew.marks`/`ew.styles` are the sheet's marks/styles lists;
-// unknown tokens are reported by the editor, as in the sheet.
+// UE `richtext` edits a whole cell. `ew.marks`/`ew.styles` limit its marks and styles;
+// unknown tokens are reported by the editor.
 function modelRichSettings(definition) {
   const { ew = {} } = definition;
   const rich = definition.component === 'richtext';
