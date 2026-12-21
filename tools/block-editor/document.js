@@ -190,6 +190,18 @@ const DEFAULT_TYPES = new Set(['string', 'number', 'boolean']);
 const MODEL_FIELD_NAME = /^[a-zA-Z][a-zA-Z0-9-]*(?:_[a-zA-Z0-9-]+)?$/;
 
 // Maps UE description/placeholder and ew.default onto the field-settings shape the form renders.
+// A bound as the plain decimal the validator parses: `${1e-7}` is "1e-7", which it would reject and drop.
+const decimalText = (number) => {
+  const [mantissa, exponent] = String(number).split('e');
+  if (!exponent) return mantissa;
+  const sign = mantissa.startsWith('-') ? '-' : '';
+  const [whole, fraction = ''] = mantissa.replace('-', '').split('.');
+  const digits = whole + fraction;
+  const point = whole.length + Number(exponent);
+  if (point <= 0) return `${sign}0.${'0'.repeat(-point)}${digits}`;
+  return point >= digits.length ? `${sign}${digits.padEnd(point, '0')}` : `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
+};
+
 // UE `validation` keys: lengths for text, numberMin/numberMax for the number component.
 function modelValidation(definition) {
   const { required, validation = {} } = definition;
@@ -221,8 +233,8 @@ function modelValidation(definition) {
     rules: {
       ...(number ? { type: 'number' } : {}),
       ...(required ? { required: true } : {}),
-      ...(min === undefined ? {} : { min: `${min}` }),
-      ...(max === undefined ? {} : { max: `${max}` }),
+      ...(min === undefined ? {} : { min: decimalText(min) }),
+      ...(max === undefined ? {} : { max: decimalText(max) }),
       ...(severity ? { severity } : {}),
     },
   };

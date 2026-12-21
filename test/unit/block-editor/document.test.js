@@ -3,6 +3,7 @@ import {
   createDocumentActions, describeBlock, MAX_IMAGE_BYTES, modelVariantGroups, resolveModelFields,
 } from '../../../tools/block-editor/document.js';
 import { EditorSession } from '../../../tools/block-editor/fields.js';
+import { validateValue } from '../../../tools/block-editor/schema.js';
 import { configureLibrary, loadBlockLibrary, resetBlockLibraryCache } from '../../../tools/block-editor/library.js';
 
 describe('block editor icons', () => {
@@ -381,6 +382,10 @@ describe('block editor live HTML replacement adapter', () => {
     expect(one({
       component: 'number', valueType: 'number', validation: { numberMin: -1.5, numberMax: 500 },
     }).schema).to.include({ type: 'number', min: '-1.5', max: '500' });
+    const tiny = one({ component: 'number', valueType: 'number', validation: { numberMin: 1e-7, numberMax: 1e21 } }).schema;
+    expect(['0', '0.0000001', '1000000000000000000000', '2000000000000000000000']
+      .map((value) => validateValue(value, tiny).length), 'exponent-form bounds still apply').to.deep.equal([1, 0, 0, 1]);
+    expect(one({ component: 'number', valueType: 'number', validation: { numberMin: -1.5e-8 } }).schema.min).to.equal('-0.000000015');
     expect(one({ required: false }).schema).to.equal(undefined);
     expect([
       one({ required: 'yes' }),
