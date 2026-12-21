@@ -1271,8 +1271,16 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   /** `_fields` with model conditions applied; `_fields` itself stays complete for the write path. */
   _projectFields() {
     if (!this._model) return { fields: this._fields, controllers: new Set(), configured: false };
-    return projectModelConditions(this._fields, (field) => (
-      field.target ? this._session.value(field, field.property || 'value') : ''));
+    return projectModelConditions(this._fields, (field) => this._conditionValue(field));
+  }
+
+  // A link drafts its href with its button style as one value, so a condition reads the href from that draft.
+  _conditionValue(field) {
+    if (!field.target) return '';
+    if (field.property === 'href' && field.linkValue !== undefined) {
+      return readLinkPair(this._session.value(field, 'linkValue')).href ?? '';
+    }
+    return this._session.value(field, field.property || 'value');
   }
 
   _isHiddenKey(key) {

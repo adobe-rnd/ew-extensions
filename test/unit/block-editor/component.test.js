@@ -1427,6 +1427,25 @@ describe('block editor sidebar workflow', () => {
         expect([await element._commitUnlessHidden(subtitle, blur), saves]).to.deep.equal(['saved', 1]);
       });
 
+      it('shows a link destination\'s dependents from its draft, before the write', async () => {
+        response = () => Response.json([{
+          ...model[0],
+          fields: [
+            { component: 'text', name: 'destination', label: 'Destination', ew: { selector: 'a[href]' } },
+            {
+              component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' },
+              condition: { '==': [{ var: 'destination' }, '/new'] },
+            },
+          ],
+        }]);
+        await selectHero();
+        const [destination] = element._fields;
+        const shown = () => element._projectFields().fields.filter(({ hidden }) => !hidden).map(({ label }) => label);
+        expect(shown()).to.deep.equal(['Destination']);
+        element._changeLink(destination, element._linkState(destination), 'destination', '/new');
+        expect(shown()).to.deep.equal(['Destination', 'Title']);
+      });
+
       it('does not validate a field while its condition hides it', async () => {
         await conditional({
           name: 'link-text', label: 'Link text', ew: { selector: 'a' }, validation: { minLength: 100 },
@@ -2305,7 +2324,7 @@ describe('block editor sidebar workflow', () => {
       const originalFetch = window.fetch;
       const originalLibrary = config.library;
       const libraryIndex = 'https://library.test/library.json';
-      const settings = `https://${config.ref}--site--org.aem.live/tools/block-editor/settings.json`;
+      const settings = `https://${config.ref}--site--org.preview.da.live/tools/block-editor/settings.json`;
       config.library = libraryIndex;
       let reply;
       const fetched = [];
