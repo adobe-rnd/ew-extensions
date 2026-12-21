@@ -1614,10 +1614,6 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   // Switches come only from a model's boolean classes fields.
-  _switchSource() {
-    return this._model;
-  }
-
   _switchFields() {
     return this._model ? modelTokenFields(this._model) : [];
   }
@@ -1632,11 +1628,11 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     return this._writeVariant(kept.length ? replaceTokens(value, [], kept) : value, e.currentTarget, context);
   }
 
-  _onTokenToggle(event, entry, context, rows) {
+  _onTokenToggle(event, entry, context, model) {
     const control = event.currentTarget;
     const { checked } = control;
     control.checked = hasToken(this._variant, entry.token);
-    if (!rows || rows !== this._switchSource()) return undefined;
+    if (!model || model !== this._model) return undefined;
     const current = this._switchFields().some((field) => hasToken(field.token, entry.token)
       && field.label === entry.label);
     if (!current) return undefined;
@@ -1646,7 +1642,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   _renderTokenFields(fields) {
     const context = this._variantContext;
-    const rows = this._switchSource();
+    const model = this._model;
     const disabled = this._disabled || this._documentBusy;
     return fields.map((entry, index) => {
       const { describedBy, notes } = this._renderFieldNotes({ key: `switch-${index}`, schema: entry });
@@ -1655,7 +1651,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
           <label class="ew-block-switch">
             <input type="checkbox" role="switch" .checked=${hasToken(this._variant, entry.token)}
               ?disabled=${disabled} aria-describedby=${describedBy || nothing}
-              @change=${(event) => this._onTokenToggle(event, entry, context, rows)}>
+              @change=${(event) => this._onTokenToggle(event, entry, context, model)}>
             <span class="ew-block-switch-track" aria-hidden="true"></span>
             <span>${entry.label}</span>
           </label>

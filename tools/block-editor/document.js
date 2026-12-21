@@ -256,7 +256,7 @@ const modelClasses = (model) => (model?.fields ?? []).filter((definition) => (
 /** Variant groups from valid `classes` fields; invalid ones are reported as fields by resolveModelFields. */
 export const modelVariantGroups = (model) => modelClasses(model).map(({ group }) => group).filter(Boolean);
 
-/** Switches from valid boolean `classes_<token>` fields, in the shape of the sheet's boolean fields. */
+/** On/off switches `{ label, token, help }` from valid boolean `classes_<token>` fields. */
 export const modelTokenFields = (model) => modelClasses(model).map(({ toggle }) => toggle).filter(Boolean);
 const CHOICE_COMPONENTS = new Set(['select', 'radio-group']);
 const DEFAULT_TYPES = new Set(['string', 'number', 'boolean']);
