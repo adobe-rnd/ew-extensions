@@ -250,7 +250,7 @@ export class EwBlockProperties extends LitElement {
   // its own copy, and only while no copy moves and its alt is the one reviewed.
   _reviewPending(field) {
     const reminder = this._altReminders.get(this._reminderKey(field.value));
-    return !!reminder && !(reminder.reviewed.get(field.key) === field[ALT_STATE]
+    return !!reminder && !(reminder.reviewed.get(targetKey(field.target)) === field[ALT_STATE]
       && reminder.locations === locations(imagesWith(this._session.snapshot.blocks, field.value)));
   }
 
@@ -1380,12 +1380,14 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     return projectModelConditions(this._fields, (field) => this._conditionValue(field));
   }
 
-  // A link drafts its href with its button style as one value, so a condition reads the href from that draft.
+  // A link drafts its href with its button style as one value, and alt text drafts with its image's source, so
+  // a condition reads the href or alt from that draft.
   _conditionValue(field) {
     if (!field.target) return '';
     if (field.property === 'href' && field.linkValue !== undefined) {
       return readLinkPair(this._session.value(field, 'linkValue')).href ?? '';
     }
+    if (this._isModelAlt(field)) return JSON.parse(this._session.value(field, ALT_STATE))[1] ?? '';
     return this._session.value(field, field.property || 'value');
   }
 

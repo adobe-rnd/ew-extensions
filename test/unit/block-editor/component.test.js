@@ -1356,8 +1356,8 @@ describe('block editor sidebar workflow', () => {
       library.configureLibrary(sdk.actions);
       library.resetBlockLibraryCache();
     });
-    const selectHero = async () => {
-      element._actions.receiveLiveDocument({ html: heroHtml, selection: { blockIndex: 0 } });
+    const selectHero = async (html = heroHtml) => {
+      element._actions.receiveLiveDocument({ html, selection: { blockIndex: 0 } });
       await element._reloadLibrary();
     };
 
@@ -1463,6 +1463,21 @@ describe('block editor sidebar workflow', () => {
           await element._commitAlt(alt, 'Hidden draft');
         } finally { element._apply = apply; }
         expect(sent.map(({ type, value }) => [type, value])).to.deep.equal([['setImageAlt', 'Hidden draft']]);
+      });
+
+      it('shows an alt text field\'s dependents from its draft, before the write', async () => {
+        response = () => Response.json([{
+          ...model[0],
+          fields: [
+            { component: 'text', name: 'alt', label: 'Alt', ew: { selector: 'img[alt]' } },
+            { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' }, condition: { '==': [{ var: 'alt' }, 'A cup'] } },
+          ],
+        }]);
+        await selectHero();
+        const shown = () => element._projectFields().fields.filter(({ hidden }) => !hidden).map(({ label }) => label);
+        expect(shown()).to.deep.equal(['Alt']);
+        element._draftAlt(element._fields[0], 'A cup');
+        expect(shown()).to.deep.equal(['Alt', 'Title']);
       });
 
       it('does not validate a field while its condition hides it', async () => {
@@ -1658,6 +1673,24 @@ describe('block editor sidebar workflow', () => {
         await element._toggleDecorative(alt, false, { currentTarget: {} });
       } finally { element._apply = apply; }
       expect(draft.text).to.equal(undefined);
+    });
+
+    it('settles a replaced image\'s alt reminder only on the model alt field reviewed, by target', async () => {
+      const copy = '<div><div><picture><img src="/photo.png" alt="Kept"></picture></div></div>';
+      response = () => Response.json([{
+        ...model[0],
+        fields: [1, 2].map((n) => ({
+          component: 'text', name: `alt-${n}`, label: `Alt ${n}`, ew: { selector: `:scope > div:nth-child(${n}) img[alt]` },
+        })),
+      }]);
+      await selectHero(`<main><div><div class="hero">${copy}${copy}</div></div></main>`);
+      const [first] = element._fields;
+      // As a finished image replacement leaves it: a reminder for every copy of the new source.
+      element._altReminders.set(JSON.stringify([element._session.snapshot.documentId, first.value]), { reviewed: new Map() });
+      const checks = () => element.validation.issues.filter(({ message }) => message === ALT_CHECK).map(({ field }) => field);
+      expect(checks()).to.deep.equal(['Alt 1', 'Alt 2']);
+      await element._commitAlt(first, 'Kept', true);
+      expect(checks()).to.deep.equal(['Alt 2']);
     });
 
     it('offers Add for a missing optional field and sends its plan against the selected block', async () => {
