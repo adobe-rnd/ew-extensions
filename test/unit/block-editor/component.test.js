@@ -1160,7 +1160,7 @@ describe('block editor sidebar workflow', () => {
         .to.deep.equal([['Body'], ['glow'], '', '']);
       css.settle(new Error('offline'));
       await flush();
-      const warning = previewWarning({ preview: 'https://main--site--org.aem.live/preview.css' });
+      const warning = previewWarning({ preview: 'https://main--site--org.preview.da.live/preview.css' });
       expect([element._richWarning, element._richConfig.error]).to.deep.equal([warning, '']);
       await selectHero();
       await flush();

@@ -421,8 +421,8 @@ ignored.
   extended, and **Edit button** shows its variant as **Current style**.
 - `marks` relabels `strong` or `em` in the toolbar.
 - `preview` is a stylesheet for the editing surface. It must be an `https` URL
-  on the same origin as the settings file (a relative path is read from the
-  file), so a settings file served over `http` cannot use one. It is fetched
+  on the same origin as the settings file, DA's preview proxy (a relative path
+  is read from the file). It is fetched
   once per URL and applied to the editor's shadow root when it arrives; fields
   do not wait for it. `@import` rules in it are ignored. If it cannot be
   fetched, rich text fields show a warning above the editor and go on working
