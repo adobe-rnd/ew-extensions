@@ -56,7 +56,7 @@ function tryFieldDefinitions(match, multi) {
 
 const hasRules = (settings) => settings.type === 'number' || settings.required === true
   || settings.min !== undefined || settings.max !== undefined;
-// An option list supplies the values, so they are checked as text whatever the sheet type says.
+// An option list supplies the values, so they are checked as text whatever the field type says.
 const textSettings = (control, schema) => (control.values?.length ? { ...schema, type: 'text' } : schema);
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
