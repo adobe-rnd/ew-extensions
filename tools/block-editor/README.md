@@ -290,12 +290,11 @@ lists limit what authors can use; leaving one out allows everything:
 ```json
 { "component": "richtext", "name": "body", "label": "Body",
   "ew": { "selector": ":scope > div:nth-child(2) > div",
-          "marks": ["strong", "em", "link"], "styles": ["body", "h2", "eyebrow"] } }
+          "marks": ["strong", "em", "link"], "styles": ["body", "h2"] } }
 ```
 
 - `ew.marks` lists `strong`, `em`, `link`, `lists` and `buttons`.
-- `ew.styles` lists `body`, `h1` to `h6` and the names of the site's custom
-  styles (see [rich text settings](#rich-text-settings)).
+- `ew.styles` lists `body` and `h1` to `h6`.
 - An unknown value is shown as a configuration error instead of an editor.
 
 The field is read-only until the rich text editor loads.
@@ -306,9 +305,9 @@ relative link on the site). A button is a paragraph holding only a link wrapped
 in `strong` or `em`, or both (author-kit's rule, limited to paragraphs). Marks
 are written the way DA stores them: `em` outside `strong` outside the link.
 
-Without any setup the editor follows author-kit: **Bold** (`strong`) and
-**Italic** (`em`, shown in italic), no custom styles, and three button variants:
-**Primary** (`strong`), **Secondary** (`em`) and **Accent** (`em` and `strong`).
+Without any setup the editor follows author-kit: **Bold** (`strong`), **Italic**
+(`em`, shown in italic) and three button variants: **Primary** (`strong`),
+**Secondary** (`em`) and **Accent** (`em` and `strong`).
 A site whose code renders these differently says so in `richtext` in its
 [settings file](#block-editor-settings-file).
 
@@ -528,7 +527,6 @@ ignored.
 ```json
 {
   "richtext": {
-    "styles": [ { "name": "eyebrow", "label": "Eyebrow", "value": "[[eyebrow|{text}]]" } ],
     "buttons": [
       { "name": "primary", "label": "Primary", "marks": "strong" },
       { "name": "secondary", "label": "Secondary", "marks": "em" },
@@ -540,10 +538,6 @@ ignored.
 }
 ```
 
-- `styles` adds paragraph styles. `value` is how the site's code expects it
-  stored, with `{text}` once and text on both sides of it; the example stores an
-  eyebrow as `<p>[[eyebrow|text]]</p>`. Its `name` can then be listed in
-  `ew.styles`, and `label` is shown in **Text style**.
 - `buttons` replaces the default variants. `marks` is `strong`, `em` or
   `em strong`, and `label` is shown in **Button style** across the sidebar,
   **Link**, **Add button** and **Edit button**. A button whose variant the site
@@ -557,9 +551,9 @@ ignored.
   do not wait for it. `@import` rules in it are ignored. If it cannot be
   fetched, rich text fields show a warning above the editor and go on working
   without the site's styling, and it is not fetched again until the library is
-  reloaded. It can style `p[data-style="<name>"]` for a custom style,
-  `p[data-buttons]` for a row of buttons and `[data-button="<name>"]` for each
-  button's text (empty for a variant the site does not list).
+  reloaded. It can style `p[data-buttons]` for a row of buttons and
+  `[data-button="<name>"]` for each button's text (empty for a variant the site
+  does not list).
 
 `name` is case-insensitive and `label` defaults to `name`. A `richtext` that is
 not an object, a member that is not a list of objects, an entry the editor
@@ -884,7 +878,7 @@ few owners, each with its own lifetime. Lit re-renders when a reactive owner
 | `_variantOptions` (reactive), `_variantContext` | Legacy variant choices and the `{ org, site, name, documentId, target }` they were loaded for | Cleared when that context changes, and on disconnect |
 | `_session` (`EditorSession`) | `snapshot`, `drafts`, open link `forms`, `altReminders`, `rich` | New on connect; drafts clear on a document switch |
 | `_view` | `validation` and `projection` for one update | Rebuilt in every `willUpdate` |
-| `_richModules` | DA's rich text modules: `{ pending }`, `{ codecs }` or `{ error }` | Kept for the element's life; an error is retried on next use |
+| `_richModules` | DA's rich text modules: `{ pending }`, `{ codec }` or `{ error }` | Kept for the element's life; an error is retried on next use |
 
 `_ui` members reset by their own rule: `expanded`, `generationRequested` and
 `videoPreviews` when the block name, variant, document or selected block

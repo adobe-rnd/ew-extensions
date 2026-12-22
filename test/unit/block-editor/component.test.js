@@ -1942,11 +1942,10 @@ describe('block editor sidebar workflow', () => {
             component: 'richtext',
             name: 'body',
             label: 'Body',
-            ew: { selector: ':scope > div:nth-child(2) > div', marks: ['strong', 'Sparkle'], styles: ['h2', 'glow'] },
+            ew: { selector: ':scope > div:nth-child(2) > div', marks: ['strong', 'Sparkle'], styles: ['h2'] },
           },
         ],
       }]);
-      settings = () => Response.json({ richtext: { styles: [{ name: 'glow', value: '[[glow|{text}]]' }] } });
       element._loadRich = async () => {};
       await selectHero();
       expect(element._session.rich.cellDefinitions).to.deep.equal([{
@@ -1954,14 +1953,14 @@ describe('block editor sidebar workflow', () => {
       }]);
       expect(element._fields[0], 'read-only until the codec loads').to.include({ readOnly: true, value: '' });
       const inspectCell = (cell) => (cell.includes('<h1>') ? { ok: true, key: `key:${cell}` } : { ok: false });
-      element._richModules = { codecs: () => ({ inspectCell }) };
+      element._richModules = { codec: { inspectCell } };
       const [body] = element._fields;
       expect(body).to.include({
         type: 'richtext', label: 'Body', readOnly: false, value: `key:${body.html}`,
       });
       expect(element._session.rich.inspectCell).to.equal(inspectCell);
       expect(renderDom(element._renderRichField(body)).querySelector('[role="alert"]').textContent)
-        .to.equal('Unknown rich text settings: sparkle', 'site styles come from the settings file');
+        .to.equal('Unknown rich text settings: sparkle');
       response = () => Response.json(model);
       resetBlockModelCache();
       await element._reloadLibrary();
@@ -2000,7 +1999,7 @@ describe('block editor sidebar workflow', () => {
           await select(1);
           expect(rowsOf(), 'after another block is selected').to.deep.equal([0]);
           const inspectCell = () => ({ ok: true, key: 'key' });
-          element._richModules = { codecs: () => ({ inspectCell }) };
+          element._richModules = { codec: { inspectCell } };
           // Compared as a boolean: a failing function comparison stalls the runner's error report.
           expect(element._session.rich.inspectCell === inspectCell, 'after the codec loads').to.equal(true);
         } finally { delete element._fields; }
@@ -2025,7 +2024,7 @@ describe('block editor sidebar workflow', () => {
       element._host.actions.codeOrigin = 'https://main--site--org.preview.da.live';
       const css = { fetches: 0, settle: null };
       settings = () => Response.json({
-        richtext: { styles: [{ name: 'glow', label: 'Glow', value: '[[glow|{text}]]' }], preview: '/preview.css' },
+        richtext: { buttons: [{ name: 'glow', label: 'Glow', marks: 'em strong' }], preview: '/preview.css' },
       });
       const served = window.fetch;
       window.fetch = async (url, options) => {
@@ -2036,13 +2035,13 @@ describe('block editor sidebar workflow', () => {
       response = () => Response.json([{
         ...model[0],
         fields: [{
-          component: 'richtext', name: 'body', label: 'Body', ew: { selector: ':scope > div:nth-child(2) > div', styles: ['glow'] },
+          component: 'richtext', name: 'body', label: 'Body', ew: { selector: ':scope > div:nth-child(2) > div', marks: ['buttons'] },
         }],
       }]);
       element._loadRich = async () => {};
       await selectHero();
-      const { styles, error } = element._config.richConfig;
-      expect([element._fields.map(({ label }) => label), styles.map(({ name }) => name), error, element._config.richWarning])
+      const { buttons, error } = element._config.richConfig;
+      expect([element._fields.map(({ label }) => label), buttons.map(({ name }) => name), error, element._config.richWarning])
         .to.deep.equal([['Body'], ['glow'], '', '']);
       css.settle(new Error('offline'));
       await flush();
@@ -2062,7 +2061,7 @@ describe('block editor sidebar workflow', () => {
       }]);
       element._loadRich = async () => {};
       await selectHero();
-      element._richModules = { codecs: () => ({ inspectCell: (cell) => ({ ok: true, key: `key:${cell}` }) }) };
+      element._richModules = { codec: { inspectCell: (cell) => ({ ok: true, key: `key:${cell}` }) } };
       const applied = [];
       element._apply = async (request, change) => { applied.push(change); return null; };
       const [{ key }] = element._fields;
@@ -2202,16 +2201,16 @@ describe('block editor sidebar workflow', () => {
         fields: [
           { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' } },
           {
-            component: 'text', name: 'eyebrow', label: 'Eyebrow', ew: { selector: 'h2', optional: true, template: '<h2>E</h2>', default: 'New' },
+            component: 'text', name: 'subtitle', label: 'Subtitle', ew: { selector: 'h2', optional: true, template: '<h2>E</h2>', default: 'New' },
           },
           { component: 'text', name: 'kicker', label: 'Kicker', ew: { selector: 'h3', optional: true } },
         ],
       }]);
       await selectHero();
-      const [title, eyebrow, kicker] = element._fields;
+      const [title, subtitle, kicker] = element._fields;
       expect(title.optional).to.equal(undefined);
-      const add = renderDom(element._renderField(eyebrow)).querySelector('button[data-row-action="add"]');
-      expect([add.textContent.trim(), add.getAttribute('?disabled')]).to.deep.equal(['Add Eyebrow', 'false']);
+      const add = renderDom(element._renderField(subtitle)).querySelector('button[data-row-action="add"]');
+      expect([add.textContent.trim(), add.getAttribute('?disabled')]).to.deep.equal(['Add Subtitle', 'false']);
       const blocked = renderDom(element._renderField(kicker));
       const button = blocked.querySelector('button');
       expect(button.getAttribute('?disabled')).to.equal('true');
@@ -2219,7 +2218,7 @@ describe('block editor sidebar workflow', () => {
       let sent;
       const apply = element._apply;
       element._apply = async (request, changes) => { sent = { request, changes }; return {}; };
-      await element._onModelOptional(eyebrow, 'add');
+      await element._onModelOptional(subtitle, 'add');
       element._apply = apply;
       const { target } = sent.request;
       expect(sent.changes).to.deep.equal([
@@ -3607,12 +3606,12 @@ describe('block editor sidebar workflow', () => {
 
       it('groups fields into open native disclosures at their first field, keeping metadata order', () => {
         const payload = '<img src=x onerror=alert(1)>';
-        show(['Eyebrow', 'Note', 'Title', 'Alt', 'Footer', 'Body'].map((label) => ({ label })), [
-          entry('Eyebrow', { section: sec('Main Content', 'main') }), entry('Title', { section: sec('Main Content', 'main') }),
+        show(['Subtitle', 'Note', 'Title', 'Alt', 'Footer', 'Body'].map((label) => ({ label })), [
+          entry('Subtitle', { section: sec('Main Content', 'main') }), entry('Title', { section: sec('Main Content', 'main') }),
           entry('Alt', { section: sec(payload, 'alt') }), entry('Body', { section: sec('Main Content', 'main') }),
         ]);
         const root = fieldList();
-        expect(layout(root)).to.deep.equal([['Main Content', ['Eyebrow', 'Title', 'Body']], 'Note', [payload, ['Alt']], 'Footer']);
+        expect(layout(root)).to.deep.equal([['Main Content', ['Subtitle', 'Title', 'Body']], 'Note', [payload, ['Alt']], 'Footer']);
         const sections = [...root.querySelectorAll('.ew-block-field-section')];
         expect(sections.map((node) => [node.localName, node.hasAttribute('open'), node.hasAttribute('name'),
           node.firstElementChild.localName])).to.deep.equal([['details', true, false, 'summary'], ['details', true, false, 'summary']]);
@@ -4147,22 +4146,18 @@ describe('block editor sidebar workflow', () => {
       const [unparsed] = showRichCell('<p><b>x</b></p>');
       expect(unparsed).to.include({ readOnly: true, value: '' });
       await element._loadRich();
-      expect(element._richModules).to.have.property('codecs');
+      expect(element._richModules).to.have.property('codec');
       expect(showRichCell('<p><b>x</b></p>')[0]).to.include({ readOnly: false, value: '<p><strong>x</strong></p>' });
       const config = bound(element._renderRichControl(richField({ schema: { marks: ['strong', 'link'] } })), '.config');
       expect([...config.policy.allowed]).to.include.members(['strong', 'link', 'body']).and.not.include('em');
       expect(config.site).to.equal(element._config.richConfig);
     });
 
-    it('reads cells with the site styles and grants the site button variants', async () => {
+    it('grants the site button variants', async () => {
       await element._loadRich();
-      element._patch('_config', { richConfig: richConfig([
-        { kind: 'style', name: 'eyebrow', value: '[[eyebrow|{text}]]' },
-        { kind: 'button', name: 'glass', value: 'em strong' },
-      ]) });
-      const config = bound(element._renderRichControl(richField({ schema: { marks: ['buttons'], styles: ['eyebrow'] } })), '.config');
-      expect(config.codec.inspectCell('<p>[[eyebrow|Kick]]</p>').doc.firstChild.attrs.style).to.equal('eyebrow');
-      expect([...config.policy.allowed]).to.have.members(['buttons', 'buttons em strong', 'eyebrow', 'body']);
+      element._patch('_config', { richConfig: richConfig([{ kind: 'button', name: 'glass', value: 'em strong' }]) });
+      const config = bound(element._renderRichControl(richField({ schema: { marks: ['buttons'], styles: ['h2'] } })), '.config');
+      expect([...config.policy.allowed]).to.have.members(['buttons', 'buttons em strong', 'h2', 'body']);
     });
 
     [
@@ -4237,7 +4232,7 @@ describe('block editor sidebar workflow', () => {
         const [saving] = await start();
         expect(richWrites()).to.equal(1);
         expect(writes[0].request.changes).to.deep.equal([{
-          type: 'setCellHtml', target: richTarget, value: sent, styles: [],
+          type: 'setCellHtml', target: richTarget, value: sent,
         }]);
         await settleWith(saving, () => writes[0].resolve(reply(writes[0], '<p data-prose-index="2"><b>xy</b></p>')));
         expect(draft()).to.equal(undefined);

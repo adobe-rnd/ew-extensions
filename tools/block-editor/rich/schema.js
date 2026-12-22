@@ -1,24 +1,7 @@
 import { isButtonRow, nodesWithin, runVariant } from './annotations.js';
 
-export function createRichSchema({ wrapper, parser }) {
-  const base = parser.getSchema();
-  const paragraph = base.spec.nodes.get('paragraph');
-  return new wrapper.Schema({
-    nodes: base.spec.nodes.update('paragraph', {
-      ...paragraph,
-      attrs: { ...paragraph.attrs, style: { default: null } },
-    }),
-    marks: base.spec.marks,
-  });
-}
-
-function blockHooks(node, pos, { Decoration }) {
-  const to = pos + node.nodeSize;
-  return [
-    node.attrs.style && Decoration.node(pos, to, { 'data-style': node.attrs.style }),
-    isButtonRow(node) && Decoration.node(pos, to, { 'data-buttons': '' }),
-  ].filter(Boolean);
-}
+const blockHooks = (node, pos, { Decoration }) => (isButtonRow(node)
+  ? [Decoration.node(pos, pos + node.nodeSize, { 'data-buttons': '' })] : []);
 
 function buttonHooks(doc, node, pos, names, { Decoration }) {
   const variant = runVariant(doc.resolve(pos).parent, node.marks);
@@ -27,9 +10,8 @@ function buttonHooks(doc, node, pos, names, { Decoration }) {
 }
 
 /**
- * View props for the editing surface. A site's preview stylesheet can target `data-style` (a custom style's
- * name) on a paragraph, `data-buttons` on a button row and `data-button` (the variant's name, or empty for a
- * variant the site does not list) on each button's text.
+ * View props for the editing surface. A site's preview stylesheet can target `data-buttons` on a button row
+ * and `data-button` (the variant's name, or empty for a variant the site does not list) on each button's text.
  */
 export function editorViewProps({ wrapper, buttons }) {
   const names = new Map(buttons.map((button) => [button.marks, button.name]));

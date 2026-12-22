@@ -11,7 +11,6 @@ import {
   handleRichTextInput, insideDenied, markState, toggleDecorator,
 } from './rich/marks.js';
 import { readClipboard } from './rich/paste.js';
-import { storageClipboard } from './rich/normalize.js';
 import {
   addButton, buttonAt, editButton, linkAt, linkScope, removeLink, setLink,
 } from './rich/links.js';
@@ -34,10 +33,10 @@ const SEPARATOR = html`<span class="ew-rich-text-separator" aria-hidden="true"><
 
 const LEGACY_NOTICE = 'Some formatting here is not offered in this field. You can keep or remove it, but not extend it.';
 const REFUSED_NOTICE = 'That change was not made: this field does not allow that formatting.';
-const HEADING_STYLES = [1, 2, 3, 4, 5, 6].map((level) => [`h${level}`, { label: `Heading ${level}`, level }]);
+const HEADING_STYLES = new Map([1, 2, 3, 4, 5, 6].map((level) => [`h${level}`, { label: `Heading ${level}`, level }]));
 let instances = 0;
 
-const styleOf = (block) => (block?.type.name === 'heading' ? `h${block.attrs.level}` : block?.attrs.style || 'body');
+const styleOf = (block) => (block?.type.name === 'heading' ? `h${block.attrs.level}` : 'body');
 
 function inList(state, type) {
   const { $from } = state.selection;
@@ -100,10 +99,6 @@ export class EwRichText extends LitElement {
 
   // The site's rich text settings (see rich-config.js).
   get _site() { return this.config.site; }
-
-  get _styles() {
-    return new Map([...HEADING_STYLES, ...this._site.styles.map(({ name, label }) => [name, { label }])]);
-  }
 
   _destroy() {
     this._view?.destroy();
@@ -174,7 +169,6 @@ export class EwRichText extends LitElement {
         'aria-label': this.config.label,
         'aria-describedby': this.config.description.map((_, index) => `${this._id}-description-${index}`).join(' '),
       },
-      clipboardSerializer: storageClipboard(this._ctx),
       dispatchTransaction: (tr) => this._dispatch(tr),
       handleTextInput: handleRichTextInput(this._ctx),
       handleDOMEvents: {
@@ -341,10 +335,8 @@ export class EwRichText extends LitElement {
   _setStyle(event) {
     const { value } = event.target;
     const { heading, paragraph } = this._ctx.schema.nodes;
-    const level = this._styles.get(value)?.level;
-    this._command(level
-      ? setBlockType(heading, { level })
-      : setBlockType(paragraph, { style: value === 'body' ? null : value }));
+    const level = HEADING_STYLES.get(value)?.level;
+    this._command(level ? setBlockType(heading, { level }) : setBlockType(paragraph));
   }
 
   _openForm(type, opener) {
@@ -599,14 +591,13 @@ export class EwRichText extends LitElement {
 
   _styleSelect(state) {
     const current = styleOf(state?.selection.$from.parent);
-    const choices = this._styles;
-    const styles = [...choices.keys()].filter((style) => this._policy.allowed.has(style) || style === current);
+    const styles = [...HEADING_STYLES.keys()].filter((style) => this._policy.allowed.has(style) || style === current);
     if (!styles.length) return nothing;
     return html`
       <span class="ew-rich-text-style">
         <select aria-label="Text style" ?disabled=${this.disabled || !state} @change=${this._setStyle}>
           ${['body', ...styles].map((style) => html`<option value=${style} ?selected=${style === current}>${
-            choices.get(style)?.label ?? 'Body'}</option>`)}
+            HEADING_STYLES.get(style)?.label ?? 'Body'}</option>`)}
         </select>${icon('chevron-down')}
       </span>${SEPARATOR}`;
   }

@@ -1,7 +1,6 @@
 import {
   TEXT_BLOCKS, cleanLiveFragment, inertFragment, safeHref,
 } from '../rich-html.js';
-import { createRichSchema } from './schema.js';
 import { normalize, parseStorage, storageFragment, storeHtml } from './normalize.js';
 import { loadDaDeps } from './da-deps.js';
 
@@ -55,8 +54,7 @@ function renderedInline(content) {
   return inline;
 }
 
-const kept = (node) => (node.type === 'text'
-  ? node.text !== '' : node.type !== 'paragraph' || !!node.content || !!node.attrs?.style);
+const kept = (node) => (node.type === 'text' ? node.text !== '' : node.type !== 'paragraph' || !!node.content);
 
 function prune(node) {
   if (node.type === 'text') return { ...node, text: node.text.replace(/[ \t\r\n\f]+/g, ' ') };
@@ -70,10 +68,9 @@ function prune(node) {
 
 const semanticShape = (doc) => JSON.stringify(prune(doc.toJSON()));
 
-/** A codec for the site's custom paragraph styles (see rich-config.js). */
-export function createRichCodec(deps, styles = []) {
-  const schema = createRichSchema(deps);
-  const context = { deps, schema, styles };
+/** A codec for rich cells, with DA's own schema. */
+export function createRichCodec(deps) {
+  const context = { deps, schema: deps.parser.getSchema() };
   // Normalizing runs the value through DA's own store; anything that store would change in meaning is refused.
   const canonical = (doc) => {
     const source = storageFragment(doc, context);
@@ -99,12 +96,7 @@ export function createRichCodec(deps, styles = []) {
   };
 }
 
-const codecs = new Map();
-const codecFor = (deps, styles) => {
-  const key = JSON.stringify(styles);
-  if (!codecs.has(key)) codecs.set(key, createRichCodec(deps, styles));
-  return codecs.get(key);
-};
+let shared;
 
-// Shared by the sidebar and its document actions, so both read a cell with the same schema and styles.
-export const loadRichCodecs = () => loadDaDeps().then((deps) => (styles) => codecFor(deps, styles));
+// Shared by the sidebar and its document actions, so both read a cell with the same schema.
+export const loadRichCodec = () => loadDaDeps().then((deps) => { shared ??= createRichCodec(deps); return shared; });

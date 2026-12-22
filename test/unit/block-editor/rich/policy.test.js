@@ -77,8 +77,6 @@ const CASES = [
   ['changing the href of a legacy link without the link grant', '<p><a href="/a">x</a> y</p>', { marks: ['strong'] }, {},
     tr((s) => s.tr.removeMark(...range(s, 'x'), schema.marks.link).addMark(...range(s, 'x'), schema.marks.link.create({ href: '/b' }))), REJECT],
   ['typing inside a legacy heading the field does not offer', '<h2>Title</h2>', { styles: ['body'] }, { at: 'Ti' }, typing('X'), REJECT],
-  ['a raw insertion inside a legacy eyebrow the field does not offer', '<p>[[eyebrow|Kick]]</p>', { styles: ['body'] }, { at: 'Ki' },
-    tr((s) => s.tr.insertText('X')), REJECT],
   ['deleting inside a legacy heading', '<h2>Title</h2>', { styles: ['body'] }, {}, tr((s) => s.tr.delete(...range(s, 'Ti'))), '<h2>tle</h2>'],
   ['splitting a legacy heading', '<h2>Title</h2>', { styles: ['body'] }, {}, tr((s) => s.tr.split(after(s.doc, 'Ti'), 1, [{ type: schema.nodes.paragraph }])),
     '<h2>Ti</h2><p>tle</p>'],

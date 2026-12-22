@@ -4,8 +4,6 @@ import {
   codec, context, deps, schema,
 } from '../fixtures/rich/helpers.js';
 import { storeCell } from '../fixtures/rich/da-store.js';
-import { createRichCodec } from '../../../../tools/block-editor/rich/codec.js';
-import { richConfig } from '../../../../tools/block-editor/rich-config.js';
 import { GOLDEN, generateCells } from '../fixtures/rich/corpus.js';
 
 const ctx = context();
@@ -30,28 +28,23 @@ const RAW = [
   ['marked hard break', () => root(p(text('a', 'em'), br('em'), text('b', 'em'))), '<p><em>a</em><br><em>b</em></p>', true],
   ['break carrying a link', () => root(p(text('a'), br(link), text('b'))), '<p>a<br>b</p>', true],
   ['double spaces', () => root(p(text('a  b'))), '<p>a b</p>', true],
-  ['eyebrow storage text', () => root(p(text('[[eyebrow|Kick]]'))), '<p>[[eyebrow|Kick]]</p>', true],
   ['parser-kept whitespace', () => pmParse('<p>a \n  <strong>b</strong>  </p>', { preserveWhitespace: 'full' }), '<p>a <strong>b</strong></p>', true],
   ['empty root', () => root(p()), codec.inspectCell('').key],
   ['empty list item', () => root(schema.nodes.bullet_list.create(null, schema.nodes.list_item.create(null, p()))), '<ul><li></li></ul>'],
-  ['eyebrow followed by a break', () => root(p(text('[[eyebrow|a]]'), br())), '<p>[[eyebrow|a]]<br></p>'],
   ['whitespace-only link next to a space', () => root(p(text('a '), text(' ', link), text('b'))), '<p>a b</p>'],
   ['marked space with no neighbouring space', () => root(p(text('a'), text(' ', 'em'), text('b'))), '<p>a<em> </em>b</p>'],
-  ['bold eyebrow prefix', () => root(p(text('[[eyebrow|', 'strong'), text('x]]'))), '<p><strong>[[eyebrow|</strong>x]]</p>'],
   ['space after a break before a mark', () => root(p(text('a'), br(), text(' x '), text('b', 'em'))), '<p>a<br>x <em>b</em></p>'],
   ['space after a break with no later element', () => root(p(text('a'), br(), text(' x'))), '<p>a<br> x</p>'],
 ];
 
 describe('rich normalize', () => {
-  it('reads a custom style only where the site configures it, and not from overlapping markers', () => {
-    const styleOf = (styles, html) => createRichCodec(deps, styles).inspectCell(html);
-    expect(styleOf([], '<p>[[eyebrow|Kick]]</p>').doc.firstChild.attrs.style).to.equal(null);
-    const loud = richConfig([{ kind: 'style', name: 'loud', value: '**{text}**' }]).styles;
-    [['<p>**Hi**</p>', 'loud'], ['<p>**</p>', null], ['<p>***</p>', null], ['<p>****</p>', 'loud'], ['<p><em>**</em>a**</p>', null]]
-      .forEach(([html, style]) => {
-        const read = styleOf(loud, html);
-        expect([read.doc.firstChild.attrs.style, read.key], html).to.deep.equal([style, html]);
-      });
+  it('keeps bracketed pattern text as plain body text, stored byte for byte', () => {
+    const cell = '<p>[[kicker|Kick]]</p>';
+    const { ok, doc, key } = codec.inspectCell(cell);
+    expect([ok, key, codec.serializeCell(doc), storeCell(cell)]).to.deep.equal([true, cell, cell, cell]);
+    const [block] = doc.content.content;
+    expect([doc.childCount, block.type.name, block.childCount, block.textContent, block.firstChild.marks, 'style' in block.attrs])
+      .to.deep.equal([1, 'paragraph', 1, '[[kicker|Kick]]', [], false]);
   });
 
   RAW.forEach(([name, build, expected, repairs]) => {

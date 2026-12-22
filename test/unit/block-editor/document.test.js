@@ -223,8 +223,8 @@ describe('block editor live HTML replacement adapter', () => {
         { component: 'text', name: 'body', label: 'Body', ew: { selector: ':scope > div:first-child > div > p' } },
       ],
     });
-    const eyebrow = (ew) => ({
-      component: 'text', name: 'eyebrow', label: 'Eyebrow', ew: { selector: 'h2', optional: true, ...ew },
+    const subtitle = (ew) => ({
+      component: 'text', name: 'subtitle', label: 'Subtitle', ew: { selector: 'h2', optional: true, ...ew },
     });
     const run = (changes) => actions.applyChanges({
       documentId: latest().documentId,
@@ -241,11 +241,11 @@ describe('block editor live HTML replacement adapter', () => {
     it('adds a missing element after the previous matched field with its default, then removes it', async () => {
       live = page(intro);
       select();
-      const [, missing] = resolveModelFields(latest(), fields(eyebrow({ template: '<h2>Eyebrow</h2>', default: 'New' })));
-      expect(missing).to.include({ missing: true, readOnly: true, label: 'Eyebrow' });
+      const [, missing] = resolveModelFields(latest(), fields(subtitle({ template: '<h2>Subtitle</h2>', default: 'New' })));
+      expect(missing).to.include({ missing: true, readOnly: true, label: 'Subtitle' });
       await run(missing.optional.changes);
       expect(hero()).to.equal('<div><div><h1>Title</h1><h2>New</h2><p>Body</p></div></div>');
-      const [, present] = resolveModelFields(latest(), fields(eyebrow({ template: '<h2>Eyebrow</h2>' })));
+      const [, present] = resolveModelFields(latest(), fields(subtitle({ template: '<h2>Subtitle</h2>' })));
       expect(present).to.include({ readOnly: false, property: 'value' });
       await run(present.optional.changes);
       expect(hero()).to.equal(intro);
@@ -291,11 +291,11 @@ describe('block editor live HTML replacement adapter', () => {
       live = page(intro);
       select();
       const errors = [
-        eyebrow({ template: '<h3>Wrong</h3>' }),
-        eyebrow({ template: '<h2 onclick="x()">Bad</h2>' }),
-        eyebrow({ template: '<h2>Bad<style>h1{}</style></h2>' }),
-        eyebrow({ template: '<h2>A</h2><h2>B</h2>' }),
-        eyebrow({}),
+        subtitle({ template: '<h3>Wrong</h3>' }),
+        subtitle({ template: '<h2 onclick="x()">Bad</h2>' }),
+        subtitle({ template: '<h2>Bad<style>h1{}</style></h2>' }),
+        subtitle({ template: '<h2>A</h2><h2>B</h2>' }),
+        subtitle({}),
       ].map((field) => resolveModelFields(latest(), fields(field))[1].optional.error);
       expect(errors).to.deep.equal([
         'The ew.template does not match this field\'s ew.selector.',
@@ -305,8 +305,8 @@ describe('block editor live HTML replacement adapter', () => {
         'Add needs an ew.template in the model.',
       ]);
       const [, noOptional, badOptional] = resolveModelFields(latest(), fields(
-        { ...eyebrow({ template: '<h2>A</h2>' }), ew: { selector: 'h2', template: '<h2>A</h2>' } },
-        { ...eyebrow({}), name: 'kicker', ew: { selector: 'h3', optional: 'yes' } },
+        { ...subtitle({ template: '<h2>A</h2>' }), ew: { selector: 'h2', template: '<h2>A</h2>' } },
+        { ...subtitle({}), name: 'kicker', ew: { selector: 'h3', optional: 'yes' } },
       ));
       expect([noOptional.error, badOptional.error]).to.deep.equal(['Model ew.template needs ew.optional.', 'Model ew.optional must be true or "row".']);
     });
@@ -327,7 +327,7 @@ describe('block editor live HTML replacement adapter', () => {
         id: 'hero',
         ew: { version: 1 },
         fields: [
-          eyebrow({ template: '<h2>Eyebrow</h2>' }),
+          subtitle({ template: '<h2>Subtitle</h2>' }),
           { component: 'text', name: 'body', label: 'Body', ew: { selector: ':scope > div > div > p:nth-child(3)' } },
         ],
       });

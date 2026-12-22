@@ -6,18 +6,14 @@ import {
 const SOURCE = 'https://main--site--org.aem.live/tools/block-editor/settings.json';
 
 describe('rich text site settings', () => {
-  it('reads styles, buttons, mark labels and a same-origin preview stylesheet', () => {
+  it('reads buttons, mark labels and a same-origin preview stylesheet', () => {
     const config = richConfig([
-      { kind: ' Style ', name: 'Eyebrow', label: '', value: '[[eyebrow|{text}]]' },
-      { kind: 'button', name: 'glass', label: 'Glass', value: 'strong  em' },
+      { kind: ' Button ', name: 'Glass', label: '', value: 'strong  em' },
       { kind: 'mark', name: 'em', label: 'Accent', value: '' },
       { kind: 'preview', name: '', value: '../../styles/preview.css', source: SOURCE },
     ]);
     expect(config).to.deep.equal({
-      styles: [{
-        name: 'eyebrow', label: 'eyebrow', prefix: '[[eyebrow|', suffix: ']]',
-      }],
-      buttons: [{ name: 'glass', label: 'Glass', marks: 'em strong' }],
+      buttons: [{ name: 'glass', label: 'glass', marks: 'em strong' }],
       labels: { strong: 'Bold', em: 'Accent' },
       preview: 'https://main--site--org.aem.live/styles/preview.css',
       error: '',
@@ -28,12 +24,7 @@ describe('rich text site settings', () => {
 
   [
     [{ kind: 'colour', name: 'x' }, 'unknown kind "colour"'],
-    [{ kind: 'style', name: 'h2', value: '<{text}>' }, '"h2" cannot be a style name'],
-    [{ kind: 'style', name: 'buttons', value: '<{text}>' }, '"buttons" cannot be a style name'],
-    [{ kind: 'style', name: 'two words', value: '<{text}>' }, '"two words" cannot be a style name'],
-    [{ kind: 'style', name: 'tag', value: 'tag' }, 'style "tag" needs {text} exactly once'],
-    [{ kind: 'style', name: 'tag', value: '{text}{text}' }, 'style "tag" needs {text} exactly once'],
-    [{ kind: 'style', name: 'tag', value: '{text}]' }, 'style "tag" needs text before and after {text}'],
+    [{ kind: 'style', name: 'tag', value: 'x' }, 'unknown kind "style"'],
     [{ kind: 'button', name: 'link', value: 'em link' }, 'button "link" must be strong, em or em strong'],
     [{ kind: 'button', name: 'twice', value: 'em em' }, 'button "twice" must be strong, em or em strong'],
     [{ kind: 'mark', name: 'link', label: 'Link' }, 'only strong and em can be relabelled, not "link"'],
@@ -44,7 +35,7 @@ describe('rich text site settings', () => {
     it(`refuses ${JSON.stringify(row)}`, () => {
       const config = richConfig([row]);
       expect(config.error).to.include('Rich text configuration: ').and.include(problem);
-      expect([config.styles, config.preview]).to.deep.equal([[], '']);
+      expect(config.preview).to.equal('');
     });
   });
 
@@ -52,16 +43,10 @@ describe('rich text site settings', () => {
     const config = richConfig([
       { kind: 'button', name: 'a', value: 'em' },
       { kind: 'button', name: 'b', value: 'em' },
-      { kind: 'style', name: 'tag', value: '<{text}>' },
-      { kind: 'style', name: 'tag', value: '[{text}]' },
+      { kind: 'button', name: 'a', value: 'strong' },
     ]);
-    expect(config.error).to.equal('Rich text configuration: button value em is set twice; style tag is set twice.');
-    expect([config.buttons, config.styles]).to.deep.equal([
-      [{ name: 'a', label: 'a', marks: 'em' }],
-      [{
-        name: 'tag', label: 'tag', prefix: '<', suffix: '>',
-      }],
-    ]);
+    expect(config.error).to.equal('Rich text configuration: button value em is set twice; button a is set twice.');
+    expect(config.buttons).to.deep.equal([{ name: 'a', label: 'a', marks: 'em' }]);
     const marks = richConfig([{ kind: 'mark', name: 'em', label: 'Accent' }, { kind: 'mark', name: 'em', label: 'Slant' }]);
     expect(marks.labels.em).to.equal('Accent');
   });
@@ -80,18 +65,15 @@ describe('rich text site settings', () => {
     expect(withPreview(richConfig(), () => sheet).sheet).to.equal(undefined);
   });
 
-  it('grants a field the site styles and button variants it lists', () => {
-    const config = richConfig([
-      { kind: 'style', name: 'eyebrow', value: '[[eyebrow|{text}]]' },
-      { kind: 'button', name: 'glass', value: 'em strong' },
-    ]);
+  it('grants a field the built-in styles and site button variants it lists', () => {
+    const config = richConfig([{ kind: 'button', name: 'glass', value: 'em strong' }]);
     expect([...richCapabilities(undefined, config).allowed]).to.have.members([
-      'strong', 'em', 'link', 'lists', 'buttons', 'buttons em strong', 'body', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'eyebrow',
+      'strong', 'em', 'link', 'lists', 'buttons', 'buttons em strong', 'body', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
     ]);
-    expect([...richCapabilities({ marks: ['em', 'link'], styles: ['eyebrow'] }, config).allowed])
-      .to.have.members(['em', 'link', 'eyebrow', 'body']);
-    expect(richCapabilities({ marks: ['accent', 'bold'], styles: ['h7', 'eyebrow'] }, richConfig()).error)
-      .to.equal('Unknown rich text settings: accent, bold, h7, eyebrow');
+    expect([...richCapabilities({ marks: ['em', 'link'], styles: ['h2'] }, config).allowed])
+      .to.have.members(['em', 'link', 'h2', 'body']);
+    expect(richCapabilities({ marks: ['accent', 'bold'], styles: ['h7', 'kicker'] }, richConfig()).error)
+      .to.equal('Unknown rich text settings: accent, bold, h7, kicker');
     expect(richCapabilities({}, richConfig([{ kind: 'mark', name: 'x' }])).error)
       .to.equal('Rich text configuration: only strong and em can be relabelled, not "x".');
   });
@@ -101,9 +83,8 @@ describe('rich text settings from the settings file', () => {
   const settings = (richtext) => ({ href: SOURCE, json: { richtext } });
   const at = `Block Editor settings: ${SOURCE}`;
 
-  it('reads styles, buttons, marks and a preview resolved against the settings file', () => {
+  it('reads buttons, marks and a preview resolved against the settings file', () => {
     expect(richtextSettings(settings({
-      styles: [{ name: 'eyebrow', label: 'Eyebrow', value: '[[eyebrow|{text}]]' }],
       buttons: [
         { name: 'primary', label: 'Primary', marks: 'strong' },
         { name: 'glass', label: 'Glass', marks: 'em strong' },
@@ -111,9 +92,6 @@ describe('rich text settings from the settings file', () => {
       marks: [{ name: 'em', label: 'Accent' }],
       preview: '/styles/editor-preview.css',
     }))).to.deep.equal({
-      styles: [{
-        name: 'eyebrow', label: 'Eyebrow', prefix: '[[eyebrow|', suffix: ']]',
-      }],
       buttons: [{ name: 'primary', label: 'Primary', marks: 'strong' }, { name: 'glass', label: 'Glass', marks: 'em strong' }],
       labels: { strong: 'Bold', em: 'Accent' },
       preview: 'https://main--site--org.aem.live/styles/editor-preview.css',
@@ -130,9 +108,9 @@ describe('rich text settings from the settings file', () => {
   });
 
   [
-    [settings('eyebrow'), `${at}: richtext must be an object.`],
+    [settings('text'), `${at}: richtext must be an object.`],
     [settings([]), `${at}: richtext must be an object.`],
-    [settings({ styles: { name: 'eyebrow' } }), `${at}: richtext.styles must be a list of objects.`],
+    [settings({ marks: { name: 'em' } }), `${at}: richtext.marks must be a list of objects.`],
     [settings({ buttons: ['strong'] }), `${at}: richtext.buttons must be a list of objects.`],
     [settings({ preview: 5 }), `${at}: richtext.preview must be text.`],
     [{ href: SOURCE, json: [] }, `${at} must hold an object.`],
@@ -156,12 +134,12 @@ describe('rich text settings from the settings file', () => {
 describe('rich text site settings: link types from the settings file', () => {
   const FILE = 'https://main--site--org.aem.live/tools/block-editor/settings.json';
   const TYPES = [{ name: 'internal', label: 'Internal', prefix: '/' }];
-  const STYLE = { kind: 'style', name: 'eyebrow', value: '[[eyebrow|{text}]]' };
+  const BUTTON = { kind: 'button', name: 'glass', value: 'em strong' };
 
   it('reads link types from links, ignoring keys it does not know, and names skipped entries', () => {
     const json = { future: { anything: 1 }, links: [...TYPES, { name: 'Bad' }] };
-    const loaded = withLinkTypes(richConfig([STYLE]), { href: FILE, json });
-    expect([loaded.linkTypes.map(({ name }) => name), loaded.styles.length, loaded.error]).to.deep.equal([['internal'], 1, '']);
+    const loaded = withLinkTypes(richConfig([BUTTON]), { href: FILE, json });
+    expect([loaded.linkTypes.map(({ name }) => name), loaded.buttons.length, loaded.error]).to.deep.equal([['internal'], 1, '']);
     expect(loaded.linkTypesError).to.include('entry 2');
   });
 

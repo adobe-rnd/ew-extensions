@@ -48,10 +48,7 @@ const NO_ALT = 'data-ew-no-alt';
 const sourceRows = new WeakMap();
 const sourceCells = new WeakMap();
 // The DA parser and ProseMirror load only when a rich text cell is written.
-const loadRichCodec = async (styles) => {
-  const { loadRichCodecs } = await import('./rich/codec.js');
-  return (await loadRichCodecs())(styles);
-};
+const loadRichCodec = async () => (await import('./rich/codec.js')).loadRichCodec();
 export const IMAGE_FILE_TYPES = {
   png: 'image/png',
   jpg: 'image/jpeg',
@@ -1316,7 +1313,7 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
       busy = true;
       try {
         const rich = request.changes.find((change) => change.type === 'setCellHtml');
-        const codec = rich ? await loadRichCodec(rich.styles ?? []) : null;
+        const codec = rich ? await loadRichCodec() : null;
         if (codec) assertRequest(request);
         const expected = { html: live.html, blockIndex: live.index };
         if (rich) auditRawCell(codec, rich);

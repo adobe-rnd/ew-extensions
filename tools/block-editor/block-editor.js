@@ -1784,8 +1784,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     });
   }
 
-  // DA's rich text modules: `{ pending }` while loading, then `{ codecs }`, or `{ error }`, which the next load
-  // retries. The codecs read rich cells, so the session's rich projection follows them.
+  // DA's rich text modules: `{ pending }` while loading, then `{ codec }`, or `{ error }`, which the next load
+  // retries. The codec reads rich cells, so the session's rich projection follows it.
   get _richModules() { return this._richLoad; }
 
   set _richModules(modules) {
@@ -1793,8 +1793,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     this._syncRich();
   }
 
-  // The codec for the site's custom styles, once DA's modules have loaded.
-  get _richCodec() { return this._richModules?.codecs?.(this._config.richConfig.styles); }
+  // The rich cell codec, once DA's modules have loaded.
+  get _richCodec() { return this._richModules?.codec; }
 
   // The selected block's rich cells and, once loaded, the codec that reads them.
   _richContext() {
@@ -1806,11 +1806,11 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   // Loaded on first use, so blocks without rich text never load DA's parser.
   _loadRich() {
-    if (this._richModules?.codecs) return null;
+    if (this._richModules?.codec) return null;
     if (this._richModules?.pending) return this._richModules.pending;
-    const codecs = import('./rich/codec.js').then((module) => module.loadRichCodecs());
-    const pending = Promise.all([codecs, import('./rich-text.js')]).then(
-      ([loaded]) => ({ codecs: loaded }),
+    const codec = import('./rich/codec.js').then((module) => module.loadRichCodec());
+    const pending = Promise.all([codec, import('./rich-text.js')]).then(
+      ([loaded]) => ({ codec: loaded }),
       (error) => ({ error: `The rich text editor is unavailable: ${error.message}` }),
     ).then((result) => {
       this._richModules = result;
@@ -1878,9 +1878,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         this._setFieldError({ code: 'STALE_LIVE' });
         return null;
       }
-      const result = await this._apply(edit.request, {
-        type: 'setCellHtml', target: edit.request.target, value, styles: this._config.richConfig.styles,
-      });
+      const result = await this._apply(edit.request, { type: 'setCellHtml', target: edit.request.target, value });
       const current = this.isConnected && this._host.connection === connection
         && session.drafts.get(draftKey) === draft;
       // A write that certainly did not happen can be retried at once.
@@ -1929,9 +1927,9 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const discard = html`<button type="button" class="nx-form-btn-secondary"
       @click=${() => this._discardRich(field.key)}>Discard changes</button>`;
     // Loading and dependency state come first: until the codec runs, no cell is known to be lossy.
-    const { codecs, error } = this._richModules ?? {};
+    const { codec, error } = this._richModules ?? {};
     if (error) return html`<p class="nx-input-error-msg" role="alert">${error}</p>`;
-    if (!codecs) return html`<p>Loading editor…</p>`;
+    if (!codec) return html`<p>Loading editor…</p>`;
     const policy = richCapabilities(field.schema, this._config.richConfig);
     if (policy.error) return html`<p class="nx-input-error-msg" role="alert">${policy.error}</p>`;
     if (field.readOnly) {
@@ -1944,7 +1942,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const target = `${this._richTarget}:${field.key}`;
     const description = [help, value && `Default: ${value}`].filter(Boolean);
     const editorConfig = {
-      codec: this._richCodec,
+      codec,
       target,
       policy,
       label: field.label,
