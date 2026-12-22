@@ -54,9 +54,25 @@ export const groupBy = (items, keyOf) => items.reduce((groups, item) => {
 }, new Map());
 
 // UE `condition` is JsonLogic. EW evaluates this subset, with json-logic-js's meaning for each operator.
-export const CONDITION_OPERATORS = new Set(['var', '==', '===', '!=', '!==', '!', '!!', 'and', 'or', 'in']);
 const truthy = (value) => (Array.isArray(value) ? value.length > 0 : !!value);
 const argsOf = (rule, op) => [rule[op]].flat();
+
+/* eslint-disable eqeqeq -- JsonLogic `==` and `!=` are JavaScript's loose comparisons. */
+const OPERATIONS = {
+  '==': ([a, b]) => a == b,
+  '===': ([a, b]) => a === b,
+  '!=': ([a, b]) => a != b,
+  '!==': ([a, b]) => a !== b,
+  '!': ([value]) => !truthy(value),
+  '!!': ([value]) => truthy(value),
+  // `and` returns the first falsy value, `or` the first truthy one; with none, both return the last value.
+  and: (values) => values.at(values.findIndex((value) => !truthy(value))),
+  or: (values) => values.at(values.findIndex(truthy)),
+  in: ([item, list]) => typeof list?.includes === 'function' && list.includes(item),
+};
+/* eslint-enable eqeqeq */
+
+export const CONDITION_OPERATORS = new Set(['var', ...Object.keys(OPERATIONS)]);
 
 /** The field names a condition reads; document.js has already rejected anything outside the subset. */
 export function conditionVars(rule) {
@@ -66,29 +82,13 @@ export function conditionVars(rule) {
   return op === 'var' ? [argsOf(rule, op)[0]] : argsOf(rule, op).flatMap(conditionVars);
 }
 
-/* eslint-disable eqeqeq -- JsonLogic `==` and `!=` are JavaScript's loose comparisons. */
-const COMPARE = {
-  '==': (a, b) => a == b,
-  '===': (a, b) => a === b,
-  '!=': (a, b) => a != b,
-  '!==': (a, b) => a !== b,
-};
-/* eslint-enable eqeqeq */
-
+/** Evaluates a condition, reading each `var` through `read`. */
 export function evaluateCondition(rule, read) {
   if (Array.isArray(rule)) return rule.map((entry) => evaluateCondition(entry, read));
   if (!rule || typeof rule !== 'object') return rule;
   const [op] = Object.keys(rule);
   const args = argsOf(rule, op);
-  if (op === 'var') return read(args[0]);
-  const values = args.map((arg) => evaluateCondition(arg, read));
-  if (COMPARE[op]) return COMPARE[op](values[0], values[1]);
-  if (op === '!') return !truthy(values[0]);
-  if (op === '!!') return truthy(values[0]);
-  if (op === 'in') return typeof values[1]?.includes === 'function' && values[1].includes(values[0]);
-  // `and` returns the first falsy value or the last one; `or` the first truthy value or the last one.
-  const stop = values.findIndex((value) => truthy(value) === (op === 'or'));
-  return values[stop === -1 ? values.length - 1 : stop];
+  return op === 'var' ? read(args[0]) : OPERATIONS[op]?.(args.map((arg) => evaluateCondition(arg, read)));
 }
 
 /**
