@@ -1,7 +1,6 @@
 import { config as libraryConfig } from './config.js';
 import {
-  normalizeBlockName, isMultiBlockConfigured,
-  buildBlockFieldDefinitions, resolveBlockFields, blockFieldStructure,
+  normalizeBlockName, buildBlockFieldDefinitions, resolveBlockFields, blockFieldStructure,
 } from './fields.js';
 import { tokenKeys } from './schema.js';
 
@@ -25,15 +24,35 @@ const firstSheet = (json) => {
   throw new Error('The block library index does not contain a data sheet.');
 };
 
+const headers = new WeakMap();
+
+/** A DA block header's name and variant: `Cards (dark, wide)` is `cards` with `dark, wide`. */
+export const splitBlockHeader = (header) => {
+  const match = header.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+  return { name: match?.[1] || header, variant: match?.[2] || '' };
+};
+
+/** A block table's name and variant: as built or last written here, else read from its authored header. */
+export const blockHeader = (table) => headers.get(table)
+  ?? splitBlockHeader(table.rows[0]?.textContent.replace(/\s+/g, ' ').trim() ?? '');
+
+export function setBlockHeader(table, name, variant) {
+  table.rows[0].cells[0].textContent = variant ? `${name} (${variant})` : name;
+  headers.set(table, { name, variant });
+}
+
+/**
+ * The block as a DA table, built in the block's own document. Callers pass elements of a DOMParser document, which
+ * has no browsing context, so copied markup never loads or runs; a live `document` would run its inline handlers.
+ */
 export function getBlockTableHtml(block) {
   const [name, ...variants] = block.className.split(' ');
   const rows = [...block.children];
   const maxCols = Math.max(1, ...rows.map((row) => row.children.length));
-  const table = document.createElement('table');
+  const table = block.ownerDocument.createElement('table');
   table.setAttribute('border', '1');
-  const header = table.insertRow().insertCell();
-  header.colSpan = maxCols;
-  header.textContent = variants.length ? `${name} (${variants.join(', ')})` : name;
+  table.insertRow().insertCell().colSpan = maxCols;
+  setBlockHeader(table, name, variants.join(', '));
   rows.forEach((row) => {
     const tr = table.insertRow();
     [...row.children].forEach((column, index) => {
@@ -45,19 +64,14 @@ export function getBlockTableHtml(block) {
   return table;
 }
 
-export function parseVariants(source, path) {
-  const doc = new DOMParser().parseFromString(source, 'text/html');
-  doc.querySelectorAll('img').forEach((image) => {
-    if (image.getAttribute('src')?.startsWith('./')) {
-      try { image.src = new URL(image.getAttribute('src').slice(2), `${new URL(path).origin}/`).href; } catch { /* relative source */ }
-    }
-  });
+// The library's blocks in order; a library-container-start/end pair groups everything between into one block.
+function libraryBlocks(doc) {
   const elements = [...doc.querySelectorAll('body > div, main > div')].flatMap((section) => [...section.children]);
   const blocks = [];
   let group;
   elements.forEach((element) => {
     if (element.classList.contains('library-container-start')) {
-      group = document.createElement('div');
+      group = doc.createElement('div');
       group.dataset.isgroup = 'true';
       if (/^H[1-6]$/.test(element.previousElementSibling?.tagName || '')) group.dataset.groupheading = element.previousElementSibling.textContent;
     } else if (element.classList.contains('library-container-end') && group) {
@@ -67,7 +81,17 @@ export function parseVariants(source, path) {
     } else if (group) group.append(element.cloneNode(true));
     else if (element.tagName === 'DIV' && !element.classList.contains('library-metadata')) blocks.push(element);
   });
-  return blocks.map((block) => {
+  return blocks;
+}
+
+export function parseVariants(source, path) {
+  const doc = new DOMParser().parseFromString(source, 'text/html');
+  doc.querySelectorAll('img').forEach((image) => {
+    if (image.getAttribute('src')?.startsWith('./')) {
+      try { image.src = new URL(image.getAttribute('src').slice(2), `${new URL(path).origin}/`).href; } catch { /* relative source */ }
+    }
+  });
+  return libraryBlocks(doc).map((block) => {
     const previous = block.previousElementSibling?.classList.contains('library-metadata')
       ? block.previousElementSibling.previousElementSibling : block.previousElementSibling;
     const [name, ...variants] = block.className.split(' ');
@@ -83,7 +107,7 @@ export function parseVariants(source, path) {
     });
     metadata?.remove();
     if (block.dataset.isgroup) {
-      item.dom = document.createElement('div');
+      item.dom = doc.createElement('div');
       [...block.children].forEach((child) => item.dom.append(child.tagName === 'DIV' ? getBlockTableHtml(child) : child.cloneNode(true)));
     } else item.dom = getBlockTableHtml(block);
     return item;
@@ -217,16 +241,11 @@ export function loadBlockLibrary(org, site) {
   }
   return libraries.get(key);
 }
-export const loadBlockOptions = async (org, site) => (await loadBlockLibrary(org, site)).options;
-export const isMultiBlock = async (org, site, name) => (
-  isMultiBlockConfigured((await loadBlockLibrary(org, site)).editor, name)
-);
 export const resetBlockLibraryCache = () => {
   libraries.clear();
   settingsFiles.clear();
   stylesheets.clear();
 };
-export const resetBlockOptionsCache = resetBlockLibraryCache;
 
 const blockTables = (item) => (item.dom.tagName === 'TABLE' ? [item.dom]
   : [...item.dom.children].filter((child) => child.tagName === 'TABLE'));
@@ -258,7 +277,8 @@ export async function getBlockFieldTemplate(blocks, name, variant, actions, sele
     (await block.loadVariants).map((item) => ({ item, path: block.path }))
   )))).flat();
   const candidates = await Promise.all(variants.flatMap(({ item, path }) => (
-    blockTables(item).map((dom) => ({ item: { ...item, dom }, path }))
+    blockTables(item).filter((dom) => normalizeBlockName(blockHeader(dom).name) === normalizeBlockName(name))
+      .map((dom) => ({ item: { ...item, dom }, path }))
   ))
     .map(async (candidate) => {
       const html = candidate.item.dom.outerHTML;
@@ -269,7 +289,6 @@ export async function getBlockFieldTemplate(blocks, name, variant, actions, sele
     }));
   const wanted = new Set(tokenKeys(variant));
   const best = candidates.reduce((top, candidate) => {
-    if (normalizeBlockName(candidate.template.name) !== normalizeBlockName(name)) return top;
     const keys = tokenKeys(candidate.template.variant);
     if (!keys.every((key) => wanted.has(key))) return top;
     const fit = fieldFit(candidate, selection);
@@ -280,45 +299,26 @@ export async function getBlockFieldTemplate(blocks, name, variant, actions, sele
   return best.rank[0] ? best.candidate : { ...best.candidate, fallback: true };
 }
 
-export async function getBlockVariantOptions(blocks, name) {
-  const found = new Set();
-  (await Promise.all(blocks.map((block) => block.loadVariants))).flat().forEach((item) => {
-    const headers = blockTables(item).map((table) => table.rows[0]?.textContent.trim());
-    (headers.length ? headers : [null]).forEach((header) => {
-      const match = (header || item.name || '').match(/^(.*\S)\s*\(([^)]+)\)\s*$/);
-      const base = match?.[1] || (item.variants ? item.name : header || item.name);
-      const variant = match?.[2] || item.variants;
-      if (variant && normalizeBlockName(base) === normalizeBlockName(name)) found.add(variant);
-    });
-  });
-  return [...found];
-}
-
 export async function getBlockVariantChoices(blocks, name) {
   const choices = new Map();
   const items = (await Promise.all(blocks.map((block) => block.loadVariants))).flat();
   items.forEach((item) => {
-    const display = item.name?.match(/^(.*\S)\s*\(([^)]+)\)\s*$/);
+    const display = splitBlockHeader(item.name ?? '');
     const grouped = item.dom.tagName !== 'TABLE';
     blockTables(item).forEach((table) => {
-      const header = table.rows[0]?.textContent.trim() || '';
-      const source = header.match(/^(.*\S)\s*\(([^)]+)\)\s*$/);
-      if (!source || normalizeBlockName(source[1]) !== normalizeBlockName(name)) return;
-      const value = source[2].trim();
-      const label = grouped && normalizeBlockName(display?.[1]) !== normalizeBlockName(name)
-        ? null : display?.[2]?.trim();
+      const source = blockHeader(table);
+      const value = source.variant.trim();
+      if (!value || normalizeBlockName(source.name) !== normalizeBlockName(name)) return;
+      const label = grouped && normalizeBlockName(display.name) !== normalizeBlockName(name)
+        ? null : display.variant.trim();
       choices.set(value, { value, label: label || value });
     });
   });
   return [...choices.values()];
 }
 
-export async function getMultiBlockTemplateRow(org, site, name) {
-  const { blocks } = await loadBlockLibrary(org, site);
+export async function getMultiBlockTemplateRow(blocks, name) {
   const match = (await Promise.all(blocks.map((block) => block.loadVariants))).flat()
-    .flatMap(blockTables).find((table) => {
-      const header = table.rows[0]?.textContent.trim() || '';
-      return normalizeBlockName(header.replace(/\s*\([^)]*\)\s*$/, '')) === normalizeBlockName(name);
-    });
+    .flatMap(blockTables).find((table) => normalizeBlockName(blockHeader(table).name) === normalizeBlockName(name));
   return match?.rows[1] || null;
 }

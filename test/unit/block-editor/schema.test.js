@@ -85,7 +85,7 @@ describe('block editor variant tokens', () => {
 
 describe('block editor field validation', () => {
   it('keeps tiny and huge decimal bounds enforceable', () => {
-    const settings = { type: 'number', min: '0.0000001', max: '1000000000000000000000' };
+    const settings = { type: 'number', min: 1e-7, max: 1e21 };
     expect(validateValue('0', settings).map(({ message }) => message))
       .to.deep.equal(['Use a number greater than or equal to 0.0000001.']);
     expect(validateValue('2000000000000000000000', settings)).to.have.length(1);
@@ -95,18 +95,16 @@ describe('block editor field validation', () => {
     const cases = [
       ['', {}, []],
       ['  ', { required: true }, ['Required']],
-      ['', { required: false, min: '3' }, []],
-      ['ab', { min: '3', max: '5' }, ['Use at least 3 characters.']],
-      ['😀', { min: '1', max: '1' }, []],
-      ['abcdef', { max: '1' }, ['Use 1 character or fewer.']],
-      ['abc', { min: '1.5', max: '-1' }, []],
-      ['abc', { min: '5', max: '2' }, []],
-      ['12', { min: '5' }, ['Use at least 5 characters.']],
-      [' 12 ', { type: 'number', min: '5' }, []],
-      ['4.5', { type: 'number', min: '5', max: '-1' }, []],
-      ['-3', { type: 'number', min: '-2.5' }, ['Use a number greater than or equal to -2.5.']],
-      ['11', { type: 'number', max: '10' }, ['Use a number less than or equal to 10.']],
-      ...['1e3', '0x10', 'Infinity', 'abc', ' '].map((value) => [value, { type: 'number', min: '0' }, ['Enter a number.']]),
+      ['', { required: false, min: 3 }, []],
+      ['ab', { min: 3, max: 5 }, ['Use at least 3 characters.']],
+      ['😀', { min: 1, max: 1 }, []],
+      ['abcdef', { max: 1 }, ['Use 1 character or fewer.']],
+      ['abc', { min: 1.5, max: -1 }, []],
+      ['12', { min: 5 }, ['Use at least 5 characters.']],
+      [' 12 ', { type: 'number', min: 5 }, []],
+      ['-3', { type: 'number', min: -2.5 }, ['Use a number greater than or equal to -2.5.']],
+      ['11', { type: 'number', max: 10 }, ['Use a number less than or equal to 10.']],
+      ...['1e3', '0x10', 'Infinity', 'abc', ' '].map((value) => [value, { type: 'number', min: 0 }, ['Enter a number.']]),
     ];
     for (const [value, config, messages] of cases) {
       expect(validateValue(value, config).map(({ message }) => message), JSON.stringify([value, config]))

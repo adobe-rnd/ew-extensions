@@ -104,6 +104,10 @@ export class EwRichText extends LitElement {
     this._view?.destroy();
     this._view = null;
     clearTimeout(this._adoptTimer);
+    // The destroyed view never delivers compositionend, and the next view is built from the latest value.
+    this._composing = false;
+    this._adoptPending = false;
+    this._pendingBase = undefined;
   }
 
   _resetHistory() {
@@ -234,11 +238,15 @@ export class EwRichText extends LitElement {
 
   _change(before, state) {
     const key = this._serialize(state.doc);
-    if (key === null) return this._refuse();
+    if (key === null) {
+      this._refuse();
+      return false;
+    }
     this._view.updateState(state);
     this._undo.push(before);
     this._redo = [];
-    return this._emit(key, state.doc);
+    this._emit(key, state.doc);
+    return true;
   }
 
   // The codec throws on a document it cannot store without loss.
@@ -424,19 +432,16 @@ export class EwRichText extends LitElement {
     const { href } = composed;
     const { state } = this._view;
     const styleArg = canStyle && value.style !== initial.style ? value.style : undefined;
-    const changes = {
-      link: () => setLink(state, href, styleArg),
-      button: () => (edit ? editButton(state, label, href, value.style) : addButton(state, label, href, value.style)),
-    };
-    const tr = changes[type]();
+    const button = edit ? editButton : addButton;
+    const tr = type === 'link' ? setLink(state, href, styleArg) : button(state, label, href, value.style);
     const applied = tr && state.applyTransaction(tr);
-    const changed = applied && applied.state.doc !== state.doc;
-    if (!applied?.transactions.length || (changed && this._serialize(applied.state.doc) === null)) {
+    if (!applied?.transactions.length) {
       this._refuse();
       return;
     }
-    if (changed) this._change(state, applied.state);
-    else this._show(applied.state);
+    // A change the codec refuses keeps the form open.
+    if (applied.state.doc === state.doc) this._show(applied.state);
+    else if (!this._change(state, applied.state)) return;
     this._closeForm();
   }
 
@@ -506,9 +511,10 @@ export class EwRichText extends LitElement {
     this._resetHistory();
   }
 
-  updated() {
+  updated(changed) {
     if (!this._view && !this._readOnly) this._mount();
-    else this._view?.setProps({});
+    // The view reads `editable` only when its props change.
+    else if (changed.has('disabled')) this._view?.setProps({});
     const tool = this._syncTools();
     if (this._focusForm) {
       this._focusForm = false;

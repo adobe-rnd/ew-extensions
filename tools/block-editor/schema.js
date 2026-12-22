@@ -46,13 +46,6 @@ export function replaceTokens(variant, remove = [], add = []) {
   return [...kept.values()].toSpliced(anchor ?? kept.size, 0, ...added.values()).join(', ');
 }
 
-// A small reduce instead of Map.groupBy (ES2024), which needs Safari 17.4+.
-export const groupBy = (items, keyOf) => items.reduce((groups, item) => {
-  const key = keyOf(item);
-  groups.set(key, [...(groups.get(key) ?? []), item]);
-  return groups;
-}, new Map());
-
 // UE `condition` is JsonLogic. EW evaluates this subset, with json-logic-js's meaning for each operator.
 const truthy = (value) => (Array.isArray(value) ? value.length > 0 : !!value);
 const argsOf = (rule, op) => [rule[op]].flat();
@@ -75,7 +68,7 @@ const OPERATIONS = {
 export const CONDITION_OPERATORS = new Set(['var', ...Object.keys(OPERATIONS)]);
 
 /** The field names a condition reads; document.js has already rejected anything outside the subset. */
-export function conditionVars(rule) {
+function conditionVars(rule) {
   if (Array.isArray(rule)) return rule.flatMap(conditionVars);
   if (!rule || typeof rule !== 'object') return [];
   const [op] = Object.keys(rule);
@@ -99,7 +92,7 @@ export function projectModelConditions(fields, valueOf) {
   if (!fields.some((field) => field.condition !== undefined)) {
     return { fields, controllers: new Set(), configured: false };
   }
-  const scopes = groupBy(fields, (field) => field.itemIndex ?? -1);
+  const scopes = Map.groupBy(fields, (field) => field.itemIndex ?? -1);
   const named = (field, name) => scopes.get(field.itemIndex ?? -1).find((other) => other.name === name);
   const visible = new Map();
   const isVisible = (field, path = new Set()) => {
@@ -140,6 +133,18 @@ export function variantGroup(name, type, list) {
 
 const characters = (n) => `${n} character${n === 1 ? '' : 's'}`;
 
+// A number as a plain decimal for a message: `${1e-7}` is "1e-7".
+const decimalText = (number) => {
+  const [mantissa, exponent] = String(number).split('e');
+  if (!exponent) return mantissa;
+  const sign = mantissa.startsWith('-') ? '-' : '';
+  const [whole, fraction = ''] = mantissa.replace('-', '').split('.');
+  const digits = whole + fraction;
+  const point = whole.length + Number(exponent);
+  if (point <= 0) return `${sign}0.${'0'.repeat(-point)}${digits}`;
+  return point >= digits.length ? `${sign}${digits.padEnd(point, '0')}` : `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
+};
+
 // Text measures length in code points against whole, non-negative bounds; numbers compare values.
 const MEASURES = {
   text: {
@@ -151,12 +156,12 @@ const MEASURES = {
   number: {
     read: (text) => parseDecimal(text.trim()),
     bound: (n) => n,
-    min: (n, text) => `Use a number greater than or equal to ${text}.`,
-    max: (n, text) => `Use a number less than or equal to ${text}.`,
+    min: (n) => `Use a number greater than or equal to ${decimalText(n)}.`,
+    max: (n) => `Use a number less than or equal to ${decimalText(n)}.`,
   },
 };
 
-/** Bounds with min > max are ignored. Messages never include the value or its length. */
+/** Messages never include the value or its length. */
 export function validateValue(value, config) {
   const issue = (message) => ({ severity: config.severity === 'warning' ? 'warning' : 'error', message });
   const text = String(value ?? '');
@@ -165,11 +170,10 @@ export function validateValue(value, config) {
   const measure = config.type === 'number' ? MEASURES.number : MEASURES.text;
   const size = measure.read(text);
   if (size === null) return [issue('Enter a number.')];
-  const min = measure.bound(parseDecimal(config.min));
-  const max = measure.bound(parseDecimal(config.max));
-  if (min !== null && max !== null && min > max) return [];
+  const min = Number.isFinite(config.min) ? measure.bound(config.min) : null;
+  const max = Number.isFinite(config.max) ? measure.bound(config.max) : null;
   return [
-    min !== null && size < min && issue(measure.min(min, config.min)),
-    max !== null && size > max && issue(measure.max(max, config.max)),
+    min !== null && size < min && issue(measure.min(min)),
+    max !== null && size > max && issue(measure.max(max)),
   ].filter(Boolean);
 }

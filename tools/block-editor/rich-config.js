@@ -88,46 +88,40 @@ const SETTINGS = 'Block Editor settings';
 const isObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
 const isText = (value) => typeof value === 'string' && value.trim() !== '';
 
-// Why a `links` entry is skipped, or '' when it is valid. Each check relies on the ones before it.
-function linkTypeProblem(entry, at, seen) {
-  if (!isObject(entry)) return `${at} is not an object`;
+// A `links` entry as `{ type }`, or `{ problem }` saying why it is skipped. Each check relies on the ones before it.
+function readLinkType(entry, at, seen) {
+  const problem = (text) => ({ problem: text });
+  if (!isObject(entry)) return problem(`${at} is not an object`);
   const {
     name, label, prefix, suffix = '', input, hash,
   } = entry;
-  if (typeof name !== 'string' || !NAME.test(name)) return `${at} needs a name of lowercase letters, digits and hyphens`;
-  if (seen.has(name)) return `${at} repeats the name "${name}"`;
-  if (!isText(label)) return `"${name}" needs a label`;
-  if (!isText(prefix) || typeof suffix !== 'string') return `"${name}" needs a prefix, and a suffix must be text`;
+  if (typeof name !== 'string' || !NAME.test(name)) return problem(`${at} needs a name of lowercase letters, digits and hyphens`);
+  if (seen.has(name)) return problem(`${at} repeats the name "${name}"`);
+  if (!isText(label)) return problem(`"${name}" needs a label`);
+  if (!isText(prefix) || typeof suffix !== 'string') return problem(`"${name}" needs a prefix, and a suffix must be text`);
   if (/[\s#{}\\]/.test(prefix + suffix) || hasControls(prefix + suffix)) {
-    return `"${name}" cannot have whitespace, #, {, } or \\ in its prefix or suffix`;
+    return problem(`"${name}" cannot have whitespace, #, {, } or \\ in its prefix or suffix`);
   }
   if (!isLinkTypeTarget(`${prefix}x${suffix}`)) {
-    return `"${name}" must make a path starting with / or an http, https, mailto or tel URL`;
+    return problem(`"${name}" must make a path starting with / or an http, https, mailto or tel URL`);
   }
-  if (input !== undefined && typeof input !== 'string') return `"${name}" needs its input label as text`;
-  if (hash !== undefined && typeof hash !== 'boolean') return `"${name}" needs hash as true or false`;
-  return '';
+  if (input !== undefined && typeof input !== 'string') return problem(`"${name}" needs its input label as text`);
+  if (hash !== undefined && typeof hash !== 'boolean') return problem(`"${name}" needs hash as true or false`);
+  seen.add(name);
+  return {
+    type: {
+      name, label: label.trim(), prefix, suffix, input: input?.trim() || 'Destination', hash: hash === true,
+    },
+  };
 }
 
 /** The site's link types (`links` in its settings file): valid entries in order, and one error naming the rest. */
 export function readLinkTypes(json) {
   if (!Array.isArray(json)) return { types: [], error: 'Link types: links must be a list of link types.' };
   const seen = new Set();
-  const problems = [];
-  const types = json.flatMap((entry, index) => {
-    const problem = linkTypeProblem(entry, `entry ${index + 1}`, seen);
-    if (problem) {
-      problems.push(problem);
-      return [];
-    }
-    const {
-      name, label, prefix, suffix = '', input, hash,
-    } = entry;
-    seen.add(name);
-    return [{
-      name, label: label.trim(), prefix, suffix, input: input?.trim() || 'Destination', hash: hash === true,
-    }];
-  });
+  const read = json.map((entry, index) => readLinkType(entry, `entry ${index + 1}`, seen));
+  const types = read.flatMap(({ type }) => type ?? []);
+  const problems = read.flatMap(({ problem }) => problem ?? []);
   return { types, error: problems.length ? `Link types: skipped ${problems.join('; ')}.` : '' };
 }
 
@@ -194,13 +188,6 @@ function readRichtext(at, settings) {
   return { rows, unknown: Object.keys(richtext).filter((key) => !RICH_KEYS.includes(key)) };
 }
 
-// `richtext` from the settings file as rows, each keeping the file as its `source`, and the `title` errors
-// start with. `error` is set when the file or its `richtext` cannot be read.
-function richtextRows(settings) {
-  const at = `${SETTINGS}: ${settings.href}`;
-  return { title: `${at}: richtext`, ...readRichtext(at, settings) };
-}
-
 /**
  * The site's rich text settings from `richtext` in the settings file: `buttons`, `marks` and a
  * `preview` stylesheet resolved against the file. Without them, rich text uses the built-in defaults.
@@ -208,7 +195,10 @@ function richtextRows(settings) {
  */
 export function richtextSettings(settings) {
   if (!settings?.href) return richConfig();
-  const { rows = [], error, title, unknown = [] } = richtextRows(settings);
+  const at = `${SETTINGS}: ${settings.href}`;
+  const title = `${at}: richtext`;
+  // Rows keep the file as their `source`; `error` is set when the file or its `richtext` cannot be read.
+  const { rows = [], error, unknown = [] } = readRichtext(at, settings);
   const config = richConfig(rows, title);
   if (error) return { ...config, error };
   if (!unknown.length) return config;

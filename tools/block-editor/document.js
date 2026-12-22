@@ -1,8 +1,8 @@
-import { linkPair, normalizeBlockName } from './fields.js';
-import { getBlockTableHtml } from './library.js';
+import { linkPair, normalizeBlockName, targetKey } from './fields.js';
+import { blockHeader, getBlockTableHtml, setBlockHeader } from './library.js';
 import { CONDITION_OPERATORS, splitTokens, variantGroup } from './schema.js';
 import { parseOptionList } from './settings.js';
-import { safeHref } from './rich-html.js';
+import { clearSelection, safeHref, SELECTION } from './rich-html.js';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 // DA's live HTML shows the `:name:` text it stores as an empty `span.icon.icon-name`. Read it back as that text so
@@ -18,19 +18,6 @@ const restoreIcons = (doc) => {
   return doc;
 };
 const parse = (html) => restoreIcons(new DOMParser().parseFromString(html, 'text/html'));
-const SELECTION = 'ProseMirror-yjs-selection';
-// y-prosemirror (DA uses 1.2.x) marks a collaborator's selection with this class and an inline
-// `background-color`, on the selected element or on a span it wraps around selected text. Only those
-// are dropped, so authored classes and styles on a highlighted element stay.
-const clearSelection = (element) => {
-  element.classList.remove(SELECTION);
-  if (!element.classList.length) element.removeAttribute('class');
-  if (element.style.getPropertyValue('background-color')) {
-    element.style.removeProperty('background-color');
-    if (!element.style.length) element.removeAttribute('style');
-  }
-  if (element.localName === 'span' && !element.attributes.length) element.replaceWith(...element.childNodes);
-};
 // DA's live HTML carries editor-only markup: prose indexes, ProseMirror widgets and collaborators'
 // cursor and selection decorations. None of it is content, so it is dropped before anything reads it.
 const cleanLive = (doc) => {
@@ -42,7 +29,7 @@ const cleanLive = (doc) => {
 };
 const parseLive = (html) => cleanLive(parse(html));
 const text = (value) => value.replace(/\s+/g, ' ').trim();
-const targetFor = (index, extra = {}) => ({ attribute: 'source-block', index, ...extra });
+const targetFor = (index) => ({ attribute: 'source-block', index });
 // Marks, only while a write is built, an image this session wrote without alt.
 const NO_ALT = 'data-ew-no-alt';
 const sourceRows = new WeakMap();
@@ -179,23 +166,17 @@ function describeField(element, target) {
   };
 }
 
-export function describeBlock({ html, index = 0 }) {
-  const doc = parse(html);
-  const table = doc.querySelector('table');
+function describeTable(table, index) {
   if (!table || !table.rows.length) throw fail('INVALID_BLOCK', 'A block table is required.');
-  const header = text(table.rows[0].textContent);
-  const match = header.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
-  const name = match?.[1] || header;
-  const variant = match?.[2] || '';
+  const { name, variant } = blockHeader(table);
   const target = targetFor(index);
   const rows = [...table.rows].slice(1).map((row, rowIndex) => ({
     // Rich cells stay unparsed here: the codec reads `html` only once a rich field needs it.
     cells: [...row.cells].map((cell, cellIndex) => ({
       colspan: cell.colSpan,
       rowspan: cell.rowSpan,
-      fields: contentFields(cell).map((element, fieldIndex) => ({
-        ...describeField(element, { ...target, rowIndex, cellIndex, fieldIndex }),
-      })),
+      fields: contentFields(cell).map((element, fieldIndex) => (
+        describeField(element, { ...target, rowIndex, cellIndex, fieldIndex }))),
       html: cell.innerHTML,
       richTarget: { ...target, rowIndex, cellIndex },
     })),
@@ -210,6 +191,8 @@ export function describeBlock({ html, index = 0 }) {
   });
   return { name, variant, target, rows };
 }
+
+export const describeBlock = ({ html, index = 0 }) => describeTable(parse(html).querySelector('table'), index);
 
 function sourceBlocks(doc) {
   return [...doc.querySelectorAll('main > div > div[class], main > div > table')]
@@ -377,18 +360,6 @@ function flattenModel(model) {
   return flat;
 }
 
-// A bound as the plain decimal the validator parses: `${1e-7}` is "1e-7", which it would reject and drop.
-const decimalText = (number) => {
-  const [mantissa, exponent] = String(number).split('e');
-  if (!exponent) return mantissa;
-  const sign = mantissa.startsWith('-') ? '-' : '';
-  const [whole, fraction = ''] = mantissa.replace('-', '').split('.');
-  const digits = whole + fraction;
-  const point = whole.length + Number(exponent);
-  if (point <= 0) return `${sign}0.${'0'.repeat(-point)}${digits}`;
-  return point >= digits.length ? `${sign}${digits.padEnd(point, '0')}` : `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
-};
-
 // UE `validation` keys: lengths for text, numberMin/numberMax for the number component.
 function modelValidation(definition) {
   const { required, validation = {} } = definition;
@@ -420,8 +391,8 @@ function modelValidation(definition) {
     rules: {
       ...(number ? { type: 'number' } : {}),
       ...(required ? { required: true } : {}),
-      ...(min === undefined ? {} : { min: decimalText(min) }),
-      ...(max === undefined ? {} : { max: decimalText(max) }),
+      ...(min === undefined ? {} : { min }),
+      ...(max === undefined ? {} : { max }),
       ...(severity ? { severity } : {}),
     },
   };
@@ -497,10 +468,12 @@ function modelFieldOptions(definition) {
   return { values, optionDisplay };
 }
 
-const modelSelector = (located) => located.replace(/\[(src|alt|href)\]$/, '');
-const countMatches = (scope, located) => {
-  try { return scope.querySelectorAll(modelSelector(located)).length; } catch { return -1; }
+// A model selector may end in `[src]`, `[alt]` or `[href]`: the attribute of the selected element that is edited.
+const selectorParts = (located) => {
+  const attribute = located.match(/\[(src|alt|href)\]$/)?.[1];
+  return { attribute, selector: attribute ? located.slice(0, -attribute.length - 2) : located };
 };
+const modelSelector = (located) => selectorParts(located).selector;
 // Row, cell and top-level cell child holding `node`, within a div-shaped block root.
 function locate(root, node) {
   const rowIndex = [...root.children].findIndex((entry) => entry.contains(node));
@@ -539,8 +512,6 @@ function planOptional(root, { definitions, index, itemIndex, present }) {
   const row = definition.ew.optional === 'row';
   const scopeOf = (base) => (itemIndex === undefined ? base : base.children[itemIndex]);
   const located = definitions.map((entry) => entry?.ew?.selector);
-  const counts = (scope) => located.map((entry) => (typeof entry === 'string' ? countMatches(scope, entry) : 0));
-  const before = counts(scopeOf(root));
   const copy = root.cloneNode(true);
   const scope = scopeOf(copy);
   // Matched elements, not just counts: a positional selector can keep one match yet move to another element.
@@ -548,7 +519,10 @@ function planOptional(root, { definitions, index, itemIndex, present }) {
     if (typeof entry !== 'string') return [];
     try { return [...scope.querySelectorAll(modelSelector(entry))]; } catch { return null; }
   });
+  // An invalid selector counts as -1.
+  const size = (list) => (list ? list.length : -1);
   const boundBefore = bound();
+  const before = boundBefore.map(size);
   const changes = [];
   if (present) {
     const place = locate(copy, scope.querySelector(modelSelector(located[index])));
@@ -595,9 +569,9 @@ function planOptional(root, { definitions, index, itemIndex, present }) {
       });
     }
   }
-  const after = counts(scope);
-  if (!present && after[index] !== 1) return { error: 'The ew.template does not match this field\'s ew.selector.' };
   const boundAfter = bound();
+  const after = boundAfter.map(size);
+  if (!present && after[index] !== 1) return { error: 'The ew.template does not match this field\'s ew.selector.' };
   const rebinds = (other) => {
     const [was, now] = [boundBefore[other], boundAfter[other]];
     if (was === null || now === null) return was !== now;
@@ -606,8 +580,8 @@ function planOptional(root, { definitions, index, itemIndex, present }) {
   if (after.some((count, other) => other !== index && (count !== before[other] || rebinds(other)))) {
     return { error: `${present ? 'Removing' : 'Adding'} this would change which content other fields edit.` };
   }
-  const value = definition.ew.default;
-  if (!present && value !== undefined && !/\[(src|alt|href)\]$/.test(located[index])) {
+  const value = definition.ew.default === undefined ? '' : `${definition.ew.default}`.trim();
+  if (!present && value && !selectorParts(located[index]).attribute) {
     const added = scope.querySelector(modelSelector(located[index]));
     const place = locate(copy, added);
     // A link's text belongs to the content field that holds the link, as resolveModelFields reads it.
@@ -615,7 +589,7 @@ function planOptional(root, { definitions, index, itemIndex, present }) {
       element === added || (added.matches('a') && element.querySelector('a') === added))) : -1;
     if (fieldIndex >= 0) {
       changes.push({
-        type: 'setText', rowIndex: place.rowIndex, cellIndex: place.cellIndex, fieldIndex, value: `${value}`,
+        type: 'setText', rowIndex: place.rowIndex, cellIndex: place.cellIndex, fieldIndex, value,
       });
     }
   }
@@ -675,7 +649,7 @@ function unsupportedModelSettings(definition) {
     .map((key) => `ew.${key}`)];
 }
 
-export function resolveModelFields(snapshot, model, { multi = false } = {}) {
+function resolveFields(snapshot, model, multi) {
   const block = snapshot?.blocks.find((entry) => (
     entry.target.index === snapshot.selectedBlock?.index
     && entry.target.attribute === snapshot.selectedBlock?.attribute
@@ -684,16 +658,17 @@ export function resolveModelFields(snapshot, model, { multi = false } = {}) {
   const source = sourceBlocks(parse(snapshot.html))[block.target.index];
   if (!source) return [];
   const table = blockTable(source);
-  const root = document.createElement('div');
+  const doc = source.ownerDocument;
+  const root = doc.createElement('div');
   root.className = source.tagName === 'TABLE'
     ? [block.name, ...block.variant.split(',')]
       .map((value) => normalizeBlockName(value).replaceAll(' ', '-')).filter(Boolean).join(' ')
     : source.className;
   const candidates = [];
   [...table.rows].slice(1).forEach((row, rowIndex) => {
-    const rowElement = root.appendChild(document.createElement('div'));
+    const rowElement = root.appendChild(doc.createElement('div'));
     [...row.cells].forEach((cell, cellIndex) => {
-      const column = rowElement.appendChild(document.createElement('div'));
+      const column = rowElement.appendChild(doc.createElement('div'));
       column.innerHTML = cell.innerHTML;
       contentFields(column).forEach((element, fieldIndex) => {
         const field = block.rows[rowIndex]?.cells[cellIndex]?.fields[fieldIndex];
@@ -750,8 +725,7 @@ export function resolveModelFields(snapshot, model, { multi = false } = {}) {
     if (choices.error) return invalid(choices.error);
     const located = definition.ew?.selector;
     if (typeof located !== 'string' || !located.trim()) return invalid('Model fields need an ew.selector.');
-    const attribute = located.match(/\[(src|alt|href)\]$/)?.[1];
-    const selector = attribute ? located.slice(0, -attribute.length - 2) : located;
+    const { attribute, selector } = selectorParts(located);
     let matches;
     try { matches = [...scope.querySelectorAll(selector)]; } catch {
       return invalid(`Invalid selector: ${located}`);
@@ -827,12 +801,13 @@ export function resolveModelFields(snapshot, model, { multi = false } = {}) {
     };
   };
   const fields = scopes.flatMap((scope, itemIndex) => definitions.flatMap((definition, index) => (
-    [resolveDefinition(scope, itemIndex, definition, index)].flat()
-      .map((field) => (definition?.[SECTION] ? { ...field, section: definition[SECTION] } : field)))));
-  fields.forEach((field) => {
-    const condition = field.name && definitions.find((definition) => definition?.name === field.name)?.condition;
-    if (condition !== undefined) field.condition = condition;
-  });
+    [resolveDefinition(scope, itemIndex, definition, index)].flat().map((field) => ({
+      ...field,
+      ...(definition?.[SECTION] ? { section: definition[SECTION] } : {}),
+      ...(field.name && definition?.condition !== undefined ? { condition: definition.condition } : {}),
+    })))));
+  const targets = Map.groupBy(fields.filter((field) => field.target), (field) => (
+    `${targetKey(field.target)}:${field.property}`));
   const richCells = fields.filter((field) => field.type === 'richtext' && field.target);
   fields.forEach((field) => {
     if (!field.target) return;
@@ -843,10 +818,7 @@ export function resolveModelFields(snapshot, model, { multi = false } = {}) {
       field.error = `This content is edited by the rich text field ${owner.label}.`;
       return;
     }
-    const duplicates = fields.filter((other) => (
-      other.target && JSON.stringify(other.target) === JSON.stringify(field.target)
-      && other.property === field.property
-    ));
+    const duplicates = targets.get(`${targetKey(field.target)}:${field.property}`);
     if (duplicates.length > 1) {
       duplicates.forEach((other) => {
         other.readOnly = true;
@@ -855,6 +827,23 @@ export function resolveModelFields(snapshot, model, { multi = false } = {}) {
     }
   });
   return fields;
+}
+
+const resolved = new WeakMap();
+
+/**
+ * The selected block's model fields. A snapshot is replaced, never changed, so the fields are kept per
+ * snapshot, model and `multi`; callers must not change the returned fields.
+ */
+export function resolveModelFields(snapshot, model, { multi = false } = {}) {
+  if (!snapshot || !model) return resolveFields(snapshot, model, multi);
+  if (!resolved.has(snapshot)) resolved.set(snapshot, new WeakMap());
+  const byModel = resolved.get(snapshot);
+  if (!byModel.has(model)) byModel.set(model, new Map());
+  const byMulti = byModel.get(model);
+  const key = Boolean(multi);
+  if (!byMulti.has(key)) byMulti.set(key, resolveFields(snapshot, model, multi));
+  return byMulti.get(key);
 }
 
 function replaceText(element, value) {
@@ -873,8 +862,7 @@ function applyChange(table, change, codec, richValue) {
   const { target } = change;
   const row = table.rows[change.rowIndex + 1];
   if (change.type === 'setBlockVariant') {
-    const { name } = describeBlock({ html: table.outerHTML });
-    table.rows[0].cells[0].textContent = change.value ? `${name} (${change.value})` : name;
+    setBlockHeader(table, blockHeader(table).name, change.value);
     return;
   }
   if (change.type === 'appendBlockRow') {
@@ -997,7 +985,7 @@ function writeTable(element, table, change) {
     return element;
   }
   if (change.type === 'setBlockVariant') {
-    const { name, variant } = describeBlock({ html: table.outerHTML });
+    const { name, variant } = blockHeader(table);
     element.className = [
       normalizeBlockName(name).replaceAll(' ', '-'),
       // One class per token with inner spaces hyphenated, like EDS: `Columns (fullsize center)` → `fullsize-center`.
@@ -1005,9 +993,9 @@ function writeTable(element, table, change) {
     ].join(' ');
   }
   element.replaceChildren(...[...table.rows].slice(1).map((row) => {
-    const div = sourceRows.get(row)?.cloneNode(false) || document.createElement('div');
+    const div = sourceRows.get(row)?.cloneNode(false) || element.ownerDocument.createElement('div');
     [...row.cells].forEach((cell) => {
-      const column = sourceCells.get(cell)?.cloneNode(false) || document.createElement('div');
+      const column = sourceCells.get(cell)?.cloneNode(false) || element.ownerDocument.createElement('div');
       column.innerHTML = cell.innerHTML;
       div.append(column);
     });
@@ -1143,7 +1131,7 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
     const elements = sourceBlocks(doc);
     const raw = sourceBlocks(rawDoc);
     const blocks = elements.map((element, blockIndex) => {
-      const block = describeBlock({ html: blockTable(element).outerHTML, index: blockIndex });
+      const block = describeTable(blockTable(element), blockIndex);
       const rawRows = [...blockTable(raw[blockIndex]).rows].slice(1);
       block.rows.forEach((row, rowIndex) => row.cells.forEach((cell, cellIndex) => {
         cell.html = rawRows[rowIndex]?.cells[cellIndex]?.innerHTML ?? cell.html;
@@ -1200,8 +1188,8 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
     const cell = rawCell(reply, change.target);
     return { sentKey: sent.key, received: cell ? codec.inspectCell(cell, { source: 'live' }) : { ok: false } };
   };
-  // The document-wide cleanup above drops every class and style on a selection host, so the rich cell is
-  // first audited from the host's raw HTML with the codec's own, narrower live cleanup.
+  // The document-wide cleanup above is not the codec's: it removes anything with a widget class, while the codec
+  // only drops exact widgets and refuses the rest, so the rich cell is first audited from the host's raw HTML.
   const auditRawCell = (codec, change) => {
     const cell = rawCell(live, change.target);
     if (!cell) throw fail('INVALID_CHANGE', 'The field is no longer available.');
@@ -1239,7 +1227,7 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
         const siteConfig = await response.json();
         const editorConfig = siteConfig.editor?.da || {};
         const config = { ...editorConfig, library: { data: editorConfig.library || [] } };
-        return { configs: [config], hasAemAssets: false };
+        return { configs: [config] };
       }
       const configs = await Promise.all([`/${org}`, `/${org}/${siteName}`].map(async (configPath) => {
         const response = await sdk.actions.daFetch(`${admin}/config${configPath}`);
@@ -1247,7 +1235,7 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
         if (!response.ok) throw fail('CONFIG_FAILED', `Unable to load library configuration: ${response.status}`);
         return response.json();
       }));
-      return { configs: configs.filter(Boolean), hasAemAssets: false };
+      return { configs: configs.filter(Boolean) };
     },
     receiveLiveDocument({ html, selection, editable = true }, described = null) {
       if (disposed) return null;

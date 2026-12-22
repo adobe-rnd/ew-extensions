@@ -2,7 +2,7 @@ import { expect } from '@esm-bundle/chai';
 import { nothing } from 'da-lit';
 import { sendKeys } from '@web/test-runner-commands';
 import { loadBlockModel, resetBlockModelCache } from '../../../tools/block-editor/models.js';
-import { processBlockOptions } from '../../../tools/block-editor/fields.js';
+import { isMultiBlockConfigured, processBlockOptions } from '../../../tools/block-editor/fields.js';
 import { previewWarning, richConfig, withPreview } from '../../../tools/block-editor/rich-config.js';
 import { ENTRIES, TYPES } from './fixtures/link-types.js';
 
@@ -1367,7 +1367,7 @@ describe('block editor sidebar workflow', () => {
   });
   it('expands rows without attempting canvas navigation', () => {
     element._patch('_config', { multi: true });
-    element._scrollToItem(0);
+    element._expandItem(0);
     expect(calls).to.have.length(0);
     expect(element._ui.expanded.has(0)).to.equal(true);
   });
@@ -1591,7 +1591,7 @@ describe('block editor sidebar workflow', () => {
       expect(rendered).not.to.include('Retry loading library');
       expect(warnings).to.have.length(1);
       expect(element._config.generate.blockPath).to.include('/cards.html');
-      expect(await library.loadBlockOptions('org', 'site')).to.have.length(1);
+      expect((await library.loadBlockLibrary('org', 'site')).options).to.have.length(1);
 
       element._patch('_selection', { name: 'embed', block: { ...block, name: 'embed' } });
       await element._reloadLibrary();
@@ -2034,14 +2034,14 @@ describe('block editor sidebar workflow', () => {
       element._richModules = { codec: { inspectCell: (cell) => ({ ok: true, key: `key:${cell}` }) } };
       const applied = [];
       element._apply = async (request, change) => { applied.push(change); return null; };
-      const [{ key }] = element._fields;
+      const [field] = element._fields;
       const typed = '<p><strong>New body</strong></p>';
-      element._richChange(key, typed);
-      expect(element._session.drafts.get(element._richDraftKey(key))?.value).to.equal(typed);
-      element._discardRich(key);
+      element._richChange(field.key, typed);
+      expect(element._session.drafts.get(element._session.keyOf(field, 'value'))?.value).to.equal(typed);
+      element._discardRich(field);
       expect(element._session.drafts.size).to.equal(0);
-      element._richChange(key, typed);
-      await element._saveRich(key);
+      element._richChange(field.key, typed);
+      await element._saveRich(field);
       expect(applied).to.have.length(1);
       expect(applied[0]).to.include({ type: 'setCellHtml', value: typed });
     });
@@ -2109,7 +2109,8 @@ describe('block editor sidebar workflow', () => {
       })), `<main><div><div class="hero">${copy}${copy}</div></div></main>`);
       const [first] = element._fields;
       // As a finished image replacement leaves it: a reminder for every copy of the new source.
-      element._session.altReminders.set(JSON.stringify([element._session.snapshot.documentId, first.value]), { reviewed: new Map() });
+      const { documentId } = element._session.snapshot;
+      element._session.altReminders.set(element._reminderKey(first.value), { documentId, src: first.value, reviewed: new Map() });
       const checks = () => element.validation.issues.filter(({ message }) => message === ALT_CHECK).map(({ field }) => field);
       expect(checks()).to.deep.equal(['Alt 1', 'Alt 2']);
       await element._commitAlt(first, 'Kept', true);
@@ -2688,6 +2689,64 @@ describe('block editor sidebar workflow', () => {
       expect(fieldErrorCode(element)).to.equal('NOT_LOSSLESS');
       expect(element.shadowRoot.activeElement).to.equal(null);
     });
+
+    describe('keyboard moves', () => {
+      const press = (item, index, move) => move({
+        target: item, currentTarget: item, altKey: true, key: 'ArrowDown', preventDefault() {}, stopPropagation() {},
+      }, index);
+
+      it('moves focus with an item moved by keyboard, and leaves it when the host refuses the move', async () => {
+        show(['One', 'Two']);
+        let refuse = true;
+        element._host.actions.applyChanges = async (request) => {
+          calls.push(['applyChanges', request]);
+          if (refuse) throw Object.assign(new Error('Changed'), { code: 'STALE_LIVE' });
+          element.shadowRoot.activeElement?.blur();
+          show(['Two', 'One'], 2);
+          return { documentId: request.documentId, revision: 2 };
+        };
+        const move = async () => {
+          items()[0].focus();
+          await press(items()[0], 0, (e, index) => element._onItemKeydown(e, index));
+          await flush();
+        };
+        const focused = () => items().indexOf(element.shadowRoot.activeElement);
+        await move();
+        expect(focused()).to.equal(0);
+        refuse = false;
+        await move();
+        expect(focused()).to.equal(1);
+        expect(writes()).to.have.length(2);
+      });
+
+      it('moves focus with a list item moved by keyboard', async () => {
+        const listOf = (values) => ({
+          ...element._fields[0],
+          type: 'list',
+          items: values.map((value, itemIndex) => ({ ...field, value, target: { ...fieldTarget, itemIndex } })),
+        });
+        let list = listOf(['One', 'Two']);
+        const paintList = () => lit.render(toLit(element._renderListField(list, false, false)), element.shadowRoot, { host: element });
+        Object.defineProperty(element, 'updateComplete', {
+          configurable: true, get: () => Promise.resolve().then(paintList),
+        });
+        element._host.actions.applyChanges = async (request) => {
+          calls.push(['applyChanges', request]);
+          element.shadowRoot.activeElement?.blur();
+          list = listOf(['Two', 'One']);
+          paintList();
+          return { documentId: request.documentId, revision: 2 };
+        };
+        paintList();
+        const rows = () => [...element.shadowRoot.querySelectorAll('ol > .ew-block-item')];
+        rows()[0].focus();
+        rows()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true }));
+        await element._write.operation;
+        await flush();
+        expect(writes()).to.deep.equal([[{ type: 'changeList', target: fieldTarget, from: 0, to: 1 }]]);
+        expect(rows().indexOf(element.shadowRoot.activeElement)).to.equal(1);
+      });
+    });
   });
 
   describe('template selection and reload', () => {
@@ -3071,10 +3130,10 @@ describe('block editor sidebar workflow', () => {
         const loaded = await library.loadBlockLibrary('org', 'site');
         expect(loaded.ext.sources[0]).to.equal(`${window.location.origin}/fixture/library.json`);
         expect(loaded.blocks).to.have.length(1);
-        expect(await library.isMultiBlock('org', 'site', 'cards')).to.equal(true);
-        expect(await library.loadBlockOptions('org', 'site')).to.have.length(1);
+        expect(isMultiBlockConfigured(loaded.editor, 'cards')).to.equal(true);
+        expect(loaded.options).to.have.length(1);
         expect(fetches).to.equal(2);
-        library.resetBlockOptionsCache();
+        library.resetBlockLibraryCache();
         await library.loadBlockLibrary('org', 'site');
         expect(fetches).to.equal(4);
       } catch (error) {
@@ -3367,7 +3426,7 @@ describe('block editor sidebar workflow', () => {
       it('shows issues under ruled controls, marks only errors invalid and lists them in the summary', () => {
         const rendered = show([{ label: 'Title' }, { label: 'Note', value: 'Too long' }, { label: 'Plain' }], [
           entry('Title', { required: true, help: 'Help' }),
-          entry('Note', { max: '3', severity: 'warning' }),
+          entry('Note', { max: 3, severity: 'warning' }),
           entry('Plain', { severity: 'warning' }),
         ]);
         expect(rendered.map(issues)).to.deep.equal([['Required'], ['Warning: Use 3 characters or fewer.'], []]);
@@ -3386,7 +3445,7 @@ describe('block editor sidebar workflow', () => {
           { label: 'Empty', type: 'list', items: [] },
           { label: 'Image', type: 'image', value: '', imageAltState: JSON.stringify(['', null]) },
           { label: 'Locked', value: '', readOnly: true },
-        ], [entry('Links', { max: '3' }), ...['Empty', 'Image', 'Locked'].map((label) => entry(label, { required: true }))]);
+        ], [entry('Links', { max: 3 }), ...['Empty', 'Image', 'Locked'].map((label) => entry(label, { required: true }))]);
         const required = { severity: 'error', message: 'Required' };
         const altAdvice = ({ message }) => message === ALT_MISSING;
         expect(element.validation.issues.filter(altAdvice), 'a sourceless image also gets the alt advisory')
@@ -3403,7 +3462,7 @@ describe('block editor sidebar workflow', () => {
       it('validates option-backed list items as text, like a single option field', () => {
         lists = { Color: { values: [{ title: 'Red', value: 'red' }], optionDisplay: 'select' } };
         show([{ label: 'Colors', type: 'list', items: [{ value: 'red' }] }], [
-          entry('Colors', { options: 'Color', type: 'number', min: '2' })]);
+          entry('Colors', { options: 'Color', type: 'number', min: 2 })]);
         expect(element.validation).to.deep.include({ valid: true, issues: [] });
       });
 
@@ -3547,18 +3606,6 @@ describe('block editor sidebar workflow', () => {
           node.firstElementChild.localName])).to.deep.equal([['details', true, false, 'summary'], ['details', true, false, 'summary']]);
         expect(root.querySelector('img, summary [data-field]')).to.equal(null);
         expect(new Set(sections.map((node) => node.dataset.sectionKey)).size).to.equal(2);
-      });
-
-      it('renders sections in browsers without native Map.groupBy (pre-Safari 17.4)', () => {
-        const native = Object.getOwnPropertyDescriptor(Map, 'groupBy');
-        delete Map.groupBy;
-        try {
-          show(['Title', 'Note', 'Body'].map((label) => ({ label })), [
-            entry('Title', { section: content }), entry('Body', { section: content })]);
-          expect(layout(fieldList())).to.deep.equal([['Content', ['Title', 'Body']], 'Note']);
-        } finally {
-          if (native) Object.defineProperty(Map, 'groupBy', native);
-        }
       });
 
       it('anchors and names a section by its first member while hidden, and omits a section whose fields are all hidden', () => {
@@ -3754,7 +3801,7 @@ describe('block editor sidebar workflow', () => {
           showItems([
             [{ label: 'Title', value: 'Hi' }, { label: 'Links', type: 'list', items: [{ value: 'ok' }, { value: 'long' }] }],
             [{ label: 'Title', value: '' }, { label: 'Links', type: 'list', items: [{ value: 'ok' }] }],
-          ], [entry('Title', { section: content, required: true }), entry('Links', { section: content, max: '3' })], [0]);
+          ], [entry('Title', { section: content, required: true }), entry('Links', { section: content, max: 3 })], [0]);
           useUpdates();
           mountSidebar(element);
           await activate(sectionsOf(element)[0]);
@@ -4111,6 +4158,7 @@ describe('block editor sidebar workflow', () => {
       let originalApply;
       let writes;
       let richKey;
+      let richField;
       const reply = (write, html, revision = write.request.revision + 1) => {
         const [change] = write.request.changes;
         const next = richCell(revision, html);
@@ -4121,12 +4169,12 @@ describe('block editor sidebar workflow', () => {
       const settle = () => Array.from({ length: 6 }).reduce((turn) => turn.then(flush), Promise.resolve());
       const richWrites = () => calls.filter(([name, request]) => name === 'applyChanges'
         && request.changes.some((change) => change.type === 'setCellHtml')).length;
-      const draft = () => element._session.drafts.get(element._richDraftKey(richKey));
+      const draft = () => element._session.drafts.get(element._session.keyOf(richField, 'value'));
       const editorValue = () => bound(element._renderRichControl(element._fields[0]), '.value');
       // Returns the pending Save wrapped, so awaiting the helper does not wait for the host's reply.
       const start = async (value) => {
         if (value) element._richChange(richKey, value);
-        const saving = element._saveRich(richKey);
+        const saving = element._saveRich(richField);
         await settle();
         return [saving];
       };
@@ -4150,7 +4198,8 @@ describe('block editor sidebar workflow', () => {
           return new Promise((resolve, reject) => { writes.push({ request, resolve, reject }); });
         };
         await element._loadRich();
-        [{ key: richKey }] = showRichCell('<p><strong>x</strong></p>');
+        [richField] = showRichCell('<p><strong>x</strong></p>');
+        richKey = richField.key;
       });
 
       afterEach(() => { sdk.actions.applyChanges = originalApply; });
@@ -4203,7 +4252,7 @@ describe('block editor sidebar workflow', () => {
           .to.deep.equal([['Save changes', 'false'], ['Discard changes', null]]);
         await start();
         expect(writes[0].request.changes[0].value).to.equal(typed);
-        element._discardRich(richKey);
+        element._discardRich(richField);
         expect(draft()).to.equal(undefined);
       });
 
@@ -4301,7 +4350,7 @@ describe('block editor sidebar workflow', () => {
         it(`drops a queued Save when ${name}`, async () => {
           const [first] = await start(sent);
           element._richChange(richKey, typed);
-          const queued = element._saveRich(richKey);
+          const queued = element._saveRich(richField);
           change();
           await settleWith(Promise.all([first, queued]), () => writes[0].resolve(reply(writes[0], sent)));
           expect(richWrites()).to.equal(1);

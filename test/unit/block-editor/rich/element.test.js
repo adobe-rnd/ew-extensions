@@ -275,6 +275,9 @@ describe('ew-rich-text v2: toolbar', () => {
     surface(el).focus();
     await sendKeys({ type: 'X' });
     expect(el.events).to.deep.equal([]);
+    el.disabled = false;
+    await el.updateComplete;
+    expect(surface(el).getAttribute('contenteditable')).to.equal('true');
   });
 
   it('offers only granted styles, lists and buttons', async () => {
@@ -680,6 +683,20 @@ describe('ew-rich-text v2: lifecycle, remote values and history', () => {
     expect(el.events).to.deep.equal(['<p>HelloX</p>']);
     expect(bases).to.deep.equal(['<p>Hello</p>']);
     expect(surface(el).textContent).to.equal('HelloX');
+  });
+
+  it('forgets a composition its destroyed view never finished, so the next view adopts values', async () => {
+    const el = await mount('<p>Hello</p>');
+    await caretAfter(el, 'Hello');
+    surface(el).dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+    remote(el, '<p>Waiting</p>');
+    el.config = { ...el.config, target: 'cell-2' };
+    await el.updateComplete;
+    await until(() => surface(el)?.textContent === 'Waiting', 'the remounted value');
+    expect(el.pendingBase).to.equal(undefined);
+    remote(el, '<p>Remote</p>');
+    await until(() => surface(el).textContent === 'Remote', 'adoption after the remount');
+    expect(el.events).to.deep.equal([]);
   });
 
   const glass = '<p>Intro</p><p><em><strong><a href="/g">Go now</a></strong></em></p>';

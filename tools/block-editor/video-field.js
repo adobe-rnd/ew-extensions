@@ -7,20 +7,19 @@ const VIDEO_FILES = ['.mp4', '.webm', '.mov'];
 /** A `video` field is a model link field with `ew.kind: "video"`. */
 export const isVideoField = (field) => field?.type === 'text' && field.kind === 'video';
 
-const absoluteUrl = (href) => (typeof href === 'string' && safeHref(href, { allowRelative: false })
-  ? URL.parse(href.trim()) : null);
+const absoluteUrl = (href) => (safeHref(href, { allowRelative: false }) ? URL.parse(href.trim()) : null);
 
 /** The URL to play natively: an `https` link to a .mp4, .webm or .mov file, else null. */
 export const directVideoUrl = (href) => {
   const url = absoluteUrl(href);
-  if (url?.protocol !== 'https:' || !url.hostname) return null;
+  if (url?.protocol !== 'https:') return null;
   const path = url.pathname.toLowerCase();
   return VIDEO_FILES.some((extension) => path.endsWith(extension)) ? url.href : null;
 };
 
 const openableUrl = (href) => {
   const url = absoluteUrl(href);
-  return ['http:', 'https:'].includes(url?.protocol) && url.hostname ? url.href : null;
+  return ['http:', 'https:'].includes(url?.protocol) ? url.href : null;
 };
 
 /**

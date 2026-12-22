@@ -48,7 +48,7 @@ export const LIVE = [
   ['prose and block indexes', '<h2 data-prose-index="4">One</h2><p data-prose-index="9" data-block-index="2">Two</p>', '<h2>One</h2><p>Two</p>'],
   ['remote cursor', '<p>Hi<span class="ProseMirror-yjs-cursor">Ann</span></p>', '<p>Hi</p>'],
   ['separator and trailing break', '<p>a<img class="ProseMirror-separator" alt=""><br class="ProseMirror-trailingBreak"></p>', '<p>a</p>'],
-  ['selection break with collaborator colour', '<h2>One<br class="ProseMirror-yjs-selection" style="color: red">two</h2>', '<h2>One<br>two</h2>'],
+  ['selection break with collaborator colour', '<h2>One<br class="ProseMirror-yjs-selection" style="background-color: #0af">two</h2>', '<h2>One<br>two</h2>'],
   ['selection on a mark', '<p>a<strong class="ProseMirror-yjs-selection" style="background-color: #0af">b</strong></p>', '<p>a<strong>b</strong></p>'],
 ];
 
@@ -56,6 +56,7 @@ export const LIVE = [
 export const LIVE_LOSSY = [
   ['unrelated class beside a selection class', '<p>a<strong class="ProseMirror-yjs-selection keep-me" style="color: red">b</strong></p>'],
   ['unknown attribute beside an index', '<p data-prose-index="1" data-campaign="x">a</p>'],
+  ['authored style beside a selection colour', '<p>a<strong class="ProseMirror-yjs-selection" style="color: red; background-color: #0af">b</strong></p>'],
 ];
 
 const random = (seed) => {

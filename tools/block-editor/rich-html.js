@@ -159,7 +159,7 @@ const WIDGETS = new Map([
 // Index attributes DA's editor adds to blocks. Images and tables carry them too, but the codec refuses those anyway.
 const INDEXES = ['data-prose-index', 'data-block-index'];
 const INDEXED = new Set([...TEXT_BLOCKS, 'blockquote', 'pre', 'ul', 'ol']);
-const SELECTION = 'ProseMirror-yjs-selection';
+export const SELECTION = 'ProseMirror-yjs-selection';
 
 function isWidget(element) {
   const [name, attributes] = WIDGETS.get(element.localName) ?? [];
@@ -167,11 +167,16 @@ function isWidget(element) {
     && [...element.attributes].every((attr) => attributes.includes(attr.name));
 }
 
-// A collaborator's selection highlight: drop its class and colour, and unwrap a span left bare.
-function clearSelection(element) {
+// y-prosemirror (DA uses 1.2.x) marks a collaborator's selection with this class and an inline
+// `background-color`, on the selected element or on a span it wraps around selected text. Only those
+// are dropped, so authored classes and styles on a highlighted element stay; a span left bare is unwrapped.
+export function clearSelection(element) {
   element.classList.remove(SELECTION);
   if (!element.classList.length) element.removeAttribute('class');
-  element.removeAttribute('style');
+  if (element.style.getPropertyValue('background-color')) {
+    element.style.removeProperty('background-color');
+    if (!element.style.length) element.removeAttribute('style');
+  }
   if (element.localName === 'span' && !element.attributes.length) element.replaceWith(...element.childNodes);
 }
 
