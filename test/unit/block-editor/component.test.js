@@ -1633,6 +1633,45 @@ describe('block editor sidebar workflow', () => {
       expect(element._hasBlock).to.equal(true);
     });
 
+    // Read before any render calls _linkState, so the snapshot itself must have dropped them.
+    it('leaves no link form or link draft behind once the view key changes', async () => {
+      const link = { ...field, key: 'link', property: 'href', href: 'https://example.com/a', linkValue: 'stored' };
+      const open = () => {
+        const state = element._linkState(link);
+        element._session.draft(link, 'linkValue', 'edited');
+        return state;
+      };
+      const leftovers = () => [element._session.forms.size,
+        [...element._session.drafts.values()].filter((draft) => draft.property === 'linkValue').length];
+      const state = open();
+      select(2, blockTarget);
+      expect(leftovers(), 'a content revision').to.deep.equal([1, 1]);
+      expect(element._linkState(link)).to.equal(state);
+      const switches = {
+        'another block': () => select(3, otherTarget),
+        'another document': () => select(4, blockTarget, { documentId: 'doc-b' }),
+        'no block': () => select(5, null),
+      };
+      for (const [name, change] of Object.entries(switches)) {
+        select(1, blockTarget);
+        open();
+        expect(leftovers(), `before ${name}`).to.deep.equal([1, 1]);
+        const key = element._viewKey;
+        change();
+        expect(element._viewKey, name).not.to.equal(key);
+        expect(leftovers(), name).to.deep.equal([0, 0]);
+      }
+      select(1, blockTarget);
+      open();
+      element.remove();
+      expect(leftovers(), 'disconnected').to.deep.equal([0, 0]);
+      document.body.append(element);
+      await flush();
+      element._patch('_host', { actions: sdk.actions });
+      select(6, blockTarget);
+      expect(leftovers(), 'a new connection').to.deep.equal([0, 0]);
+    });
+
     it('applies a left link only while the author still sees the same block', async () => {
       const applied = [];
       element._applyLink = (...args) => { applied.push(args); };
@@ -2967,6 +3006,72 @@ describe('block editor sidebar workflow', () => {
       await expectLabels(['Title', 'Video']);
       expect(element._config.libraryError).to.equal('');
       expect(element._variantOptions).to.deep.equal([{ value: 'alt', label: 'alt' }]);
+    });
+
+    it('keeps a variant context only while the same block of the same library is shown', async () => {
+      await loadImage();
+      const context = element._variantContext;
+      const current = (value = context) => element._isVariantContextCurrent(value);
+      const resend = (changes) => {
+        revision += 1;
+        sdk.callback({ ...element._session.snapshot, revision, ...changes });
+      };
+      resend();
+      await element._reloadLibrary({ keep: true });
+      expect([element._variantContext === context, current(), element._variantOptions], 'a content revision')
+        .to.deep.equal([true, true, [{ value: 'alt', label: 'alt' }]]);
+      for (const key of ['org', 'site']) {
+        element._patch('_host', { [key]: 'other' });
+        expect(current(), `another ${key}`).to.equal(false);
+        element._patch('_host', { [key]: key });
+        expect(current(), `the same ${key} again`).to.equal(true);
+      }
+      select([rowHtml(picture), rowHtml(picture)], 1);
+      expect(current(), 'another block').to.equal(false);
+      select([rowHtml(picture), rowHtml(picture)], 0);
+      expect(current(), 'the first block again').to.equal(false);
+      await element._reloadLibrary();
+      const back = element._variantContext;
+      expect(current(back)).to.equal(true);
+      resend({ documentId: 'doc-2' });
+      expect(current(back), 'another document').to.equal(false);
+      resend({ documentId: 'doc' });
+      expect(current(back), 'the first document again').to.equal(false);
+      resend({ blocks: [], selectedBlock: undefined });
+      expect([element._variantContext, element._captureVariantContext()], 'no block').to.deep.equal([null, null]);
+    });
+
+    it('publishes variant choices only from the newest library load', async () => {
+      await loadImage();
+      element._loadFields = async () => {};
+      const served = window.fetch;
+      let release;
+      let start;
+      const gate = new Promise((resolve) => { release = resolve; });
+      const started = new Promise((resolve) => { start = resolve; });
+      window.fetch = async (url) => {
+        start();
+        await gate;
+        return served(url);
+      };
+      library.resetBlockLibraryCache();
+      const first = element._reloadLibrary({ keep: true });
+      await started;
+      // The newer load reads another template page, so each load's choices are told apart.
+      window.fetch = async (url) => {
+        if (url.endsWith('/library.json')) {
+          return Response.json({ data: [{ name: 'content', path: `${window.location.origin}/fixture/wide.html` }] });
+        }
+        return url.endsWith('/wide.html') ? new Response(`<main><div>
+          <div class="content wide"><div><div><p>Title</p>${video}</div></div></div>${metadata('Video')}
+        </div></main>`) : served(url);
+      };
+      library.resetBlockLibraryCache();
+      await element._reloadLibrary({ keep: true });
+      expect(element._variantOptions).to.deep.equal([{ value: 'wide', label: 'wide' }]);
+      release();
+      await first;
+      expect(element._variantOptions).to.deep.equal([{ value: 'wide', label: 'wide' }]);
     });
   });
   it('reports complete template failure and retries failed library loads', async () => {

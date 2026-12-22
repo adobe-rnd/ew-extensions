@@ -132,7 +132,6 @@ export class EwBlockProperties extends LitElement {
     });
     this._richTarget = 0;
     this._session = new EditorSession();
-    this._linkView = null;
     // errorGeneration only grows within a connection, so a queued write sees any error set after it was queued,
     // even one that a later action already cleared from view.
     this._write = {
@@ -472,11 +471,8 @@ export class EwBlockProperties extends LitElement {
     this._session.discard((draft) => draft.property === 'linkValue' || alsoDrop(draft));
   }
 
+  // No view check: `_refresh` closes forms whenever the view key changes, and a connection starts a new session.
   _linkState(field) {
-    if (this._linkView !== this._viewKey) {
-      this._dropLinkDrafts();
-      this._linkView = this._viewKey;
-    }
     const types = this._linkTypes(field);
     let state = this._session.forms.get(field.key);
     if (!state || (!state.edited && (state.pair !== field.linkValue || state.types !== types))) {
@@ -920,7 +916,6 @@ export class EwBlockProperties extends LitElement {
     this._patch('_host', { imagePreviews: null });
     this._patch('_ui', { uploadTarget: null });
     this._patch('_write', { operation: null, queue: Promise.resolve() });
-    this._variantLoadId = (this._variantLoadId ?? 0) + 1;
     this._variantContext = null;
     this._variantOptions = [];
     this._load = {};
@@ -1012,7 +1007,7 @@ export class EwBlockProperties extends LitElement {
     try {
       await loading;
       if (load !== this._load || !this.isConnected) return;
-      await this._loadVariants().catch((error) => {
+      await this._loadVariants(load).catch((error) => {
         if (!this._config.model && !this._config.modelError) throw error;
       });
     } catch (error) {
@@ -2209,7 +2204,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   _captureVariantContext() {
     const { org, site } = this._host;
-    if (!this._hasBlock || !this._selection.block || !org || !site) return null;
+    if (!this._hasBlock || !org || !site) return null;
     return {
       org,
       site,
@@ -2231,14 +2226,11 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   // Runs synchronously on reload so a different document or block never shows stale choices.
   _resetVariantContext() {
-    const loadId = (this._variantLoadId ?? 0) + 1;
-    this._variantLoadId = loadId;
     const next = this._captureVariantContext();
     if (!this._sameVariantContext(this._variantContext, next)) {
       this._variantContext = next;
       this._variantOptions = [];
-      }
-    return loadId;
+    }
   }
 
   // Groups come only from model classes fields, and still apply if the library fails.
@@ -2249,14 +2241,15 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     return groupsByModel.get(model);
   }
 
-  async _loadVariants() {
-    const loadId = this._resetVariantContext();
+  // Choices publish only from the newest load, kept or not, so an older load that resolves last never wins.
+  async _loadVariants(load) {
+    this._resetVariantContext();
     const context = this._variantContext;
     if (!context) return;
     const { org, site, name } = context;
     const { blocks } = await loadBlockLibrary(org, site);
     const options = await getBlockVariantChoices(blocks, name);
-    if (loadId !== this._variantLoadId || !this._isVariantContextCurrent(context)) return;
+    if (load !== this._load || !this._isVariantContextCurrent(context)) return;
     this._variantOptions = options;
   }
 

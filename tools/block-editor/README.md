@@ -866,3 +866,67 @@ Failed updates are not automatically retried.
 Avoid switching blocks while an image upload is in progress. If the document or
 selection changes, the image replacement is rejected; an already-uploaded file
 may remain unused in the media folder.
+
+## Component state
+
+For developers changing `block-editor.js`. The component's state lives in a
+few owners, each with its own lifetime. Lit re-renders when a reactive owner
+(listed in `static properties`) is replaced.
+
+| Owner | Holds | Reset |
+| --- | --- | --- |
+| `_selection` (reactive) | The last snapshot's selected block: `name`, `variant`, `block`, `editable`, `documentId`, `revision` | Replaced on every snapshot; kept across a reconnection |
+| `_viewKey` (reactive) | Frozen `{ connection, documentId, target }`; `_hasBlock`, `_disabled` and `_itemCount` derive from it and `_selection` | `null` on connect; replaced only when the connection, document or selected block changes, including deselection, never on a content revision |
+| `_config` (reactive) + `_load` | What the block's model and library configure | `_config` is reset on connect (except `richCells`) and patched in stages by `_loadFields`; every reload, and disconnecting, replaces `_load` |
+| `_write` (reactive) | `busy`, `operation`, `queue`, `errorGeneration`, `error` | New on connect; disconnecting drops the operation and queue |
+| `_host` (reactive) | `connection` counter, `org`, `site`, `error`, `actions`, `imagePreviews`, `unsubscribe` | `connection` grows on connect and disconnect; the rest follow the connection |
+| `_ui` (reactive) | Expanded items, drag state, video previews, upload target, refresh state | Per member, see below |
+| `_variantOptions` (reactive), `_variantContext` | Legacy variant choices and the `{ org, site, name, documentId, target }` they were loaded for | Cleared when that context changes, and on disconnect |
+| `_session` (`EditorSession`) | `snapshot`, `drafts`, open link `forms`, `altReminders`, `rich` | New on connect; drafts clear on a document switch |
+| `_view` | `validation` and `projection` for one update | Rebuilt in every `willUpdate` |
+| `_richModules` | DA's rich text modules: `{ pending }`, `{ codecs }` or `{ error }` | Kept for the element's life; an error is retried on next use |
+
+`_ui` members reset by their own rule: `expanded`, `generationRequested` and
+`videoPreviews` when the block name, variant, document or selected block
+changes (`expanded` is remapped instead when only the items change or move);
+`dragSource`/`dragIndex`/`dropIndex` and `listDrag`/`listDrop` on any content
+revision, block or document change, when the form is disabled, and on
+disconnect (item drag also on every config load); `videoPending`,
+`imagePreviewError` and `uploadTarget` on connect; `refreshing` only by the
+**Refresh** action itself.
+The same block change also closes link forms, drops link and rich text drafts,
+and bumps `_richTarget`, so rich text editors start again. `altReminders` are
+keyed by document and survive a document switch.
+
+Rules:
+
+- `_patch(name, changes)` replaces an owner with a shallow copy, synchronously.
+  Never spread an owner you read before an `await`: read it again after.
+- Replace a `Set` or `Map` inside a reactive owner rather than mutating it, or
+  call `requestUpdate()` after mutating it.
+- Reactive owners are not class fields: a class field would hide Lit's accessor.
+- Event handlers read live state (`_fields`, `_readValidation()`); rendering
+  reads `_view`, so one update projects and validates the fields once.
+- `_fields` has no side effects. `_patch('_config', …)` and setting
+  `_richModules` update `session.rich` while a model is configured.
+
+Staleness guards that remain, and why:
+
+- `load === this._load`: a superseded or disconnected config load publishes
+  nothing, including variant choices.
+- `_host.connection`: work from an earlier connection stops.
+- `_viewKey` identity: a left link form applies, and focus moves off a hidden
+  field, only while the author still sees the same block.
+- `_renderedView`: the view key of the last completed update, so focus rescue
+  never acts on a block the author has just switched to.
+- `_sameBlockSelected` compares connection, document and target by value, not
+  `_viewKey` identity: an author who leaves a block and returns before a
+  duplicate or optional-field write settles still gets its expand and focus.
+- The variant context compares document and target by value too, and adds org,
+  site and name, which can change while `_viewKey` does not.
+- `_richTarget` keys rich text editors; `_libraryLoading` lets a duplicate or
+  optional-field write wait for the reload it caused before moving focus.
+- `_focusValidationIssue` compares the selection, revision and rows, so a
+  validation link never focuses a field that has since changed.
+- Revision checks (`session.capture`, `_isFieldTargetCurrent`) and
+  `errorGeneration` guard individual writes.
