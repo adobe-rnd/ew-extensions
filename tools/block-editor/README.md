@@ -556,7 +556,8 @@ ignored.
   does not list).
 
 `name` is case-insensitive and `label` defaults to `name`. A `richtext` that is
-not an object, a member that is not a list of objects, an entry the editor
+not an object, a key other than `buttons`, `marks` and `preview`, a member that
+is not a list of objects, an entry the editor
 cannot use, or a name or button value set twice shows a configuration error
 naming the settings file on every rich text field instead of an editor; only
 the first of a repeated entry is kept. So does a settings file that cannot be

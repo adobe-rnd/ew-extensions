@@ -170,6 +170,7 @@ export function richCapabilities(settings, config) {
 }
 
 const RICH_LISTS = [['buttons', 'button', 'marks'], ['marks', 'mark', null]];
+const RICH_KEYS = ['buttons', 'marks', 'preview'];
 
 function readRichtext(at, settings) {
   if (settings.failed) return { error: `${at} could not be loaded.` };
@@ -190,7 +191,7 @@ function readRichtext(at, settings) {
   const { preview } = richtext;
   if (preview !== undefined && typeof preview !== 'string') return { error: `${at}: richtext.preview must be text.` };
   if (preview?.trim()) rows.push({ kind: 'preview', value: preview, source: href });
-  return { rows };
+  return { rows, unknown: Object.keys(richtext).filter((key) => !RICH_KEYS.includes(key)) };
 }
 
 // `richtext` from the settings file as rows, each keeping the file as its `source`, and the `title` errors
@@ -203,10 +204,14 @@ function richtextRows(settings) {
 /**
  * The site's rich text settings from `richtext` in the settings file: `buttons`, `marks` and a
  * `preview` stylesheet resolved against the file. Without them, rich text uses the built-in defaults.
+ * Any other `richtext` key is a configuration error, so a stale setting is never silently dropped.
  */
 export function richtextSettings(settings) {
   if (!settings?.href) return richConfig();
-  const { rows = [], error, title } = richtextRows(settings);
+  const { rows = [], error, title, unknown = [] } = richtextRows(settings);
   const config = richConfig(rows, title);
-  return error ? { ...config, error } : config;
+  if (error) return { ...config, error };
+  if (!unknown.length) return config;
+  const unsupported = `${title}: unsupported ${unknown.join(', ')}; remove ${unknown.length > 1 ? 'them' : 'it'}.`;
+  return { ...config, error: [config.error, unsupported].filter(Boolean).join(' ') };
 }
