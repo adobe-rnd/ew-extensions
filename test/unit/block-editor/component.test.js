@@ -21,6 +21,8 @@ const toHtml = (value, attribute = false) => {
 const renderDom = (value) => new DOMParser().parseFromString(toHtml(value), 'text/html');
 // Direct render calls skip Lit's lifecycle, so run willUpdate as Lit would.
 const renderNow = (element) => { element.willUpdate(); return element.render(); };
+// Render methods read what willUpdate computed for their update, so start one first.
+const renderPart = (element, method) => { element.willUpdate(); return element[method](); };
 const fieldError = (element) => element._write.error?.message ?? '';
 const fieldErrorCode = (element) => element._write.error?.code ?? '';
 const ALT_MISSING = 'Add alt text or mark the image decorative.';
@@ -1718,7 +1720,7 @@ describe('block editor sidebar workflow', () => {
         ],
       }]);
       await selectHero();
-      const shown = () => [...renderDom(element._renderFields()).querySelectorAll('[data-field]')]
+      const shown = () => [...renderDom(renderPart(element, '_renderFields')).querySelectorAll('[data-field]')]
         .map((node) => node.dataset.field);
       expect(shown()).to.deep.equal(['Title']);
       let updates = 0;
@@ -1753,7 +1755,7 @@ describe('block editor sidebar workflow', () => {
           ],
         }]);
         await selectHero();
-        const shown = () => [...renderDom(element._renderFields()).querySelectorAll('[data-field]')]
+        const shown = () => [...renderDom(renderPart(element, '_renderFields')).querySelectorAll('[data-field]')]
           .map((node) => node.dataset.field);
         let updates = 0;
         element.requestUpdate = () => { updates += 1; };
@@ -1772,6 +1774,19 @@ describe('block editor sidebar workflow', () => {
         expect([saves, element._session.value(subtitle, 'value')]).to.deep.equal([0, 'Typed']);
         element._draftText(title, 'Tea', false);
         expect([await element._commitUnlessHidden(subtitle, blur), saves]).to.deep.equal(['saved', 1]);
+      });
+
+      it('answers a handler from the live draft, not the projection of the last render', async () => {
+        await conditional();
+        const [title, subtitle] = element._fields;
+        renderNow(element);
+        expect(element._view.projection.fields.find(({ key }) => key === subtitle.key).hidden).to.equal(true);
+        element._draftText(title, 'Tea', false);
+        expect(element._isHiddenKey(subtitle.key), 'shown without a render in between').to.equal(false);
+        let saves = 0;
+        expect(await element._commitUnlessHidden(subtitle, async () => { saves += 1; return 'saved'; })).to.equal('saved');
+        expect(element.validation.issues).to.deep.equal([]);
+        expect(saves).to.equal(1);
       });
 
       it('shows a link destination\'s dependents from its draft, before the write', async () => {
@@ -1892,6 +1907,58 @@ describe('block editor sidebar workflow', () => {
       resetBlockModelCache();
       await element._reloadLibrary();
       expect(element._session.rich).to.equal(null);
+    });
+
+    describe('session rich projection', () => {
+      const richHero = (rows) => `<div class="hero">${rows}</div>`;
+      const intro = '<div><div><picture><img src="/photo.png"></picture></div></div>';
+      const body = '<div><div><h1>Coffee</h1><p>Some <strong>rich</strong> text</p></div></div>';
+      const twoHeroes = `<main><div>${richHero(intro + body)}${richHero(body)}</div></main>`;
+      const select = async (blockIndex) => {
+        element._host.actions.receiveLiveDocument({ html: twoHeroes, selection: { blockIndex } });
+        await element._reloadLibrary();
+      };
+      const rowsOf = () => element._session.rich?.cellDefinitions.map(({ rowIndex }) => rowIndex);
+      // Fails the test on any read, so the session cannot have been updated by a projection.
+      const forbidFieldReads = () => Object.defineProperty(element, '_fields', {
+        configurable: true, get: () => { throw new Error('_fields was read'); },
+      });
+      beforeEach(() => {
+        response = () => Response.json([{
+          ...model[0],
+          fields: [{
+            component: 'richtext', name: 'body', label: 'Body', ew: { selector: ':scope > div:has(h1) > div' },
+          }],
+        }]);
+        element._loadRich = async () => {};
+      });
+
+      it('follows the model load, the selected block and the codec without any field read', async () => {
+        forbidFieldReads();
+        try {
+          await select(0);
+          expect(rowsOf(), 'after the model loads').to.deep.equal([1]);
+          await select(1);
+          expect(rowsOf(), 'after another block is selected').to.deep.equal([0]);
+          const inspectCell = () => ({ ok: true, key: 'key' });
+          element._richModules = { codecs: () => ({ inspectCell }) };
+          // Compared as a boolean: a failing function comparison stalls the runner's error report.
+          expect(element._session.rich.inspectCell === inspectCell, 'after the codec loads').to.equal(true);
+        } finally { delete element._fields; }
+      });
+
+      it('is not changed by projecting, validating or rendering fields', async () => {
+        await select(0);
+        const rich = { cellDefinitions: [], multi: false };
+        element._session.rich = rich;
+        const state = () => [element._session.rich, element._config, element._selection, element._ui, element._write];
+        const before = state();
+        expect(element._fields[0]).to.include({ label: 'Body', readOnly: true });
+        element._projectFields();
+        expect(element.validation.valid).to.equal(true);
+        renderNow(element);
+        state().forEach((value, index) => expect(value).to.equal(before[index]));
+      });
     });
 
     it('takes rich text settings from the settings file without waiting for its preview stylesheet', async () => {
@@ -2200,7 +2267,7 @@ describe('block editor sidebar workflow', () => {
       expect(element._fields[4].error).to.include('cannot be edited safely');
       expect(element._fields.slice(0, 4).every((entry) => !entry.readOnly)).to.equal(true);
       expect(JSON.stringify(element._renderField(element._fields[2]))).not.to.include('URL');
-      expect(JSON.stringify(element._renderFields())).to.include('Refresh model');
+      expect(JSON.stringify(renderPart(element, '_renderFields'))).to.include('Refresh model');
     });
 
     it('edits a model link with the site link types that its ew.linkTypes allows', async () => {
@@ -2241,7 +2308,7 @@ describe('block editor sidebar workflow', () => {
       }]);
       await selectHero();
       const [clip] = element._fields;
-      element._validation = element._readValidation();
+      element.willUpdate();
       const dom = renderDom(element._renderField(clip));
       expect([
         [...dom.querySelectorAll('input, select, textarea')].map((input) => input.name),
@@ -2361,7 +2428,7 @@ describe('block editor sidebar workflow', () => {
       expect(element._config.model).to.equal(null);
       expect(element._config.modelError).to.equal('');
       expect(element._config.modelNotice).to.equal('No model matches hero; using library fields.');
-      expect(JSON.stringify(element._renderFields())).to.include('using library fields');
+      expect(JSON.stringify(renderPart(element, '_renderFields'))).to.include('using library fields');
       element._host.actions.receiveLiveDocument({
         html: heroHtml.replace('class="hero"', 'class="hero left dark"'), selection: { blockIndex: 0 },
       });
@@ -2442,7 +2509,7 @@ describe('block editor sidebar workflow', () => {
         expect(element._fields.every((entry) => !entry.error)).to.equal(true);
         expect(element._config.definitions).to.deep.equal([]);
         expect(element._config.generate).to.equal(null);
-        const rendered = JSON.stringify(element._renderItems());
+        const rendered = JSON.stringify(renderPart(element, '_renderItems'));
         expect(rendered).to.include('Edit item 1 fields');
         expect(rendered).to.include('Edit item 2 fields');
         const [, firstAlt, firstTitle, , secondAlt, secondTitle] = element._fields;
@@ -2518,7 +2585,7 @@ describe('block editor sidebar workflow', () => {
       if (value?.strings && Array.isArray(value.values)) return lit.html(value.strings, ...value.values.map(toLit));
       return value;
     };
-    const paint = () => lit.render(toLit(element._renderItems()), element.shadowRoot, { host: element });
+    const paint = () => lit.render(toLit(renderPart(element, '_renderItems')), element.shadowRoot, { host: element });
     const show = (values, revision = 1) => {
       const rows = values.map((value, rowIndex) => ({
         cells: [{ fields: [{ ...field, value, target: { ...fieldTarget, rowIndex } }] }],
@@ -3230,7 +3297,7 @@ describe('block editor sidebar workflow', () => {
         sdk.callback({ ...snapshot(), blocks: [{ ...block, rows: [...block.rows, ...block.rows] }] });
         element._patch('_config', { multi: true });
         element._patch('_write', { busy: true });
-        const doc = renderDom(element._renderItems());
+        const doc = renderDom(renderPart(element, '_renderItems'));
         expect(doc.querySelector('.ew-block-items-header').getAttribute('?inert')).to.equal('true');
         expect([...doc.querySelectorAll('.ew-block-multi-item')].map((item) => item.getAttribute('tabindex')))
           .to.deep.equal(['-1', '-1']);
@@ -3304,7 +3371,7 @@ describe('block editor sidebar workflow', () => {
       it('emits ew-block-validation only when the result changes, then once when the block is deselected', () => {
         const received = [];
         element.addEventListener('ew-block-validation', ({ detail }) => received.push(detail));
-        const update = () => element.updated(new Map());
+        const update = () => { element.willUpdate(new Map()); element.updated(new Map()); };
         const [title] = show([{ label: 'Title' }], [entry('Title', { required: true })]);
         update();
         update();
@@ -3369,7 +3436,7 @@ describe('block editor sidebar workflow', () => {
         }
         return node.matches('[data-field]') ? [node.dataset.field] : [];
       });
-      const fieldList = () => renderDom(element._renderFields()).body;
+      const fieldList = () => renderDom(renderPart(element, '_renderFields')).body;
       const showItems = (rows, schema, expanded = rows.map((_, index) => index)) => {
         sdk.callback({
           ...snapshot(2),
@@ -3456,7 +3523,7 @@ describe('block editor sidebar workflow', () => {
       it('groups each expanded repeating item separately and renders nothing for a collapsed one', () => {
         showItems([0, 1, 2].map(() => [{ label: 'Title' }, { label: 'Note' }, { label: 'Body' }]), [
           entry('Title', { section: content }), entry('Body', { section: content })], [0, 2]);
-        const doc = renderDom(element._renderItems());
+        const doc = renderDom(renderPart(element, '_renderItems'));
         const item = (index) => doc.getElementById(`ew-block-item-fields-${index}`);
         expect([0, 2].map((index) => layout(item(index)))).to.deep.equal([0, 2].map(() => [['Content', ['Title', 'Body']], 'Note']));
         expect(item(1)).to.equal(null);
@@ -3475,7 +3542,7 @@ describe('block editor sidebar workflow', () => {
           .to.deep.equal(fields.map((current) => toHtml(element._renderField(current, configured))));
         expect([layout(fieldList()), fieldList().querySelector('details')]).to.deep.equal([['Type', 'Note'], null]);
         showItems([[{ label: 'Title' }, { label: 'Note' }]], []);
-        const items = renderDom(element._renderItems());
+        const items = renderDom(renderPart(element, '_renderItems'));
         expect([layout(items.getElementById('ew-block-item-fields-0')), items.querySelector('details')])
           .to.deep.equal([['Title', 'Note'], null]);
       });

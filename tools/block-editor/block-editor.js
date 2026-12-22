@@ -169,12 +169,20 @@ export class EwBlockProperties extends LitElement {
   // Replaces a state owner so Lit renders. Read and replaced in one step: never spread an owner held across an await.
   _patch(name, changes) {
     this[name] = { ...this[name], ...changes };
+    if (name === '_config') this._syncRich();
+  }
+
+  // The session compares rich cells as the model's codec reads them, so it follows the model, its rich cells,
+  // the site's styles and the codec whenever one changes. Only while a model is configured: `_loadFields`
+  // clears it when a load drops the model.
+  _syncRich() {
+    if (this._session && this._config.model) this._session.rich = this._richContext();
   }
 
   _announceValidation() {
     // Quiet before the first selection and after the one clear state that follows a deselection.
     if (!this._hasBlock && (this._validationSignature === undefined || this._validationCleared)) return;
-    const detail = this.validation;
+    const detail = this._validationDetail(this._view.validation);
     const signature = JSON.stringify(detail);
     if (signature === this._validationSignature) return;
     this._validationSignature = signature;
@@ -187,8 +195,8 @@ export class EwBlockProperties extends LitElement {
   // Structural errors and the commit guard's field definitions stay independent of this projection.
   // Drafts are not reactive, so reads outside rendering compute a fresh copy; rendering uses the one
   // `willUpdate` stores, so one render validates once.
-  _readValidation() {
-    const fields = this._hasBlock ? this._validatedFields() : [];
+  _readValidation(project = () => this._projectFields()) {
+    const fields = this._hasBlock ? this._validatedFields(project()) : [];
     return {
       fields,
       byKey: new Map(fields.map((field) => [field.key, field])),
@@ -197,8 +205,8 @@ export class EwBlockProperties extends LitElement {
   }
 
   // A field hidden by its rule is not checked: the author cannot see or fix it.
-  _validatedFields() {
-    return this._projectFields().fields.flatMap((field) => {
+  _validatedFields({ fields }) {
+    return fields.flatMap((field) => {
       if (field.hidden || !field.target || field.readOnly || field.error) return [];
       const schema = field.schema ?? {};
       if (this._isModelAlt(field)) return [this._modelAltValidation(field, schema)];
@@ -300,7 +308,11 @@ export class EwBlockProperties extends LitElement {
   }
 
   get validation() {
-    const issues = this._readValidation().issues.map(({ key: _key, ...issue }) => issue);
+    return this._validationDetail(this._readValidation());
+  }
+
+  _validationDetail(validation) {
+    const issues = validation.issues.map(({ key: _key, ...issue }) => issue);
     return {
       block: this._hasBlock ? this._selection.name : '',
       variant: this._hasBlock ? this._selection.variant : '',
@@ -313,7 +325,7 @@ export class EwBlockProperties extends LitElement {
   }
 
   _fieldValidation(key, describedBy = '') {
-    const entry = this._validation?.byKey.get(key);
+    const entry = this._view?.validation.byKey.get(key);
     const issues = entry?.issues ?? [];
     const id = `ew-block-field-${key}-issues`;
     return {
@@ -345,7 +357,7 @@ export class EwBlockProperties extends LitElement {
   }
 
   _renderValidationSummary() {
-    const { fields, issues } = this._validation;
+    const { fields, issues } = this._view.validation;
     return html`
       ${fields.length ? html`
         <p class="ew-block-validation-status" role="status" aria-live="polite">
@@ -1178,7 +1190,7 @@ export class EwBlockProperties extends LitElement {
 
   _renderItems() {
     if (!this._config.multi) return nothing;
-    const { fields, configured } = this._projectFields();
+    const { fields, configured } = this._renderProjection();
     const { busy } = this._write;
     return html`
       <section class="ew-block-items" aria-labelledby="block-items-heading">
@@ -1307,7 +1319,6 @@ export class EwBlockProperties extends LitElement {
           richCells: modelRichCells(this._session.snapshot, model, multi), richConfig: richSettings,
         });
         this._watchPreview(richSettings);
-        this._session.rich = this._richContext();
         if (this._session.rich) await this._loadRich();
         if (!current()) return;
       }
@@ -1463,7 +1474,6 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   get _fields() {
     if (this._config.model) {
       const rich = this._richContext();
-      this._session.rich = rich;
       return resolveModelFields(this._session.snapshot, this._config.model, { multi: this._config.multi })
         .map((field) => (field.type === 'richtext' && field.target
           ? { ...field, ...richValue(field, rich) } : field))
@@ -1505,8 +1515,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     return this._session.value(field, field.property || 'value');
   }
 
-  _isHiddenKey(key) {
-    return this._projectFields().fields.some((field) => field.key === key && field.hidden);
+  _isHiddenKey(key, { fields } = this._projectFields()) {
+    return fields.some((field) => field.key === key && field.hidden);
   }
 
   // A control removed by its rule blurs; that blur must not save. The draft is kept for when it shows again.
@@ -1527,15 +1537,23 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     if (this._projectFields().controllers.has(field.key)) this.requestUpdate();
   }
 
+  // What one update renders, computed at most once from the state it starts with. Only this update's
+  // willUpdate, render and updated read it; handlers run between updates and project live state.
+  _renderProjection() {
+    this._view.projection ??= this._projectFields();
+    return this._view.projection;
+  }
+
   willUpdate(changed) {
     super.willUpdate?.(changed);
-    this._validation = this._readValidation();
+    this._view = {};
+    this._view.validation = this._readValidation(() => this._renderProjection());
     this._captureSections();
     this._focusIntent = null;
     const view = this._viewKey;
     const control = this.shadowRoot?.activeElement;
     const key = control?.closest?.('[data-field-key]')?.dataset.fieldKey;
-    if (key && view?.target && view === this._renderedView && this._isHiddenKey(key)) {
+    if (key && view?.target && view === this._renderedView && this._isHiddenKey(key, this._renderProjection())) {
       this._focusIntent = { view, control };
     }
   }
@@ -1768,6 +1786,15 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     });
   }
 
+  // DA's rich text modules: `{ pending }` while loading, then `{ codecs }`, or `{ error }`, which the next load
+  // retries. The codecs read rich cells, so the session's rich projection follows them.
+  get _richModules() { return this._richLoad; }
+
+  set _richModules(modules) {
+    this._richLoad = modules;
+    this._syncRich();
+  }
+
   // The codec for the site's custom styles, once DA's modules have loaded.
   get _richCodec() { return this._richModules?.codecs?.(this._config.richConfig.styles); }
 
@@ -1779,8 +1806,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     return projection && (inspectCell ? { ...projection, inspectCell } : projection);
   }
 
-  // Loaded on first use, so blocks without rich text never load DA's parser. `_richModules` is `{ pending }`
-  // while loading, then `{ codecs }`, or `{ error }`, which the next load retries.
+  // Loaded on first use, so blocks without rich text never load DA's parser.
   _loadRich() {
     if (this._richModules?.codecs) return null;
     if (this._richModules?.pending) return this._richModules.pending;
@@ -2154,7 +2180,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   _renderFields() {
-    const { fields, configured } = this._config.multi ? {} : this._projectFields();
+    const { fields, configured } = this._config.multi ? {} : this._renderProjection();
     return html`
       ${this._config.model || this._config.modelError || this._config.modelNotice ? html`
         <button type="button" class="nx-form-btn-secondary"
