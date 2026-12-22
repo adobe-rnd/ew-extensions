@@ -1377,11 +1377,11 @@ export class EwBlockProperties extends LitElement {
   }
 
   // A link drafts its href with its button style as one value, and alt text drafts with its image's source, so
-  // a condition reads the href or alt from that draft.
+  // a condition reads the href or alt from that draft. A link that does not resolve keeps its stored href.
   _conditionValue(field) {
     if (!field.target) return '';
     if (field.property === 'href' && field.linkValue !== undefined) {
-      return readLinkPair(this._session.value(field, 'linkValue')).href ?? '';
+      return readLinkPair(this._session.value(field, 'linkValue')).href ?? field.href ?? '';
     }
     if (this._isModelAlt(field)) return JSON.parse(this._session.value(field, ALT_STATE))[1] ?? '';
     return this._session.value(field, field.property || 'value');

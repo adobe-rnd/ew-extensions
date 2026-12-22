@@ -2334,12 +2334,14 @@ describe('block editor sidebar workflow', () => {
 
     it('validates a model link against the URL being typed, not the stored one', async () => {
       await selectModel([{
-        component: 'text', name: 'cta', label: 'CTA', validation: { maxLength: 10 }, ew: { selector: 'a[href]' },
+        component: 'text', name: 'cta', label: 'CTA', required: true, validation: { maxLength: 10 }, ew: { selector: 'a[href]' },
       }]);
       const [cta] = element._fields;
       expect(element.validation.issues, 'stored /old is valid').to.deep.equal([]);
       element._changeLink(cta, element._linkState(cta), 'destination', '/far-too-long-a-path');
       expect(element.validation.issues.map(({ message }) => message)).to.deep.equal(['Use 10 characters or fewer.']);
+      element._changeLink(cta, element._linkState(cta), 'destination', '/has a space');
+      expect(element.validation.issues, 'an unresolved link keeps validating its stored /old').to.deep.equal([]);
     });
 
     it('edits alt, text and destination independently through the guarded source adapter', async () => {
