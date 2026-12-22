@@ -84,32 +84,34 @@ const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
 // Cached per model so a group keeps its identity across renders.
 const groupsByModel = new WeakMap();
 
-const sameView = (a, b) => !!a && !!b && a.connection === b.connection
-  && a.documentId === b.documentId && sameTarget(a.block, b.block);
-
 export class EwBlockProperties extends LitElement {
   _sectionStates = new Map();
 
   static properties = {
-    _name: { state: true },
-    _disabled: { state: true },
-    _hasBlock: { state: true },
-    _variant: { state: true },
+    _selection: { state: true },
+    _viewKey: { state: true },
     _variantOptions: { state: true },
-    _itemCount: { state: true },
-    _itemTable: { state: true },
     _config: { state: true },
     _write: { state: true },
     _host: { state: true },
     _ui: { state: true },
   };
 
+  constructor() {
+    super();
+    // The last snapshot's selected block, replaced on every snapshot. It outlives a reconnection, so the
+    // next snapshot is compared with what the author last saw.
+    this._selection = {
+      name: undefined, variant: undefined, block: null, editable: false, documentId: undefined, revision: undefined,
+    };
+  }
+
   connectedCallback() {
     super.connectedCallback();
     this._validationSignature = undefined;
     this._validationCleared = false;
     // A selection belongs to the connection that observed it; wait for this connection's snapshot.
-    this._hasBlock = false;
+    this._viewKey = null;
     this.shadowRoot.adoptedStyleSheets = [formStyle, buttonsStyle, pageStyle, style];
     this._variantOptions = [];
     this._variantContext = null;
@@ -147,10 +149,21 @@ export class EwBlockProperties extends LitElement {
       imagePreviewError: '',
       uploadTarget: null,
     });
-    this._disabled = true;
     // The connection token, actions and image previews carry over until _connect replaces them.
     this._patch('_host', { org: undefined, site: undefined, error: 'Connecting to editor…' });
     this._connect();
+  }
+
+  get _hasBlock() {
+    return !!this._viewKey && !!this._selection.block;
+  }
+
+  get _disabled() {
+    return !this._hasBlock || !this._selection.editable;
+  }
+
+  get _itemCount() {
+    return this._selection.block?.rows.length ?? 0;
   }
 
   // Replaces a state owner so Lit renders. Read and replaced in one step: never spread an owner held across an await.
@@ -289,11 +302,11 @@ export class EwBlockProperties extends LitElement {
   get validation() {
     const issues = this._readValidation().issues.map(({ key: _key, ...issue }) => issue);
     return {
-      block: this._hasBlock ? this._name : '',
-      variant: this._hasBlock ? this._variant : '',
+      block: this._hasBlock ? this._selection.name : '',
+      variant: this._hasBlock ? this._selection.variant : '',
       documentId: this._session?.snapshot?.documentId ?? null,
-      target: this._hasBlock && this._itemTable?.target
-        ? structuredClone(this._itemTable.target) : null,
+      target: this._hasBlock && this._selection.block?.target
+        ? structuredClone(this._selection.block.target) : null,
       valid: !issues.some(({ severity }) => severity === 'error'),
       issues,
     };
@@ -356,8 +369,8 @@ export class EwBlockProperties extends LitElement {
 
   async _focusValidationIssue(issue) {
     const context = () => JSON.stringify([
-      this._session?.snapshot?.documentId, this._name, this._variant,
-      this._itemTable?.target, this._session?.snapshot?.revision, this._itemTable?.rows,
+      this._session?.snapshot?.documentId, this._selection.name, this._selection.variant,
+      this._selection.block?.target, this._session?.snapshot?.revision, this._selection.block?.rows,
     ]);
     const signature = context();
     const wanted = JSON.stringify(issue);
@@ -448,10 +461,9 @@ export class EwBlockProperties extends LitElement {
   }
 
   _linkState(field) {
-    const view = this._viewContext();
-    if (!sameView(this._linkView, view)) {
+    if (this._linkView !== this._viewKey) {
       this._dropLinkDrafts();
-      this._linkView = view;
+      this._linkView = this._viewKey;
     }
     const types = this._linkTypes(field);
     let state = this._session.forms.get(field.key);
@@ -525,10 +537,10 @@ export class EwBlockProperties extends LitElement {
   _leaveLink(field, owner, state, event) {
     const group = event.currentTarget;
     if (event.relatedTarget && group.contains(event.relatedTarget)) return;
-    const view = this._viewContext();
+    const view = this._viewKey;
     const { version } = state;
     queueMicrotask(() => {
-      if (!this.isConnected || !sameView(view, this._viewContext()) || state.version !== version
+      if (!this.isConnected || !view?.target || view !== this._viewKey || state.version !== version
         || this.shadowRoot.activeElement?.closest('.ew-block-link-group')?.id === group.id) return;
       this._applyLink(field, owner, state);
     });
@@ -908,18 +920,23 @@ export class EwBlockProperties extends LitElement {
     const { snapshot } = this._session;
     this._trackReminders();
     const block = snapshot?.blocks.find((entry) => sameTarget(entry.target, snapshot.selectedBlock));
-    const prevName = this._name;
-    const prevVariant = this._variant;
-    const previous = this._itemTable;
+    const {
+      name: prevName, variant: prevVariant, block: previous, documentId: prevDocumentId, revision: prevRevision,
+    } = this._selection;
     const fingerprint = { multi: this._config.multi, rich: this._session.rich };
     const structureChanged = blockFieldStructure(block, fingerprint)
       !== blockFieldStructure(previous, fingerprint);
-    this._name = block?.name || '';
-    this._variant = block?.variant || '';
-    this._hasBlock = !!block;
-    this._disabled = !block || snapshot.editable === false;
-    const documentChanged = this._documentId !== snapshot.documentId;
-    if (this._name !== prevName || this._variant !== prevVariant
+    this._selection = {
+      name: block?.name || '',
+      variant: block?.variant || '',
+      block: block || null,
+      editable: snapshot.editable !== false,
+      documentId: snapshot.documentId,
+      revision: snapshot.revision,
+    };
+    this._updateViewKey();
+    const documentChanged = prevDocumentId !== snapshot.documentId;
+    if (this._selection.name !== prevName || this._selection.variant !== prevVariant
       || documentChanged || !sameTarget(block?.target, previous?.target)) {
       this._patch('_ui', {
         generationRequested: false,
@@ -943,18 +960,14 @@ export class EwBlockProperties extends LitElement {
         })),
       });
     }
-    if (this._revision !== snapshot.revision || this._disabled
+    if (prevRevision !== snapshot.revision || this._disabled
       || !sameTarget(block?.target, previous?.target) || documentChanged) {
       this._clearDragState();
       this._clearListDragState();
     }
-    this._documentId = snapshot.documentId;
-    this._revision = snapshot.revision;
-    this._itemTable = block || null;
-    this._itemCount = block?.rows.length || 0;
     const context = this._captureVariantContext();
     const libraryChanged = context?.org !== this._variantContext?.org || context?.site !== this._variantContext?.site;
-    if (this._name !== prevName || this._variant !== prevVariant || documentChanged
+    if (this._selection.name !== prevName || this._selection.variant !== prevVariant || documentChanged
       || libraryChanged) {
       this._patch('_write', { error: null });
       this._reloadLibrary();
@@ -963,6 +976,18 @@ export class EwBlockProperties extends LitElement {
       this._reloadLibrary({ keep: true });
     }
     this.requestUpdate();
+  }
+
+  // A new key only when the connection, document or selected block changes, so a content revision keeps it and
+  // anything holding the key can tell, by identity, that the author still sees the same block.
+  _updateViewKey() {
+    const { connection } = this._host;
+    const { documentId, block } = this._selection;
+    const target = block?.target ?? null;
+    const key = this._viewKey;
+    if (key && key.connection === connection && key.documentId === documentId
+      && (key.target === target || sameTarget(key.target, target))) return;
+    this._viewKey = Object.freeze({ connection, documentId, target });
   }
 
   // Every reload, kept or not, replaces `_load` first, so an earlier load's results are never published.
@@ -986,8 +1011,9 @@ export class EwBlockProperties extends LitElement {
   }
 
   _getItemView({ editable = true } = {}) {
-    if (!this._config.multi || !this._itemTable || (editable && (this._disabled || this._write.busy))) return null;
-    return this._session.capture(this._itemTable.target);
+    const { block } = this._selection;
+    if (!this._config.multi || !block || (editable && (this._disabled || this._write.busy))) return null;
+    return this._session.capture(block.target);
   }
 
   _scrollToItem(index) {
@@ -1139,7 +1165,7 @@ export class EwBlockProperties extends LitElement {
           alt=${field.alt || ''} loading="lazy" decoding="async" draggable="false">`);
       }
     };
-    this._itemTable.rows[index].cells.flatMap((cell) => cell.fields).forEach((field) => {
+    this._selection.block.rows[index].cells.flatMap((cell) => cell.fields).forEach((field) => {
       if (field.type === 'image') addImage(field);
       else if (field.type === 'list') field.items.forEach((item) => addText(item.value));
       else addText(field.value);
@@ -1247,8 +1273,7 @@ export class EwBlockProperties extends LitElement {
     this._clearDragState();
     if (!keep) this._session.rich = null;
     const { org, site } = this._host;
-    const name = this._name;
-    const variant = this._variant;
+    const { name, variant } = this._selection;
     if (!org || !site || !name || !this._host.actions) return;
     try {
       let loaded;
@@ -1287,7 +1312,7 @@ export class EwBlockProperties extends LitElement {
         if (!current()) return;
       }
       const match = model && !multi ? null : await getBlockFieldTemplate(blocks, name, variant, this._host.actions, {
-        block: this._itemTable, multi,
+        block: this._selection.block, multi,
       });
       const row = multi
         ? match?.item.dom.rows[1] ?? await getMultiBlockTemplateRow(org, site, name) : null;
@@ -1327,7 +1352,7 @@ export class EwBlockProperties extends LitElement {
 
   _onGenerateFields() {
     const context = this._config.generate;
-    const block = this._itemTable;
+    const { block } = this._selection;
     if (!context || !block || block.name !== context.name
       || block.variant !== context.variant) return;
     const library = context.librarySources.length
@@ -1414,10 +1439,10 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   async _onRefreshLibrary() {
     const { org, site } = this._host;
-    const block = this._itemTable;
+    const { block } = this._selection;
     if (this._ui.refreshing || !org || !site
-      || !block || block.name !== this._name
-      || block.variant !== this._variant) return;
+      || !block || block.name !== this._selection.name
+      || block.variant !== this._selection.variant) return;
     this._patch('_ui', { refreshing: true });
     resetBlockLibraryCache();
     resetBlockOptionsCache();
@@ -1448,8 +1473,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
           return values ? { ...field, values } : { ...field, readOnly: true, error };
         });
     }
-    const options = this._config.blockOptions?.get(this._name);
-    const block = this._itemTable;
+    const options = this._config.blockOptions?.get(this._selection.name);
+    const { block } = this._selection;
     const definitions = this._config.definitions ?? [];
     const fields = this._config.multi
       ? Array.from({ length: block?.rows.length || 0 }, (_, itemIndex) => (
@@ -1502,23 +1527,17 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     if (this._projectFields().controllers.has(field.key)) this.requestUpdate();
   }
 
-  _viewContext() {
-    return {
-      connection: this._host.connection,
-      documentId: this._session?.snapshot?.documentId,
-      block: this._itemTable?.target,
-    };
-  }
-
   willUpdate(changed) {
     super.willUpdate?.(changed);
     this._validation = this._readValidation();
     this._captureSections();
     this._focusIntent = null;
-    const view = this._viewContext();
+    const view = this._viewKey;
     const control = this.shadowRoot?.activeElement;
     const key = control?.closest?.('[data-field-key]')?.dataset.fieldKey;
-    if (key && sameView(this._renderedView, view) && this._isHiddenKey(key)) this._focusIntent = { ...view, control };
+    if (key && view?.target && view === this._renderedView && this._isHiddenKey(key)) {
+      this._focusIntent = { view, control };
+    }
   }
 
   // When the hidden control took focus with it (focus is nowhere else), focus the Block button.
@@ -1527,8 +1546,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     this._reconcileSections();
     this._announceValidation();
     const intent = this._focusIntent;
-    this._renderedView = this._viewContext();
-    if (!intent || !this.isConnected || !sameView(intent, this._renderedView)
+    this._renderedView = this._viewKey;
+    if (!intent || !this.isConnected || intent.view !== this._renderedView
       || this.shadowRoot.contains(intent.control) || this.shadowRoot.activeElement) return;
     const outer = this.getRootNode().activeElement;
     if (outer && outer !== document.body && outer !== document.documentElement) return;
@@ -1537,7 +1556,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   _captureField(field) {
-    if (this._disabled || this._write.busy || !this._itemTable || !field.target || field.readOnly
+    if (this._disabled || this._write.busy || !this._selection.block || !field.target || field.readOnly
       || !this._fields.flatMap((current) => [current, ...(current.items ?? [])])
         .some((current) => current.key === field.key && !current.readOnly)) return null;
     return this._session.capture(field.target);
@@ -1547,7 +1566,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const { snapshot } = this._session;
     return this.isConnected && !this._disabled && snapshot?.documentId === target.documentId
       && snapshot.liveBlockSignature === target.liveBlockSignature
-      && snapshot.revision === target.revision && sameTarget(target.target, this._itemTable?.target);
+      && snapshot.revision === target.revision && sameTarget(target.target, this._selection.block?.target);
   }
 
   _commitText(field, value) {
@@ -1975,7 +1994,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   _sameBlockSelected({ connection, request }) {
     return this.isConnected && !this._disabled && connection === this._host.connection
       && this._session.snapshot?.documentId === request.documentId
-      && sameTarget(request.target, this._itemTable?.target);
+      && sameTarget(request.target, this._selection.block?.target);
   }
 
   _renderModelOptional(field) {
@@ -1994,7 +2013,9 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   async _onModelOptional(field, action) {
-    const context = { connection: this._host.connection, request: this._session.capture(this._itemTable?.target) };
+    const context = {
+      connection: this._host.connection, request: this._session.capture(this._selection.block?.target),
+    };
     const changes = field.optional?.changes;
     if (!changes || !context.request || this._disabled || this._write.busy) return;
     const { target } = context.request;
@@ -2113,7 +2134,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         return html`
           <fieldset class="ew-block-field-container"><legend>${section.label}</legend>${help}${content}</fieldset>`;
       }
-      const key = JSON.stringify([normalizeBlockName(this._name), tokenKeys(this._variant).sort(), section.id]);
+      const { name, variant } = this._selection;
+      const key = JSON.stringify([normalizeBlockName(name), tokenKeys(variant).sort(), section.id]);
       return html`
         <details class="ew-block-field-section" data-section-key=${key} open @toggle=${this._onSectionToggle}>
           <summary>${section.label}</summary>
@@ -2161,13 +2183,13 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   _captureVariantContext() {
     const { org, site } = this._host;
-    if (!this._hasBlock || !this._itemTable || !org || !site) return null;
+    if (!this._hasBlock || !this._selection.block || !org || !site) return null;
     return {
       org,
       site,
-      name: normalizeBlockName(this._name),
+      name: normalizeBlockName(this._selection.name),
       documentId: this._session.snapshot?.documentId,
-      target: this._itemTable.target,
+      target: this._selection.block.target,
     };
   }
 
@@ -2220,7 +2242,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   _legacyVariant(fields) {
     const independent = this._independentTokens(fields);
-    return independent.length ? replaceTokens(this._variant, independent) : this._variant;
+    return independent.length ? replaceTokens(this._selection.variant, independent) : this._selection.variant;
   }
 
   _legacyVariantValue(variant) {
@@ -2228,7 +2250,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   _oneGroupState(group) {
-    const selected = group.options.filter((option) => hasToken(this._variant, option.value));
+    const selected = group.options.filter((option) => hasToken(this._selection.variant, option.value));
     const conflict = selected.length > 1;
     const value = selected.length ? `${group.options.indexOf(selected[0])}` : 'none';
     return {
@@ -2240,8 +2262,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   async _writeVariant(value, control, context) {
     if (!this._isVariantContextCurrent(context) || this._disabled || this._write.busy
-      || sameTokens(value, this._variant)) return;
-    const request = this._session.capture(this._itemTable.target);
+      || sameTokens(value, this._selection.variant)) return;
+    const request = this._session.capture(this._selection.block.target);
     await this._keepFocus(
       () => this._apply(request, { type: 'setBlockVariant', target: request.target, value }),
       () => control,
@@ -2269,19 +2291,19 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const value = e.detail?.value;
     if (value !== '' && !this._variantOptions.some((option) => option.value === value)) return undefined;
     const independent = new Set(this._independentTokens(fields).map(normalizeBlockName));
-    const kept = splitTokens(this._variant).filter((token) => independent.has(normalizeBlockName(token)));
+    const kept = splitTokens(this._selection.variant).filter((token) => independent.has(normalizeBlockName(token)));
     return this._writeVariant(kept.length ? replaceTokens(value, [], kept) : value, e.currentTarget, context);
   }
 
   _onTokenToggle(event, entry, context, model) {
     const control = event.currentTarget;
     const { checked } = control;
-    control.checked = hasToken(this._variant, entry.token);
+    control.checked = hasToken(this._selection.variant, entry.token);
     if (!model || model !== this._config.model) return undefined;
     const current = this._switchFields().some((field) => hasToken(field.token, entry.token)
       && field.label === entry.label);
     if (!current) return undefined;
-    const value = replaceTokens(this._variant, [entry.token], checked ? [entry.token] : []);
+    const value = replaceTokens(this._selection.variant, [entry.token], checked ? [entry.token] : []);
     return this._writeVariant(value, control, context);
   }
 
@@ -2294,7 +2316,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
       return html`
         <div class="nx-form-field ew-block-switch-field">
           <label class="ew-block-switch">
-            <input type="checkbox" role="switch" .checked=${hasToken(this._variant, entry.token)}
+            <input type="checkbox" role="switch" .checked=${hasToken(this._selection.variant, entry.token)}
               ?disabled=${disabled} aria-describedby=${describedBy || nothing}
               @change=${(event) => this._onTokenToggle(event, entry, context, model)}>
             <span class="ew-block-switch-track" aria-hidden="true"></span>
@@ -2311,14 +2333,14 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const { checked } = control;
     const choice = event.detail?.value;
     // Controls only ever show the document's variant; a successful write re-renders them.
-    if (many) control.checked = hasToken(this._variant, option.value);
+    if (many) control.checked = hasToken(this._selection.variant, option.value);
     else control.value = this._oneGroupState(group).value;
     if (!this._variantGroups.includes(group)) return undefined;
     const picked = many ? option : group.options.find((entry, index) => `${index}` === choice);
     if (!picked && choice !== 'none') return undefined;
     const remove = many ? [option.value] : group.options.map((entry) => entry.value);
     const add = picked && (checked || !many) ? [picked.value] : [];
-    return this._writeVariant(replaceTokens(this._variant, remove, add), control, context);
+    return this._writeVariant(replaceTokens(this._selection.variant, remove, add), control, context);
   }
 
   _renderVariantGroup(group, index, context) {
@@ -2332,7 +2354,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
             <legend>${group.name}</legend>
             ${group.options.map((option) => html`
               <label>
-                <input type="checkbox" .checked=${hasToken(this._variant, option.value)}
+                <input type="checkbox" .checked=${hasToken(this._selection.variant, option.value)}
                   @change=${(event) => this._onGroupChange(event, group, context, option)}>
                 <span>${option.label}</span>
               </label>`)}
@@ -2363,7 +2385,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
       ...this._variantGroups.flatMap((group) => group.options.map((option) => normalizeBlockName(option.value))),
       ...fields.map((entry) => normalizeBlockName(entry.token)),
     ]);
-    const unknown = splitTokens(this._variant).filter((token) => !known.has(normalizeBlockName(token)));
+    const unknown = splitTokens(this._selection.variant).filter((token) => !known.has(normalizeBlockName(token)));
     return html`
       ${this._variantGroups.map((group, index) => this._renderVariantGroup(group, index, context))}
       ${unknown.length ? html`<p class="ew-block-variant-note">Other tokens (kept): ${unknown.join(', ')}</p>` : nothing}`;
@@ -2392,7 +2414,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   _openBlockLibrary() {
-    if (!this._itemTable || this._write.busy) return null;
+    if (!this._selection.block || this._write.busy) return null;
     return this._run('showPanel', 'blocks');
   }
 
@@ -2431,12 +2453,12 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
           ${this._hasBlock ? html`<div class="nx-form-field ew-pm-control" ?inert=${this._write.busy}>
             <span>Block</span>
             <button type="button" class="ew-block-name"
-              aria-label=${`Open block library for ${this._name}`}
+              aria-label=${`Open block library for ${this._selection.name}`}
               aria-haspopup="dialog"
               ?disabled=${this._write.busy}
               title="Open block library to replace the selected canvas block"
               @click=${this._openBlockLibrary}
-              >${html`<span>${this._name}</span>`}${switchIcon}</button>
+              >${html`<span>${this._selection.name}</span>`}${switchIcon}</button>
           </div>${this._renderValidationSummary()}${this._renderVariantPicker(tokenFields)}${this._renderTokenFields(tokenFields)}
             ${this._renderFields()}${this._renderItems()}
             ${this._config.libraryError && !OUT_OF_SYNC_ERRORS.has(this._write.error?.code) ? html`

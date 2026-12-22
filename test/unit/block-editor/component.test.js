@@ -233,7 +233,7 @@ describe('block editor sidebar workflow', () => {
       type: 'image', label: 'Image', value: 'https://content.da.live/org/site/.page/photo.jpg',
       target: fieldTarget,
     };
-    element._itemTable = { rows: [{ cells: [{ fields: [image] }] }] };
+    element._patch('_selection', { block: { rows: [{ cells: [{ fields: [image] }] }] } });
     const loaded = new Promise((resolve) => { element.requestUpdate = resolve; });
     try {
       expect(JSON.stringify(element._renderField(image))).not.to.include(image.value);
@@ -338,7 +338,7 @@ describe('block editor sidebar workflow', () => {
     element._patch('_host', { actions: element._sourceActions });
     sdk.emit({ html: liveHtml, selection: { blockIndex: 0 } });
     await flush();
-    expect(element._name).to.equal('cards');
+    expect(element._selection.name).to.equal('cards');
     expect(element._session.snapshot.html).to.equal(liveHtml);
     const selected = element._session.snapshot.liveBlockSignature;
     sdk.emit({ html: liveHtml, selection: { blockIndex: null } });
@@ -434,16 +434,16 @@ describe('block editor sidebar workflow', () => {
     sdk.emit({ html: liveHtml, selection: { blockIndex: 0 } });
     await flush();
     expect(element._host.error).to.equal('');
-    expect(element._name).to.equal('cards');
+    expect(element._selection.name).to.equal('cards');
     expect(element._session.snapshot.documentId).to.equal('/org/site/page.html');
     expect(element._host.actions.describeBlock).to.be.a('function');
-    expect(element._itemTable.rows[0].cells[0].fields[0].value).to.equal('Hello');
+    expect(element._selection.block.rows[0].cells[0].fields[0].value).to.equal('Hello');
     expect(JSON.stringify(renderNow(element))).not.to.include('Block values follow the live canvas');
     expect(JSON.stringify(renderNow(element))).not.to.include('Sidebar edits save through');
     expect(JSON.stringify(renderNow(element))).not.to.include('Reload saved document / discard drafts');
     expect(JSON.stringify(renderNow(element))).not.to.include('Reload the canvas');
     sdk.emit({ html: liveHtml.replace('Hello', 'Caret update'), selection: { blockIndex: 0 } });
-    expect(element._itemTable.rows[0].cells[0].fields[0].value).to.equal('Caret update');
+    expect(element._selection.block.rows[0].cells[0].fields[0].value).to.equal('Caret update');
   });
   it('does not carry sidebar state or pending callbacks to a new iframe document', async () => {
     element.remove();
@@ -460,7 +460,7 @@ describe('block editor sidebar workflow', () => {
       sdk.emit({ html: liveHtml.replace('Hello', 'Next page'), selection: { blockIndex: 0 } });
       await flush();
       expect(element._session.snapshot.documentId).to.equal('/org/site/next.html');
-      expect(element._itemTable.rows[0].cells[0].fields[0].value).to.equal('Next page');
+      expect(element._selection.block.rows[0].cells[0].fields[0].value).to.equal('Next page');
       oldCallback({ html: liveHtml, selection: { blockIndex: 0 } });
       expect(element._session.snapshot.html).to.include('Next page');
     } finally { sdk.context.path = '/page'; }
@@ -1399,7 +1399,8 @@ describe('block editor sidebar workflow', () => {
       type: 'image', value: '/image.png', label: 'Image', readOnly: true,
     }));
     expect(rendered).to.include('Replace image').and.not.to.include('Image editing is unavailable');
-    element._disabled = true;
+    element._patch('_selection', { editable: false });
+    expect(element._disabled).to.equal(true);
     await element._openBlockLibrary();
     expect(calls).to.deep.equal([['showPanel', 'blocks']]);
     element._patch('_write', { busy: true });
@@ -1569,8 +1570,7 @@ describe('block editor sidebar workflow', () => {
       expect(element._config.generate.blockPath).to.include('/cards.html');
       expect(await library.loadBlockOptions('org', 'site')).to.have.length(1);
 
-      element._name = 'embed';
-      element._itemTable = { ...block, name: 'embed' };
+      element._patch('_selection', { name: 'embed', block: { ...block, name: 'embed' } });
       await element._reloadLibrary();
       expect(element._config.libraryError).to.include('template for embed is unavailable');
       expect(fieldError(element)).to.equal('');
@@ -1590,6 +1590,70 @@ describe('block editor sidebar workflow', () => {
       library.configureLibrary(sdk.actions);
       library.resetBlockLibraryCache();
     }
+  });
+  describe('view identity', () => {
+    const otherTarget = { attribute: 'data-block-index', index: 11 };
+    const other = { ...block, target: otherTarget };
+    const select = (revision, selected, extra = {}) => sdk.callback({
+      ...snapshot(revision), blocks: [block, other], selectedBlock: selected, ...extra,
+    });
+
+    it('keeps one key across revisions of the same block and replaces it on every switch', async () => {
+      const first = element._viewKey;
+      expect(first).to.deep.equal({ connection: element._host.connection, documentId: 'doc', target: blockTarget });
+      expect(Object.isFrozen(first)).to.equal(true);
+      select(2, blockTarget);
+      expect(element._viewKey, 'a content revision').to.equal(first);
+      select(3, otherTarget);
+      const moved = element._viewKey;
+      expect(moved, 'another block').not.to.equal(first);
+      expect(moved.target).to.deep.equal(otherTarget);
+      select(4, otherTarget, { documentId: 'doc-b' });
+      const switched = element._viewKey;
+      expect(switched, 'another document').not.to.equal(moved);
+      select(5, null, { documentId: 'doc-b' });
+      const deselected = element._viewKey;
+      expect(deselected, 'deselection').not.to.equal(switched);
+      expect(deselected.target).to.equal(null);
+      select(6, null, { documentId: 'doc-b' });
+      expect(element._viewKey, 'still nothing selected').to.equal(deselected);
+      select(7, otherTarget, { documentId: 'doc-b' });
+      const reselected = element._viewKey;
+      element.remove();
+      document.body.append(element);
+      await flush();
+      expect([element._viewKey, element._hasBlock, element._disabled], 'until this connection sees a snapshot')
+        .to.deep.equal([null, false, true]);
+      element._patch('_host', { actions: sdk.actions });
+      select(8, otherTarget, { documentId: 'doc-b' });
+      expect(element._viewKey, 'a new connection').not.to.equal(reselected);
+      expect(element._viewKey.connection).to.equal(element._host.connection);
+      expect(element._hasBlock).to.equal(true);
+    });
+
+    it('applies a left link only while the author still sees the same block', async () => {
+      const applied = [];
+      element._applyLink = (...args) => { applied.push(args); };
+      const group = document.createElement('div');
+      const leave = () => element._leaveLink(field, field, { version: 0 }, { currentTarget: group, relatedTarget: null });
+      leave();
+      select(2, blockTarget);
+      await flush();
+      expect(applied, 'a content revision keeps the view').to.have.length(1);
+      const switches = {
+        'another block': () => select(3, otherTarget),
+        'another document': () => select(4, blockTarget, { documentId: 'doc-b' }),
+        'no block': () => select(5, null),
+      };
+      for (const [name, change] of Object.entries(switches)) {
+        select(1, blockTarget);
+        leave();
+        change();
+        // eslint-disable-next-line no-await-in-loop
+        await flush();
+        expect(applied, name).to.have.length(1);
+      }
+    });
   });
   describe('model-driven fields', () => {
     const heroHtml = '<main><div><div class="hero"><div><div><picture><img src="/photo.png"></picture></div></div><div><div><h1>Coffee</h1><p>Some <strong>rich</strong> text</p><p><a href="/old">Explore</a></p></div></div></div></div></main>';
@@ -3431,14 +3495,14 @@ describe('block editor sidebar workflow', () => {
           expect([section.open, media.open]).to.deep.equal([true, true]);
           const closing = activate(section);
           expect([section.open, media.open], 'only the activated section closes').to.deep.equal([false, true]);
-          patchSidebar(element, () => { element._name = 'Hero'; });
+          patchSidebar(element, () => { element._patch('_selection', { name: 'Hero' }); });
           expect([sectionsOf(element)[0] === section, section.dataset.sectionKey === cards, section.open, media.open])
             .to.deep.equal([true, false, true, true]);
           await closing;
           expect([section.open, media.open], 'the late close event does not apply to the new block')
             .to.deep.equal([true, true]);
           const reclosing = toggled(section);
-          patchSidebar(element, () => { element._name = 'Cards'; });
+          patchSidebar(element, () => { element._patch('_selection', { name: 'Cards' }); });
           expect([section.dataset.sectionKey, media.dataset.sectionKey, section.open, media.open])
             .to.deep.equal([cards, cardsMedia, false, true]);
           await reclosing;
@@ -3514,18 +3578,18 @@ describe('block editor sidebar workflow', () => {
 
         it('shares state across reordered equivalent variant tokens and keeps distinct variants apart', async () => {
           show([{ label: 'Title' }], [entry('Title', { section: content })]);
-          element._variant = 'dark, wide';
+          element._patch('_selection', { variant: 'dark, wide' });
           mountSidebar(element);
           const [section] = sectionsOf(element);
           await activate(section);
-          patchSidebar(element, () => { element._variant = 'Wide,  DARK'; });
+          patchSidebar(element, () => { element._patch('_selection', { variant: 'Wide,  DARK' }); });
           expect(section.open, 'equivalent tokens').to.equal(false);
           let settled = toggled(section);
-          patchSidebar(element, () => { element._variant = 'dark'; });
+          patchSidebar(element, () => { element._patch('_selection', { variant: 'dark' }); });
           expect(section.open, 'a different variant').to.equal(true);
           await settled;
           settled = toggled(section);
-          patchSidebar(element, () => { element._variant = 'wide, dark'; });
+          patchSidebar(element, () => { element._patch('_selection', { variant: 'wide, dark' }); });
           expect(section.open).to.equal(false);
           await settled;
         });
