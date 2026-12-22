@@ -231,7 +231,7 @@ export class EwBlockProperties extends LitElement {
         field: field.label,
         ...(field.itemIndex === undefined ? {} : { itemIndex: field.itemIndex }),
         ...(listItemIndex === undefined ? {} : { listItemIndex }),
-        issues: validateValue(this._session.value(control, control.property || 'value'), settings),
+        issues: validateValue(this._conditionValue(control), settings),
       });
       if (field.type === 'text') {
         const settings = textSettings(field, schema);
@@ -1347,7 +1347,7 @@ export class EwBlockProperties extends LitElement {
     if (this._config.model) {
       const rich = this._richContext();
       return resolveModelFields(this._session.snapshot, this._config.model, { multi: this._config.multi })
-        .map((field) => (field.type === 'richtext' && field.target
+        .map((field) => (field.type === 'richtext' && field.target && !field.error
           ? { ...field, ...richValue(field, rich) } : field))
         .map((field) => {
           if (!field.optionsKey || field.readOnly) return field;

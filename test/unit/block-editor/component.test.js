@@ -1945,6 +1945,20 @@ describe('block editor sidebar workflow', () => {
       expect(element._session.rich).to.equal(null);
     });
 
+    it('keeps rich fields that share one cell read-only after the codec loads', async () => {
+      element._loadRich = async () => {};
+      const selector = ':scope > div:nth-child(2) > div';
+      await selectModel([
+        { component: 'richtext', name: 'body', label: 'Body', ew: { selector } },
+        { component: 'richtext', name: 'copy', label: 'Copy', ew: { selector } },
+      ]);
+      element._richModules = { codec: { inspectCell: () => ({ ok: true, key: 'key' }) } };
+      expect(element._fields.map(({ readOnly, error }) => [readOnly, error])).to.deep.equal([
+        [true, 'Multiple model fields target the same content property.'],
+        [true, 'Multiple model fields target the same content property.'],
+      ]);
+    });
+
     describe('session rich projection', () => {
       const richHero = (rows) => `<div class="hero">${rows}</div>`;
       const intro = '<div><div><picture><img src="/photo.png"></picture></div></div>';
@@ -2316,6 +2330,16 @@ describe('block editor sidebar workflow', () => {
         await element._applyLink(clip, clip, state);
       } finally { element._apply = apply; }
       expect(sent).to.include({ type: 'setLink', href: 'https://cdn.example/clip.mp4' });
+    });
+
+    it('validates a model link against the URL being typed, not the stored one', async () => {
+      await selectModel([{
+        component: 'text', name: 'cta', label: 'CTA', validation: { maxLength: 10 }, ew: { selector: 'a[href]' },
+      }]);
+      const [cta] = element._fields;
+      expect(element.validation.issues, 'stored /old is valid').to.deep.equal([]);
+      element._changeLink(cta, element._linkState(cta), 'destination', '/far-too-long-a-path');
+      expect(element.validation.issues.map(({ message }) => message)).to.deep.equal(['Use 10 characters or fewer.']);
     });
 
     it('edits alt, text and destination independently through the guarded source adapter', async () => {
