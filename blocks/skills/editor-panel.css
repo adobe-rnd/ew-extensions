@@ -318,6 +318,10 @@
   margin: 0;
 }
 
+.form-hint-error {
+  color: var(--s2-red-900);
+}
+
 /* ─── generic action button (used for inline form actions like "Add header") ── */
 
 .action-btn {

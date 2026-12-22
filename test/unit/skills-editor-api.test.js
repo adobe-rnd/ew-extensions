@@ -716,6 +716,14 @@ describe('AO / bridge backend switch', () => {
       expect(sent[0].headers).to.deep.equal([{ name: 'H', value: 'v' }]);
     });
 
+    it('registerMcpServer rejects a server name with spaces without calling the bridge', async () => {
+      const calls = trackFetch(() => ({ ok: true, json: async () => OVERRIDES_BAG([]) }));
+      const result = await registerMcpServer('o', 's', 'Test server', 'https://mcp.example');
+      expect(result.ok).to.be.false;
+      expect(result.error).to.include('Try "Test-server"');
+      expect(calls).to.have.length(0);
+    });
+
     it('registerMcpServer replaces an existing entry by key, preserving enabled', async () => {
       const calls = trackFetch((url, opts) => {
         if (opts.method === undefined) {
@@ -923,6 +931,14 @@ describe('AO / bridge backend switch', () => {
   });
 
   describe('MCP CMA off (DA config, unchanged)', () => {
+    it('registerMcpServer rejects a server name with spaces without writing the config', async () => {
+      const calls = trackFetch(() => ({ ok: true, text: async () => '{}', json: async () => ({}) }));
+      const result = await registerMcpServer('exp-workspace', 'frescopa', 'Test server', 'https://mcp.example');
+      expect(result.ok).to.be.false;
+      expect(result.error).to.include('no spaces');
+      expect(calls).to.have.length(0);
+    });
+
     it('deleteMcpServer does not call the bridge overrides endpoint', async () => {
       const calls = trackFetch(() => ({ ok: true, text: async () => '{}', json: async () => ({}) }));
       await deleteMcpServer('exp-workspace', 'frescopa', 'my-mcp');

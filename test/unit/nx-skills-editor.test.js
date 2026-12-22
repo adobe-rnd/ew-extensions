@@ -11,7 +11,9 @@
  */
 import { expect } from '@esm-bundle/chai';
 import '../../blocks/skills/nx-skills-editor.js';
-import { renderChatDrawer, renderMarketplacePluginDetail, renderMcpsCatalog } from '../../blocks/skills/renderers.js';
+import {
+  renderChatDrawer, renderMarketplacePluginDetail, renderMcpsCatalog, renderMcpForm,
+} from '../../blocks/skills/renderers.js';
 import { setSkillsBackend, setSkillsSite, getSkillsSite } from '../../blocks/skills/skills-editor-api.js';
 import { initAuth } from '../../blocks/skills/utils/da-fetch.js';
 
@@ -1046,5 +1048,44 @@ describe('NxSkillsEditor — browser history', () => {
     await el._restoreNavState();
     expect(el._editingMcpKey).to.equal('github');
     expect(el._isEditorOpen).to.equal(true);
+  });
+});
+
+describe('renderMcpForm — server name validation', () => {
+  function flatten(node) {
+    if (node == null || typeof node === 'boolean' || typeof node === 'function') return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(flatten).join('');
+    if (node.strings) return node.strings.reduce((acc, s, i) => acc + s + flatten(node.values[i]), '');
+    return '';
+  }
+  const vm = (over = {}) => ({
+    mcpKey: '',
+    mcpUrl: '',
+    mcpDescription: '',
+    mcpHeaders: [],
+    editingMcpKey: null,
+    setMcpKey() {},
+    setMcpUrl() {},
+    setMcpDescription() {},
+    setMcpHeader() {},
+    ...over,
+  });
+
+  it('shows the allowed characters for a valid name', () => {
+    const out = flatten(renderMcpForm(vm({ mcpKey: 'test-server' })));
+    expect(out).to.include('Letters, numbers, hyphens and underscores only');
+    expect(out).to.not.include('form-hint-error');
+  });
+
+  it('shows an inline error with a suggestion for a name with spaces', () => {
+    const out = flatten(renderMcpForm(vm({ mcpKey: 'Test server' })));
+    expect(out).to.include('form-hint-error');
+    expect(out).to.include('Try "Test-server"');
+  });
+
+  it('tells the user to re-add an existing server whose name is invalid', () => {
+    const out = flatten(renderMcpForm(vm({ mcpKey: 'Test server', editingMcpKey: 'Test server' })));
+    expect(out).to.include('Delete this server and add it again');
   });
 });
