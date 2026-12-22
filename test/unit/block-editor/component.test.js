@@ -1396,6 +1396,26 @@ describe('block editor sidebar workflow', () => {
       { type: 'moveBlockRow', target: blockTarget, from: 0, to: 1 },
     ]);
   });
+  it('keeps a state owner, so Lit does not update, when a patch changes nothing', () => {
+    sdk.callback({ ...snapshot(), blocks: [{ ...block, rows: [...block.rows, ...block.rows] }] });
+    element._patch('_config', { multi: true });
+    element._patch('_ui', { dragSource: { ...element._session.capture(blockTarget), index: 0 } });
+    const dragover = { preventDefault() {}, stopPropagation() {}, dataTransfer: {} };
+    element._onItemDragOver(dragover, 1);
+    const hovering = element._ui;
+    expect(hovering.dropIndex).to.equal(1);
+    element._onItemDragOver(dragover, 1);
+    expect(element._ui, 'dragover on the same row').to.equal(hovering);
+    element._onItemDragOver(dragover, 0);
+    expect(element._ui, 'dragover on another row').not.to.equal(hovering);
+    expect(element._ui.dropIndex).to.equal(0);
+    const host = element._host;
+    element._patch('_host', { error: host.error });
+    expect(element._host, 'an unchanged host error').to.equal(host);
+    const write = element._write;
+    element._patch('_write', { error: write.error });
+    expect(element._write, 'an unchanged write error').to.equal(write);
+  });
   it('opens the host block library for live replacement even when source editing is disabled', async () => {
     const rendered = JSON.stringify(element._renderField({
       type: 'image', value: '/image.png', label: 'Image', readOnly: true,

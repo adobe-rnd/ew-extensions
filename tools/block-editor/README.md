@@ -901,6 +901,8 @@ keyed by document and survive a document switch.
 Rules:
 
 - `_patch(name, changes)` replaces an owner with a shallow copy, synchronously.
+  If every change equals the current value (`Object.is`), it keeps the owner,
+  so Lit does not update, as with assigning an equal value to a property.
   Never spread an owner you read before an `await`: read it again after.
 - Replace a `Set` or `Map` inside a reactive owner rather than mutating it, or
   call `requestUpdate()` after mutating it.

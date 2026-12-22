@@ -166,8 +166,11 @@ export class EwBlockProperties extends LitElement {
   }
 
   // Replaces a state owner so Lit renders. Read and replaced in one step: never spread an owner held across an await.
+  // Changes that match the current values are a no-op, as assigning an equal value to a Lit property is.
   _patch(name, changes) {
-    this[name] = { ...this[name], ...changes };
+    const owner = this[name];
+    if (owner && Object.entries(changes).every(([key, value]) => Object.is(owner[key], value))) return;
+    this[name] = { ...owner, ...changes };
     if (name === '_config') this._syncRich();
   }
 
