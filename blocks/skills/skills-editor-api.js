@@ -742,6 +742,32 @@ export async function fetchSkillsFromAo() {
  * agent actually runs. Returns null off-bridge or on any failure, so the caller
  * keeps its last known list and the AO path is unchanged.
  */
+export const MCP_AUTH_PASSTHROUGH = 'passthrough';
+
+let mcpTokenHosts = [];
+
+/** Hosts where `auth: passthrough` takes effect, from the last bridge fetch (#602). */
+export function getMcpTokenHosts() {
+  return mcpTokenHosts;
+}
+
+/** Same rules as the bridge: exact host, or `*.domain` for subdomains only. */
+export function isMcpTokenHost(url, hosts = mcpTokenHosts) {
+  let host;
+  try {
+    const u = new URL(String(url || '').trim());
+    if (u.protocol !== 'https:' || u.port || u.username || u.password || u.hash) return false;
+    host = u.hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  return hosts.some((raw) => {
+    const p = String(raw).toLowerCase();
+    if (p.startsWith('*.')) return host.endsWith(p.slice(1)) && host.length > p.length - 1;
+    return host === p;
+  });
+}
+
 export async function fetchMcpServersFromBridge() {
   const ctx = await aoAuthContext();
   if (!ctx || !ctx.bridge) return null;
@@ -756,6 +782,7 @@ export async function fetchMcpServersFromBridge() {
     });
     if (!resp.ok) return null;
     const json = await resp.json();
+    mcpTokenHosts = Array.isArray(json.tokenHosts) ? json.tokenHosts.map(String) : [];
     const toCard = (s, scope) => {
       const id = s.name || s.key || s.url;
       if (!id) return null;
@@ -774,6 +801,7 @@ export async function fetchMcpServersFromBridge() {
         // bridge's already-resolved tools, not a live tools/list probe against
         // the server URL — the card renders them directly.
         tools: Array.isArray(s.tools) ? s.tools : [],
+        ...(s.auth ? { auth: s.auth } : {}),
       };
     };
     // Dedupe by server URL across agent/org/user (agent wins) — the same server
@@ -1492,6 +1520,7 @@ export async function registerMcpServer(
   url,
   description = '',
   headers = [],
+  auth = 'none',
 ) {
   const serverKey = String(key || '').trim();
   const serverUrl = String(url || '').trim();
@@ -1508,6 +1537,7 @@ export async function registerMcpServer(
       const entry = { key: serverKey, url: serverUrl };
       if (description) entry.description = String(description).trim();
       if (safeHeaders.length) entry.headers = safeHeaders;
+      if (auth === MCP_AUTH_PASSTHROUGH) entry.auth = MCP_AUTH_PASSTHROUGH;
       const idx = servers.findIndex((s) => s?.key === serverKey);
       const prevEnabled = idx >= 0 ? servers[idx]?.enabled : undefined;
       if (prevEnabled !== undefined) entry.enabled = prevEnabled;

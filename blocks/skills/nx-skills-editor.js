@@ -25,6 +25,9 @@ import {
   HARNESS_COWORKER,
   HARNESS_LEGACY,
   fetchMcpServersFromBridge,
+  getMcpTokenHosts,
+  isMcpTokenHost,
+  MCP_AUTH_PASSTHROUGH,
   AO_SCOPE_PERSONAL,
   upsertSkillInConfig,
   deleteSkillFromConfig,
@@ -148,6 +151,8 @@ class NxSkillsEditor extends LitElement {
     _builtinMcpServers: { state: true },
     // null until known: true = bridge list, false = da-agent presets.
     _mcpCma: { state: true },
+    _mcpAuth: { state: true },
+    _mcpTokenHosts: { state: true },
     _mcpTools: { state: true },
     _configuredMcpServers: { state: true },
     _configuredMcpServerHeaders: { state: true },
@@ -277,6 +282,8 @@ class NxSkillsEditor extends LitElement {
     this._mcpRows = [];
     this._builtinMcpServers = [];
     this._mcpCma = null;
+    this._mcpAuth = 'none';
+    this._mcpTokenHosts = [];
     this._mcpTools = null;
     this._configuredMcpServers = {};
     this._configuredMcpServerHeaders = {};
@@ -740,6 +747,7 @@ class NxSkillsEditor extends LitElement {
         // the presets never flash on a CMA site.
         const bridgeMcp = cma ? await fetchMcpServersFromBridge() : null;
         this._builtinMcpServers = cma ? (bridgeMcp || this._builtinMcpServers) : [];
+        if (bridgeMcp) this._mcpTokenHosts = getMcpTokenHosts();
         this._mcpCma = cma;
         this._saveDataSnapshot();
 
@@ -1879,6 +1887,8 @@ class NxSkillsEditor extends LitElement {
   // ─── MCP register ─────────────────────────────────────────────────────────
 
   async _onRegisterMcp() {
+    // CMA: headers are hidden and never sent (the bridge never used them).
+    if (this._mcpCma === true) this._mcpHeaders = [];
     const filledHeaders = this._mcpHeaders.filter((h) => h.name.trim());
     const namesSeen = new Set();
     const dupes = [];
@@ -1906,15 +1916,22 @@ class NxSkillsEditor extends LitElement {
       this._setStatus('Enter a valid http(s) URL for the MCP server', STATUS_TYPE.ERR);
       return;
     }
+    const passthrough = this._mcpCma === true && this._mcpAuth === MCP_AUTH_PASSTHROUGH;
+    if (passthrough && !isMcpTokenHost(trimmedUrl, this._mcpTokenHosts)) {
+      this._setStatus('Adobe sign-in is only available for trusted Adobe MCP hosts', STATUS_TYPE.ERR);
+      return;
+    }
     this._isSaveBusy = true;
     const isUpdate = Boolean(this._editingMcpKey);
     const result = await registerMcpServer(
       this._org,
       this._site,
       this._mcpKey,
-      this._mcpUrl,
+      // The bridge requires the canonical url form for passthrough.
+      passthrough ? parsedUrl.toString() : this._mcpUrl,
       this._mcpDescription,
       this._mcpHeaders,
+      passthrough ? MCP_AUTH_PASSTHROUGH : 'none',
     );
     if (!result.ok) this._setStatus(result.error || 'Failed', STATUS_TYPE.ERR);
     else {
@@ -1922,6 +1939,7 @@ class NxSkillsEditor extends LitElement {
       this._mcpUrl = '';
       this._mcpDescription = '';
       this._mcpHeaders = [];
+      this._mcpAuth = 'none';
       this._editingMcpKey = null;
       this._clearDirty();
       this._clearMcpForm();
@@ -2104,6 +2122,7 @@ class NxSkillsEditor extends LitElement {
     this._mcpUrl = '';
     this._mcpDescription = '';
     this._mcpHeaders = [];
+    this._mcpAuth = 'none';
     this._editingMcpKey = null;
     this._viewingMcpServerId = null;
   }
@@ -2137,6 +2156,7 @@ class NxSkillsEditor extends LitElement {
     this._mcpUrl = row.url || row.value || '';
     this._mcpDescription = row.description || '';
     this._mcpHeaders = rowHeadersToArray(row);
+    this._mcpAuth = row.auth === MCP_AUTH_PASSTHROUGH ? MCP_AUTH_PASSTHROUGH : 'none';
     this._catalogTab = 'mcps';
     this._isEditorOpen = true;
     this._isFormDirty = false;
@@ -2406,6 +2426,8 @@ class NxSkillsEditor extends LitElement {
       mcpUrl: this._mcpUrl,
       mcpDescription: this._mcpDescription,
       mcpHeaders: this._mcpHeaders,
+      mcpAuth: this._mcpAuth,
+      mcpPassthroughAvailable: isMcpTokenHost(this._mcpUrl, this._mcpTokenHosts),
       memory: this._memory,
       // ── form setters ───────────────────────────────────────────────────────
       setPromptSearch: (v) => { this._promptSearch = v; },
@@ -2421,6 +2443,7 @@ class NxSkillsEditor extends LitElement {
       setMcpKey: (v) => { this._mcpKey = v; this._markDirty(); },
       setMcpUrl: (v) => { this._mcpUrl = v; this._markDirty(); },
       setMcpDescription: (v) => { this._mcpDescription = v; this._markDirty(); },
+      setMcpAuth: (v) => { this._mcpAuth = v === MCP_AUTH_PASSTHROUGH ? v : 'none'; this._markDirty(); },
       setMcpHeader: (idx, field, value) => {
         const next = this._mcpHeaders.map((h, i) => (i === idx ? { ...h, [field]: value } : h));
         this._mcpHeaders = next;
