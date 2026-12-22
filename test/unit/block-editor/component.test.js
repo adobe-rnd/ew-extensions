@@ -127,10 +127,10 @@ describe('block editor sidebar workflow', () => {
       ...field, value, target: { ...fieldTarget, fieldIndex },
     }));
     sdk.callback(next);
-    element._fieldDefinitions = values.map((value, fieldIndex) => ({
+    element._patch('_config', { definitions: values.map((value, fieldIndex) => ({
       key: `field-${fieldIndex}`, label: `Field ${fieldIndex}`, rowIndex: 0, cellIndex: 0,
       fieldIndex, type: 'text', rowCount: 1, cellCount: 1, fieldCount: values.length,
-    }));
+    })) });
     return element._fields;
   };
 
@@ -212,10 +212,10 @@ describe('block editor sidebar workflow', () => {
       element._refresh();
     };
     sdk.callback(snapshot());
-    element._fieldDefinitions = [{
+    element._patch('_config', { definitions: [{
       key: 'title', label: 'Title', rowIndex: 0, cellIndex: 0, fieldIndex: 0,
       type: 'text', rowCount: 1, cellCount: 1, fieldCount: 1,
-    }];
+    }] });
   });
   afterEach(() => {
     element.remove();
@@ -557,8 +557,8 @@ describe('block editor sidebar workflow', () => {
       stored = html;
       revision += 1;
       sdk.callback(describeStored());
-      element._fieldDefinitions = [DEFINITION];
-      element._richConfig = site(types, error);
+      element._patch('_config', { definitions: [DEFINITION] });
+      element._patch('_config', { richConfig: site(types, error) });
       paint();
     };
     // The host side of setLink for the one-link fixtures below: a new href, and wrappers for a new style.
@@ -618,7 +618,7 @@ describe('block editor sidebar workflow', () => {
     it('re-reads an unedited link against the link types a library refresh loads', () => {
       show('<p><a href="/files/a.pdf">Go</a></p>');
       expect([control('link-type').value, control('href').value]).to.deep.equal(['download', 'a.pdf']);
-      element._richConfig = site(TYPES.slice(0, 1));
+      element._patch('_config', { richConfig: site(TYPES.slice(0, 1)) });
       paint();
       expect([control('link-type').value, control('href').value]).to.deep.equal(['internal', 'files/a.pdf']);
     });
@@ -1281,7 +1281,7 @@ describe('block editor sidebar workflow', () => {
   });
   it('offers only discard for out-of-sync errors even without a text draft', async () => {
     const applyChanges = sdk.actions.applyChanges;
-    element._libraryError = 'Unable to load block library';
+    element._patch('_config', { libraryError: 'Unable to load block library' });
     try {
       for (const code of ['STALE_REVISION', 'STALE_LIVE', 'WRONG_DOCUMENT', 'WRONG_SELECTION']) {
         sdk.actions.applyChanges = async () => { throw Object.assign(new Error('Out of sync'), { code }); };
@@ -1324,12 +1324,12 @@ describe('block editor sidebar workflow', () => {
     try {
       await element._run('applyChanges', {});
       expect(JSON.stringify(renderNow(element))).not.to.include('Retry loading library');
-      element._libraryError = 'Unable to load block library';
+      element._patch('_config', { libraryError: 'Unable to load block library' });
       await element._run('applyChanges', {});
       const rendered = JSON.stringify(renderNow(element));
       expect(rendered).to.include('Unable to load block library');
       expect(rendered).to.include('Retry loading library');
-      expect(element._libraryError).to.equal('Unable to load block library');
+      expect(element._config.libraryError).to.equal('Unable to load block library');
     } finally {
       sdk.actions.applyChanges = applyChanges;
     }
@@ -1364,16 +1364,16 @@ describe('block editor sidebar workflow', () => {
     expect([...element._ui.expanded]).to.deep.equal([0]);
   });
   it('expands rows without attempting canvas navigation', () => {
-    element._isMulti = true;
+    element._patch('_config', { multi: true });
     element._scrollToItem(0);
     expect(calls).to.have.length(0);
     expect(element._ui.expanded.has(0)).to.equal(true);
   });
   it('appends original template rows and deletes content rows zero-based', async () => {
-    element._isMulti = true;
+    element._patch('_config', { multi: true });
     const table = document.createElement('table');
     table.innerHTML = '<tr><td><p>Original</p></td></tr>';
-    element._multiTemplateRow = table.rows[0];
+    element._patch('_config', { templateRow: table.rows[0] });
     element._onAddItem();
     await flush();
     element._onDeleteItem(0);
@@ -1383,7 +1383,7 @@ describe('block editor sidebar workflow', () => {
   });
   it('moves multi rows to final content indexes for both keyboard and drag actions', async () => {
     sdk.callback({ ...snapshot(), blocks: [{ ...block, rows: [...block.rows, ...block.rows] }] });
-    element._isMulti = true;
+    element._patch('_config', { multi: true });
     element.updateComplete = Promise.resolve();
     const request = element._session.capture(blockTarget);
     await element._moveItem(request, 0, 1);
@@ -1409,7 +1409,7 @@ describe('block editor sidebar workflow', () => {
   const chooseImage = () => {
     const image = { ...field, type: 'image', value: '/old.png' };
     sdk.callback({ ...snapshot(), blocks: [{ ...block, rows: [{ cells: [{ fields: [image] }] }] }] });
-    element._fieldDefinitions = [{ ...element._fieldDefinitions[0], type: 'image' }];
+    element._patch('_config', { definitions: [{ ...element._config.definitions[0], type: 'image' }] });
     let clicked = false;
     const input = { value: 'previous', click: () => { clicked = true; } };
     element._chooseImage(element._fields[0], {
@@ -1497,11 +1497,11 @@ describe('block editor sidebar workflow', () => {
     } finally { sdk.actions.uploadImage = originalUpload; }
   });
   it('generates the complete library schema prompt through the chat SDK', () => {
-    element._generateFieldsContext = {
+    element._patch('_config', { generate: {
       org: 'org', site: 'site', name: 'Cards', variant: '', multi: true,
       librarySources: ['https://library.example/index.json'], templateRowCount: 3,
       validationError: 'Invalid labels',
-    };
+    } });
     element._onGenerateFields();
     expect(calls[0][0]).to.equal('setPrompt');
     expect(calls[0][1]).to.include('exactly two rows').and.include('Invalid labels').and.include('IGNORE');
@@ -1560,29 +1560,29 @@ describe('block editor sidebar workflow', () => {
       await element._reloadLibrary();
       expect(fieldError(element)).to.equal('');
       expect(element._variantOptions).to.deep.equal([{ value: 'left', label: 'Left' }]);
-      expect(element._multiTemplateRow.textContent).to.equal('Original');
+      expect(element._config.templateRow.textContent).to.equal('Original');
       const rendered = JSON.stringify(renderNow(element));
       expect(rendered).not.to.include('Some block templates could not be loaded');
       expect(rendered).not.to.include('404');
       expect(rendered).not.to.include('Retry loading library');
       expect(warnings).to.have.length(1);
-      expect(element._generateFieldsContext.blockPath).to.include('/cards.html');
+      expect(element._config.generate.blockPath).to.include('/cards.html');
       expect(await library.loadBlockOptions('org', 'site')).to.have.length(1);
 
       element._name = 'embed';
       element._itemTable = { ...block, name: 'embed' };
       await element._reloadLibrary();
-      expect(element._libraryError).to.include('template for embed is unavailable');
+      expect(element._config.libraryError).to.include('template for embed is unavailable');
       expect(fieldError(element)).to.equal('');
-      expect(element._generateFieldsContext).to.equal(null);
+      expect(element._config.generate).to.equal(null);
       expect(JSON.stringify(renderNow(element))).to.include('Retry loading library');
       recovered = true;
       await element._onRefreshLibrary();
       expect((await library.loadBlockLibrary('org', 'site')).warnings).to.deep.equal([]);
       expect(warnings).to.have.length(1);
       expect(fieldError(element)).to.equal('');
-      expect(element._libraryError).to.equal('');
-      expect(element._generateFieldsContext.blockPath).to.include('/embed.html');
+      expect(element._config.libraryError).to.equal('');
+      expect(element._config.generate.blockPath).to.include('/embed.html');
       expect(calls.some(([action]) => action === 'applyChanges')).to.equal(false);
     } finally {
       console.warn = originalWarn;
@@ -1851,16 +1851,16 @@ describe('block editor sidebar workflow', () => {
       }]);
       element._loadRich = async () => {};
       await selectHero();
-      const { styles, error } = element._richConfig;
-      expect([element._fields.map(({ label }) => label), styles.map(({ name }) => name), error, element._richWarning])
+      const { styles, error } = element._config.richConfig;
+      expect([element._fields.map(({ label }) => label), styles.map(({ name }) => name), error, element._config.richWarning])
         .to.deep.equal([['Body'], ['glow'], '', '']);
       css.settle(new Error('offline'));
       await flush();
       const warning = previewWarning({ preview: 'https://main--site--org.preview.da.live/preview.css' });
-      expect([element._richWarning, element._richConfig.error]).to.deep.equal([warning, '']);
+      expect([element._config.richWarning, element._config.richConfig.error]).to.deep.equal([warning, '']);
       await selectHero();
       await flush();
-      expect([css.fetches, element._richWarning]).to.deep.equal([1, warning]);
+      expect([css.fetches, element._config.richWarning]).to.deep.equal([1, warning]);
     });
 
     it('drafts, discards and saves model rich text under the field\'s own key', async () => {
@@ -2130,7 +2130,7 @@ describe('block editor sidebar workflow', () => {
         `${window.location.origin}/fixture/library.json`,
         library.siteSettingsUrl(window.location.origin),
       ]);
-      expect(element._generateFieldsContext).to.equal(null);
+      expect(element._config.generate).to.equal(null);
       expect(element._variantOptions).to.deep.equal([]);
       expect(element._fields[4].readOnly).to.equal(true);
       expect(element._fields[4].error).to.include('cannot be edited safely');
@@ -2236,12 +2236,12 @@ describe('block editor sidebar workflow', () => {
     it('shows broken-model errors without falling back and refreshes the model', async () => {
       response = () => new Response(null, { status: 403 });
       await selectHero();
-      expect(element._modelError).to.include('403');
+      expect(element._config.modelError).to.include('403');
       expect(element._fields).to.deep.equal([]);
-      expect(element._generateFieldsContext).to.equal(null);
+      expect(element._config.generate).to.equal(null);
       response = () => Response.json(model);
       await element._onRefreshLibrary();
-      expect(element._modelError).to.equal('');
+      expect(element._config.modelError).to.equal('');
       expect(element._fields).to.have.length(5);
       response = () => Response.json([{ ...model[0], fields: model[0].fields.slice(1, 2) }]);
       await element._onRefreshLibrary();
@@ -2269,7 +2269,7 @@ describe('block editor sidebar workflow', () => {
         html: heroHtml.replace('class="hero"', 'class="hero left"'), selection: { blockIndex: 0 },
       });
       await element._reloadLibrary();
-      expect(element._model.id).to.equal('hero.left');
+      expect(element._config.model.id).to.equal('hero.left');
       expect(element._fields.map((entry) => entry.label)).to.deep.equal(['Left title']);
       expect(element._fields[0].error).to.equal('');
       await element._commitText(title, 'Previous model draft');
@@ -2279,7 +2279,7 @@ describe('block editor sidebar workflow', () => {
         html: heroHtml.replace('class="hero"', 'class="hero left dark"'), selection: { blockIndex: 0 },
       });
       await element._reloadLibrary();
-      expect(element._model.id).to.equal('hero.dark.left');
+      expect(element._config.model.id).to.equal('hero.dark.left');
       expect(element._fields.map((entry) => entry.label)).to.deep.equal(['Dark image alt']);
       await element._openBlockLibrary();
       expect(calls.some(([type, name]) => type === 'showPanel' && name === 'blocks')).to.equal(true);
@@ -2287,28 +2287,28 @@ describe('block editor sidebar workflow', () => {
         html: heroHtml.replace('class="hero"', 'class="hero other"'), selection: { blockIndex: 0 },
       });
       await element._reloadLibrary();
-      expect(element._model.id).to.equal('hero');
+      expect(element._config.model.id).to.equal('hero');
       expect(requests.filter((url) => url.endsWith('/model.json'))).to.have.length(1);
     });
 
     it('falls back to the base model on ties and to library fields without a match, with a notice', async () => {
       response = () => Response.json(['hero.left', 'hero.dark'].map((id) => ({ ...model[0], id })));
       await selectHero();
-      expect(element._model).to.equal(null);
-      expect(element._modelError).to.equal('');
-      expect(element._modelNotice).to.equal('No model matches hero; using library fields.');
+      expect(element._config.model).to.equal(null);
+      expect(element._config.modelError).to.equal('');
+      expect(element._config.modelNotice).to.equal('No model matches hero; using library fields.');
       expect(JSON.stringify(element._renderFields())).to.include('using library fields');
       element._host.actions.receiveLiveDocument({
         html: heroHtml.replace('class="hero"', 'class="hero left dark"'), selection: { blockIndex: 0 },
       });
       await element._reloadLibrary();
-      expect(element._model).to.equal(null);
-      expect(element._modelNotice).to.include('Equally specific models match hero.left.dark');
+      expect(element._config.model).to.equal(null);
+      expect(element._config.modelNotice).to.include('Equally specific models match hero.left.dark');
       resetBlockModelCache();
       response = () => Response.json(['hero', 'hero.left', 'hero.dark'].map((id) => ({ ...model[0], id })));
       await element._reloadLibrary();
-      expect(element._model.id).to.equal('hero');
-      expect(element._modelNotice).to.include('using hero.');
+      expect(element._config.model.id).to.equal('hero');
+      expect(element._config.modelNotice).to.include('using hero.');
       expect(element._fields.map((entry) => entry.label)).to.include('Title');
     });
 
@@ -2316,7 +2316,7 @@ describe('block editor sidebar workflow', () => {
       index = { data: [{ name: 'Hero', path: `${window.location.origin}/fixture/model-cards.html` }] };
       template = '<main><div><div class="hero left"><div><div><h1>Template</h1></div></div></div></div></main>';
       await selectHero();
-      expect(element._model.id).to.equal('hero');
+      expect(element._config.model.id).to.equal('hero');
       expect(element._variantOptions).to.deep.equal([{ value: 'left', label: 'left' }]);
       expect(JSON.stringify(element._renderVariantPicker())).to.include('Block variant');
     });
@@ -2372,12 +2372,12 @@ describe('block editor sidebar workflow', () => {
 
       it('uses configured multi mode, model fields and library insertion with guarded per-item edits', async () => {
         await selectCards();
-        expect(element._libraryError).to.equal('');
-        expect(element._isMulti).to.equal(true);
+        expect(element._config.libraryError).to.equal('');
+        expect(element._config.multi).to.equal(true);
         expect(element._fields.map((entry) => entry.itemIndex)).to.deep.equal([0, 0, 0, 1, 1, 1]);
         expect(element._fields.every((entry) => !entry.error)).to.equal(true);
-        expect(element._fieldDefinitions).to.deep.equal([]);
-        expect(element._generateFieldsContext).to.equal(null);
+        expect(element._config.definitions).to.deep.equal([]);
+        expect(element._config.generate).to.equal(null);
         const rendered = JSON.stringify(element._renderItems());
         expect(rendered).to.include('Edit item 1 fields');
         expect(rendered).to.include('Edit item 2 fields');
@@ -2421,15 +2421,15 @@ describe('block editor sidebar workflow', () => {
       it('opens the only item of a newly selected model block', async () => {
         html = `<main><div><div class="cards">${row('Only')}</div></div></main>`;
         await selectCards();
-        expect([element._isMulti, [...element._ui.expanded]]).to.deep.equal([true, [0]]);
+        expect([element._config.multi, [...element._ui.expanded]]).to.deep.equal([true, [0]]);
         expect(element._fields.map(({ itemIndex }) => itemIndex)).to.deep.equal([0, 0, 0]);
       });
 
       it('keeps existing items editable without an insertion template and refreshes multi configuration', async () => {
         index.data = [];
         await selectCards();
-        expect(element._isMulti).to.equal(true);
-        expect(element._multiTemplateRow).to.equal(null);
+        expect(element._config.multi).to.equal(true);
+        expect(element._config.templateRow).to.equal(null);
         expect(element._fields).to.have.length(6);
         element._onAddItem();
         expect(titles()).to.deep.equal(['First', 'Second']);
@@ -2437,7 +2437,7 @@ describe('block editor sidebar workflow', () => {
         expect(titles()).to.deep.equal(['First', 'Still editable']);
         index.editor.data = [];
         await element._onRefreshLibrary();
-        expect(element._isMulti).to.equal(false);
+        expect(element._config.multi).to.equal(false);
         expect(element._fields).to.have.length(3);
         expect(element._fields[2].error).to.include('found 2');
       });
@@ -2460,7 +2460,7 @@ describe('block editor sidebar workflow', () => {
         cells: [{ fields: [{ ...field, value, target: { ...fieldTarget, rowIndex } }] }],
       }));
       sdk.callback({ ...snapshot(revision), blocks: [{ ...block, rows }] });
-      element._isMulti = true;
+      element._patch('_config', { multi: true });
       paint();
     };
     const duplicateButtons = () => [...element.shadowRoot.querySelectorAll('button')]
@@ -2489,7 +2489,7 @@ describe('block editor sidebar workflow', () => {
       show(['One', 'Two']);
       expect(duplicateButtons().map((button) => [button.type, button.tabIndex, button.getAttribute('aria-label')]))
         .to.deep.equal([['button', 0, 'Duplicate item 1'], ['button', 0, 'Duplicate item 2']]);
-      element._isMulti = false;
+      element._patch('_config', { multi: false });
       paint();
       expect(duplicateButtons()).to.deep.equal([]);
       expect(JSON.stringify(renderNow(element))).not.to.include('Duplicate item');
@@ -2645,9 +2645,9 @@ describe('block editor sidebar workflow', () => {
       multi = isMulti;
       await loadImage();
       const blocks = select([rowHtml(picture), rowHtml(video)], 1);
-      expect(element._fieldDefinitions).to.have.length(2);
+      expect(element._config.definitions).to.have.length(2);
       if (multi) {
-        expect(element._multiTemplateRow === null).to.equal(true);
+        expect(element._config.templateRow === null).to.equal(true);
         element._onAddItem();
         expect(calls).to.have.length(0);
       }
@@ -2670,9 +2670,9 @@ describe('block editor sidebar workflow', () => {
         </div></main>`));
       select(['']);
       await element._reloadLibrary();
-      expect(element._fieldDefinitions).to.deep.equal([]);
-      expect(element._libraryError).to.equal('');
-      expect(element._generateFieldsContext).to.equal(null);
+      expect(element._config.definitions).to.deep.equal([]);
+      expect(element._config.libraryError).to.equal('');
+      expect(element._config.generate).to.equal(null);
       expect(JSON.stringify(renderNow(element))).not.to.include('Generate fields');
     });
     it('does not use incompatible IGNORE-only templates for fields or insertion', async () => {
@@ -2708,12 +2708,12 @@ describe('block editor sidebar workflow', () => {
 
     it('keeps template loading and drafts stable for content-only edits', async () => {
       await loadImage();
-      const loadId = element._fieldLoadId;
+      const loadId = element._load;
       const title = element._fields[0];
       element._session.draft(title, 'value', 'Unsaved title');
       select([rowHtml(picture, 'Remote title')]);
       await flush();
-      expect(element._fieldLoadId).to.equal(loadId);
+      expect(element._load).to.equal(loadId);
       expect(element._session.value(element._fields[0], 'value')).to.equal('Unsaved title');
       expect(labels()).to.deep.equal(['Title', 'Image']);
     });
@@ -2741,15 +2741,15 @@ describe('block editor sidebar workflow', () => {
         element._patch('_host', { actions: { ...element._host.actions, describeBlock: async (args) => describeBlock(args) } });
         select([rowHtml(picture)]);
         expect(loads).to.have.length(2);
-        expect(element._multiTemplateRow === null).to.equal(true);
+        expect(element._config.templateRow === null).to.equal(true);
         await loads[1];
         expect(labels()).to.deep.equal(['Title', 'Image']);
-        const currentRow = element._multiTemplateRow.outerHTML;
+        const currentRow = element._config.templateRow.outerHTML;
         expect(currentRow).to.include('<picture>');
         release();
         await loads[0];
         expect(labels()).to.deep.equal(['Title', 'Image']);
-        expect(element._multiTemplateRow.outerHTML).to.equal(currentRow);
+        expect(element._config.templateRow.outerHTML).to.equal(currentRow);
       } finally {
         release();
         await Promise.all(loads);
@@ -2776,7 +2776,7 @@ describe('block editor sidebar workflow', () => {
         await expectLabels(['Title', 'Video']);
         reject(new Error('Superseded request'));
         await loading;
-        expect(element._libraryError).to.equal('');
+        expect(element._config.libraryError).to.equal('');
       } finally {
         reject(new Error('Superseded request'));
         await loading;
@@ -2784,15 +2784,57 @@ describe('block editor sidebar workflow', () => {
       }
     });
 
+    // The model request waits on `release`, so the load is mid-await when `supersede` runs.
+    const MODEL = [{ id: 'content', fields: [], ew: { version: 1 } }];
+    const STAGES = [
+      ['model', () => Response.json(MODEL)],
+      ['template', () => new Response(null, { status: 404 })],
+      ['model error', () => new Response(null, { status: 500 })],
+      ['library error', () => { fetchError = true; return new Response(null, { status: 404 }); }],
+    ];
+    const SUPERSEDE = [
+      ['a newer load replaced its token', () => { element._load = {}; }],
+      ['the sidebar disconnected', () => element.remove()],
+    ];
+    STAGES.forEach(([stage, reply]) => SUPERSEDE.forEach(([cause, supersede]) => (
+      it(`publishes no ${stage} from a load after ${cause}`, async () => {
+        const served = window.fetch;
+        let release;
+        const gate = new Promise((resolve) => { release = resolve; });
+        window.fetch = async (url) => {
+          if (!url.endsWith('/model.json')) return served(url);
+          await gate;
+          return reply();
+        };
+        resetBlockModelCache();
+        select([rowHtml(picture)]);
+        const loading = element._libraryLoading;
+        await flush();
+        supersede();
+        release();
+        await loading;
+        await flush();
+        const {
+          model, modelError, modelNotice, templateRow, libraryError, generate, definitions,
+        } = element._config;
+        // Plain values, so a failure message never has to print a DOM row.
+        expect({
+          model, modelError, modelNotice, templateRow: !!templateRow, libraryError, generate, definitions: definitions.length,
+        }).to.deep.equal({
+          model: null, modelError: '', modelNotice: '', templateRow: false, libraryError: '', generate: null, definitions: 0,
+        });
+        expect(element._variantOptions).to.deep.equal([]);
+      }))));
+
     it('clears a recovered library error after same-name selection', async () => {
       fetchError = true;
       select([rowHtml(picture)]);
       await element._reloadLibrary();
-      expect(element._libraryError).to.include('Library unavailable');
+      expect(element._config.libraryError).to.include('Library unavailable');
       fetchError = false;
       select([rowHtml(picture), rowHtml(video)], 1);
       await expectLabels(['Title', 'Video']);
-      expect(element._libraryError).to.equal('');
+      expect(element._config.libraryError).to.equal('');
       expect(element._variantOptions).to.deep.equal([{ value: 'alt', label: 'alt' }]);
     });
   });
@@ -2881,11 +2923,11 @@ describe('block editor sidebar workflow', () => {
         };
       });
       sdk.callback(next);
-      element._fieldDefinitions = specs.map(({ label, type = 'text', multiline }, fieldIndex) => ({
+      element._patch('_config', { definitions: specs.map(({ label, type = 'text', multiline }, fieldIndex) => ({
         key: `definition-${fieldIndex}`, label, rowIndex: 0, cellIndex: 0, fieldIndex, type, multiline,
         rowCount: 1, cellCount: 1, fieldCount: specs.length,
-      }));
-      element._blockOptions = processBlockOptions([{ blocks: 'cards', key: 'Color', values: 'Red=red' }]);
+      })) });
+      element._patch('_config', { blockOptions: processBlockOptions([{ blocks: 'cards', key: 'Color', values: 'Red=red' }]) });
       // Settings and choices come from a model; rendering only reads `schema`, `values` and `optionDisplay`.
       const settings = new Map(schema);
       const decorate = (current) => {
@@ -2938,7 +2980,7 @@ describe('block editor sidebar workflow', () => {
           fetched.length = 0;
           library.resetBlockLibraryCache();
           await element._reloadLibrary();
-          const { linkTypes, linkTypesError } = element._richConfig;
+          const { linkTypes, linkTypesError } = element._config.richConfig;
           expect([fetched.filter((url) => url === settings).length, linkTypes.map(({ name }) => name)], problem)
             .to.deep.equal([1, names]);
           if (problem) expect(linkTypesError).to.include(problem);
@@ -3122,7 +3164,7 @@ describe('block editor sidebar workflow', () => {
 
       it('inerts the item controls of a multi-item block while a document operation runs', () => {
         sdk.callback({ ...snapshot(), blocks: [{ ...block, rows: [...block.rows, ...block.rows] }] });
-        element._isMulti = true;
+        element._patch('_config', { multi: true });
         element._patch('_write', { busy: true });
         const doc = renderDom(element._renderItems());
         expect(doc.querySelector('.ew-block-items-header').getAttribute('?inert')).to.equal('true');
@@ -3225,8 +3267,8 @@ describe('block editor sidebar workflow', () => {
           cells: [{ fields: [{ ...field, value, target: { ...fieldTarget, rowIndex } }] }],
         }));
         sdk.callback({ ...snapshot(2), blocks: [{ ...block, rows }] });
-        element._isMulti = true;
-        element._fieldDefinitions = [{ ...element._fieldDefinitions[0], multi: true }];
+        element._patch('_config', { multi: true });
+        element._patch('_config', { definitions: [{ ...element._config.definitions[0], multi: true }] });
         const base = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), '_fields').get;
         Object.defineProperty(element, '_fields', {
           configurable: true,
@@ -3284,12 +3326,12 @@ describe('block editor sidebar workflow', () => {
             })),
           }],
         });
-        element._isMulti = true;
-        element._fieldDefinitions = rows[0].map(({ label, type = 'text' }, fieldIndex) => ({
+        element._patch('_config', { multi: true });
+        element._patch('_config', { definitions: rows[0].map(({ label, type = 'text' }, fieldIndex) => ({
           key: `definition-${fieldIndex}`, label, rowIndex: 0, cellIndex: 0, fieldIndex, type, multi: true,
           rowCount: 1, cellCount: 1, fieldCount: rows[0].length,
-        }));
-        element._blockOptions = processBlockOptions([]);
+        })) });
+        element._patch('_config', { blockOptions: processBlockOptions([]) });
         const settings = new Map(schema);
         const base = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), '_fields').get;
         Object.defineProperty(element, '_fields', {
@@ -3715,19 +3757,19 @@ describe('block editor sidebar workflow', () => {
       modelFields = null;
       await load('Hero (dark, zeta)');
       expect(element._fields.map(({ label }) => label)).to.deep.equal(['Title', 'Body']);
-      expect(element._generateFieldsContext).to.equal(null);
+      expect(element._config.generate).to.equal(null);
       templates = heroExample('hero', '');
       await load('Hero (dark)');
-      expect(element._generateFieldsContext).to.include({ variant: 'dark', templateRowCount: null, blockPath: undefined });
+      expect(element._config.generate).to.include({ variant: 'dark', templateRowCount: null, blockPath: undefined });
       templates = heroExample('hero', fieldsMetadata('<p>Title</p><p>Body</p>', '<p>Extra row</p>'));
       await load('Hero (dark)');
-      expect([element._generateFieldsContext, element._fieldDefinitions, element._libraryError])
+      expect([element._config.generate, element._config.definitions, element._config.libraryError])
         .to.deep.equal([null, [], '']);
     });
 
     describe('on/off switches', () => {
       const switchView = () => renderDom(element._renderTokenFields(switchFields()));
-      const toggle = async (checked, entry = switchFields()[0], rows = element._model) => {
+      const toggle = async (checked, entry = switchFields()[0], rows = element._config.model) => {
         const control = { checked, focus() {} };
         await element._onTokenToggle({ currentTarget: control }, entry, element._variantContext, rows);
         return control.checked;
@@ -3748,22 +3790,22 @@ describe('block editor sidebar workflow', () => {
           .to.deep.equal(['Full bleed', 'true']);
         expect(switchView().getElementById(input.getAttribute('aria-describedby')).textContent).to.equal('Edge to edge');
         expect(view().querySelector('.ew-block-variant-note:last-child').textContent).to.equal('Other tokens (kept): zeta');
-        const model = element._model;
+        const model = element._config.model;
         show('Hero (zeta)');
-        for (let tries = 0; element._model !== model && tries < 20; tries += 1) await flush();
+        for (let tries = 0; element._config.model !== model && tries < 20; tries += 1) await flush();
         expect(switchView().querySelector('input').getAttribute('.checked')).to.equal('false');
       });
 
       it('writes only its token, restores the control and ignores unchanged or stale events', async () => {
         await load('Hero (zeta, dark)');
         expect(await toggle(true)).to.equal(false);
-        const model = element._model;
+        const model = element._config.model;
         show('Hero (zeta, full-bleed, dark)');
-        for (let tries = 0; element._model !== model && tries < 20; tries += 1) await flush();
+        for (let tries = 0; element._config.model !== model && tries < 20; tries += 1) await flush();
         const entry = switchFields()[0];
         await toggle(false, entry);
         await toggle(true, entry);
-        await toggle(false, entry, { ...element._model });
+        await toggle(false, entry, { ...element._config.model });
         await toggle(false, entry, null);
         await toggle(false, { ...entry, token: 'edge' });
         expect(writes()).to.deep.equal(['zeta, dark, full-bleed', 'zeta, dark']);
@@ -3822,14 +3864,14 @@ describe('block editor sidebar workflow', () => {
       // The model is set here, so a selection change must not reload it from the library.
       element._loadFields = async () => {};
       sdk.callback(richCell(1, html));
-      element._model = richModel;
-      element._modelRichCells = [{ type: 'richtext', rowIndex: 0, cellIndex: 0, multi: false }];
+      element._patch('_config', { model: richModel });
+      element._patch('_config', { richCells: [{ type: 'richtext', rowIndex: 0, cellIndex: 0, multi: false }] });
       return element._fields;
     };
     afterEach(() => {
       delete element._loadFields;
-      element._model = null;
-      element._modelRichCells = null;
+      element._patch('_config', { model: null });
+      element._patch('_config', { richCells: null });
     });
 
     [['loading', '', 'Loading'], ['a dependency error', 'The rich text editor is unavailable: DA changed.', 'unavailable']]
@@ -3853,15 +3895,15 @@ describe('block editor sidebar workflow', () => {
       expect(showRichCell('<p><b>x</b></p>')[0]).to.include({ readOnly: false, value: '<p><strong>x</strong></p>' });
       const config = bound(element._renderRichControl(richField({ schema: { marks: ['strong', 'link'] } })), '.config');
       expect([...config.policy.allowed]).to.include.members(['strong', 'link', 'body']).and.not.include('em');
-      expect(config.site).to.equal(element._richConfig);
+      expect(config.site).to.equal(element._config.richConfig);
     });
 
     it('reads cells with the site styles and grants the site button variants', async () => {
       await element._loadRich();
-      element._richConfig = richConfig([
+      element._patch('_config', { richConfig: richConfig([
         { kind: 'style', name: 'eyebrow', value: '[[eyebrow|{text}]]' },
         { kind: 'button', name: 'glass', value: 'em strong' },
-      ]);
+      ]) });
       const config = bound(element._renderRichControl(richField({ schema: { marks: ['buttons'], styles: ['eyebrow'] } })), '.config');
       expect(config.codec.inspectCell('<p>[[eyebrow|Kick]]</p>').doc.firstChild.attrs.style).to.equal('eyebrow');
       expect([...config.policy.allowed]).to.have.members(['buttons', 'buttons em strong', 'eyebrow', 'body']);
@@ -3966,7 +4008,7 @@ describe('block editor sidebar workflow', () => {
           richConfig([{ kind: 'preview', value: '/p.css', source: 'https://main--site--org.aem.live/tools/block-editor/settings.json' }]),
           () => sheet.promise,
         );
-        element._richConfig = settings;
+        element._patch('_config', { richConfig: settings });
         element._watchPreview(settings);
         element._richChange(richKey, typed);
         sheet.reject(new Error('offline'));
@@ -3975,7 +4017,7 @@ describe('block editor sidebar workflow', () => {
         const warning = dom.querySelector('.ew-block-field-warning');
         expect([warning.getAttribute('role'), warning.textContent, dom.querySelector('[role=alert]')]).to.deep.equal([
           'status', previewWarning(settings), null]);
-        expect([editorValue(), draft().value, element._richConfig]).to.deep.equal([typed, typed, settings]);
+        expect([editorValue(), draft().value, element._config.richConfig]).to.deep.equal([typed, typed, settings]);
         expect([...dom.querySelectorAll('button')].map((button) => [button.textContent, button.getAttribute('?disabled')]))
           .to.deep.equal([['Save changes', 'false'], ['Discard changes', null]]);
         await start();
@@ -3985,9 +4027,9 @@ describe('block editor sidebar workflow', () => {
       });
 
       it('keeps the mounted editor and its unsaved draft while its section is collapsed and reopened', async () => {
-        element._model = {
+        element._patch('_config', { model: {
           ...richModel, fields: [{ component: 'container', name: 'text', label: 'Text', collapsible: true, fields: richModel.fields }],
-        };
+        } });
         element._richChange(richKey, typed);
         const saved = draft();
         mountSidebar(element);
@@ -4116,12 +4158,12 @@ describe('block editor sidebar workflow', () => {
       ...extra,
     });
     const define = (rows = loadedRows) => {
-      element._fieldDefinitions = rows.map((spec, rowIndex) => ({
+      element._patch('_config', { definitions: rows.map((spec, rowIndex) => ({
         key: `row-${rowIndex}`,
         label: spec.label ?? `${spec.type === 'text' ? 'Text' : 'Image'} ${rowIndex + 1}`,
         rowIndex, cellIndex: 0, fieldIndex: 0, type: spec.type ?? 'image',
         rowCount: rows.length, cellCount: 1, fieldCount: 1,
-      }));
+      })) });
     };
     const deliver = (doc) => sdk.callback(structuredClone(doc));
     const load = (rows, { revision = 1, ...extra } = {}) => {
@@ -4360,7 +4402,7 @@ describe('block editor sidebar workflow', () => {
 
       it('renders no alt controls for read-only images or images that do not match the block structure', () => {
         load([{ src: IMAGE(1), alt: 'Locked', readOnly: true }, { type: 'text', value: 'Not an image' }]);
-        element._fieldDefinitions[1] = { ...element._fieldDefinitions[1], type: 'image' };
+        element._config.definitions[1] = { ...element._config.definitions[1], type: 'image' };
         mount();
         const replaceButtons = [...element.shadowRoot.querySelectorAll('button')]
           .filter((button) => button.textContent.trim() === 'Replace image');
@@ -4647,11 +4689,11 @@ describe('block editor sidebar workflow', () => {
 
       it('reports the repeating item of an alt advisory', () => {
         load([{ src: IMAGE(1) }, { src: IMAGE(2), alt: 'Ok' }, { src: IMAGE(3) }]);
-        element._isMulti = true;
-        element._fieldDefinitions = [{
+        element._patch('_config', { multi: true });
+        element._patch('_config', { definitions: [{
           key: 'image', label: 'Image', rowIndex: 0, cellIndex: 0, fieldIndex: 0, type: 'image',
           rowCount: 1, cellCount: 1, fieldCount: 1, multi: true,
-        }];
+        }] });
         expect(element.validation.issues).to.deep.equal([0, 2].map((itemIndex) => ({
           field: 'Image', itemIndex, severity: 'warning', message: ALT_MISSING,
         })));

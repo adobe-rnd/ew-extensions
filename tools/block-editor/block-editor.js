@@ -17,17 +17,20 @@ import {
   richProjection, richValue, linkPair, readLinkPair,
 } from './fields.js';
 import {
-  previewWarning, richCapabilities, richConfig, richtextSettings, withLinkTypes, withPreview,
+  previewWarning, richCapabilities, richConfig,
 } from './rich-config.js';
 import {
-  configureLibrary, loadBlockLibrary, loadBlockOptions, resetBlockLibraryCache,
-  resetBlockOptionsCache, isMultiBlock, getMultiBlockTemplateRow,
+  configureLibrary, loadBlockLibrary, resetBlockLibraryCache,
+  resetBlockOptionsCache, getMultiBlockTemplateRow,
   getBlockFieldTemplate, getBlockVariantChoices, loadStylesheet,
 } from './library.js';
 import {
   splitTokens, tokenKeys, hasToken, sameTokens, replaceTokens, validateValue, projectModelConditions, groupBy,
 } from './schema.js';
-import { loadSettings, namedOptions } from './settings.js';
+import { namedOptions } from './settings.js';
+import {
+  generateContext, loadConfigSources, modelRichCells, siteRichConfig,
+} from './config-loader.js';
 import { isVideoField, renderVideoPreview } from './video-field.js';
 
 const codeBase = new URL('.', import.meta.url).href.replace(/\/$/, '');
@@ -93,18 +96,9 @@ export class EwBlockProperties extends LitElement {
     _hasBlock: { state: true },
     _variant: { state: true },
     _variantOptions: { state: true },
-    _isMulti: { state: true },
-    _multiTemplateRow: { state: true },
     _itemCount: { state: true },
     _itemTable: { state: true },
-    _fieldDefinitions: { state: true },
-    _model: { state: true },
-    _modelError: { state: true },
-    _modelNotice: { state: true },
-    _blockOptions: { state: true },
-    _siteSettings: { state: true },
-    _libraryError: { state: true },
-    _generateFieldsContext: { state: true },
+    _config: { state: true },
     _write: { state: true },
     _host: { state: true },
     _ui: { state: true },
@@ -119,19 +113,22 @@ export class EwBlockProperties extends LitElement {
     this.shadowRoot.adoptedStyleSheets = [formStyle, buttonsStyle, pageStyle, style];
     this._variantOptions = [];
     this._variantContext = null;
-    this._isMulti = false;
-    this._multiTemplateRow = null;
-    this._fieldDefinitions = [];
-    this._model = null;
-    this._modelError = '';
-    this._modelNotice = '';
-    this._richConfig = richConfig();
-    this._richWarning = '';
-    this._blockOptions = null;
-    this._siteSettings = null;
+    // What the selected block's model and library configure. Rich cells carry over until a model replaces them.
+    this._patch('_config', {
+      multi: false,
+      templateRow: null,
+      definitions: [],
+      model: null,
+      modelError: '',
+      modelNotice: '',
+      richConfig: richConfig(),
+      richWarning: '',
+      blockOptions: null,
+      settings: null,
+      libraryError: '',
+      generate: null,
+    });
     this._richTarget = 0;
-    this._libraryError = '';
-    this._generateFieldsContext = null;
     this._session = new EditorSession();
     this._linkView = null;
     // errorGeneration only grows within a connection, so a queued write sees any error set after it was queued,
@@ -473,7 +470,7 @@ export class EwBlockProperties extends LitElement {
 
   // A video is a plain URL: the site's link types describe its own destinations, not video files.
   _linkTypes(field) {
-    return isVideoField(field) ? [] : this._richConfig.linkTypes;
+    return isVideoField(field) ? [] : this._config.richConfig.linkTypes;
   }
 
   _linkResult(field, state) {
@@ -546,7 +543,7 @@ export class EwBlockProperties extends LitElement {
   _renderLinkField(field, owner, disabled) {
     const state = this._linkState(field);
     const video = isVideoField(field);
-    const { linkTypes: types, linkTypesError } = this._richConfig;
+    const { linkTypes: types, linkTypesError } = this._config.richConfig;
     const unknown = (field.linkTypes ?? []).filter((name) => !types.some((type) => type.name === name));
     return html`<div class="ew-block-link-group" id="ew-block-field-${field.key}-link-group"
       @focusout=${(event) => this._leaveLink(field, owner, state, event)}
@@ -555,7 +552,7 @@ export class EwBlockProperties extends LitElement {
         id: `ew-block-field-${field.key}`,
         value: state.value,
         // Sidebar linked fields have no marks capability, so offer every declared variant. A video keeps its style.
-        buttons: field.buttonStyle === undefined || video ? undefined : this._richConfig.buttons,
+        buttons: field.buttonStyle === undefined || video ? undefined : this._config.richConfig.buttons,
         linkTypes: state.offered,
         linkTypesError: video ? '' : [linkTypesError, unknown.length ? `Unknown link types: ${unknown.join(', ')}.` : '']
           .filter(Boolean).join(' '),
@@ -902,7 +899,7 @@ export class EwBlockProperties extends LitElement {
     this._variantLoadId = (this._variantLoadId ?? 0) + 1;
     this._variantContext = null;
     this._variantOptions = [];
-    this._fieldLoadId = (this._fieldLoadId ?? 0) + 1;
+    this._load = {};
     this._clearDragState();
     this._clearListDragState();
   }
@@ -914,7 +911,7 @@ export class EwBlockProperties extends LitElement {
     const prevName = this._name;
     const prevVariant = this._variant;
     const previous = this._itemTable;
-    const fingerprint = { multi: this._isMulti, rich: this._session.rich };
+    const fingerprint = { multi: this._config.multi, rich: this._session.rich };
     const structureChanged = blockFieldStructure(block, fingerprint)
       !== blockFieldStructure(previous, fingerprint);
     this._name = block?.name || '';
@@ -968,26 +965,28 @@ export class EwBlockProperties extends LitElement {
     this.requestUpdate();
   }
 
+  // Every reload, kept or not, replaces `_load` first, so an earlier load's results are never published.
   async _reloadLibrary({ keep = false } = {}) {
+    const load = {};
+    this._load = load;
     this._resetVariantContext();
-    const loading = this._loadFields({ keep });
+    const loading = this._loadFields(load, { keep });
     this._libraryLoading = loading;
-    const loadId = this._fieldLoadId;
     try {
       await loading;
-      if (loadId !== this._fieldLoadId || !this.isConnected) return;
+      if (load !== this._load || !this.isConnected) return;
       await this._loadVariants().catch((error) => {
-        if (!this._model && !this._modelError) throw error;
+        if (!this._config.model && !this._config.modelError) throw error;
       });
     } catch (error) {
-      if (this.isConnected && loadId === this._fieldLoadId) {
-        this._libraryError = `Unable to load block library: ${error.message}`;
+      if (this.isConnected && load === this._load) {
+        this._patch('_config', { libraryError: `Unable to load block library: ${error.message}` });
       }
     }
   }
 
   _getItemView({ editable = true } = {}) {
-    if (!this._isMulti || !this._itemTable || (editable && (this._disabled || this._write.busy))) return null;
+    if (!this._config.multi || !this._itemTable || (editable && (this._disabled || this._write.busy))) return null;
     return this._session.capture(this._itemTable.target);
   }
 
@@ -1003,8 +1002,8 @@ export class EwBlockProperties extends LitElement {
 
   _onAddItem() {
     const view = this._getItemView();
-    if (!view || !this._multiTemplateRow) return;
-    this._apply(view, { type: 'appendBlockRow', target: view.target, html: this._multiTemplateRow.outerHTML });
+    if (!view || !this._config.templateRow) return;
+    this._apply(view, { type: 'appendBlockRow', target: view.target, html: this._config.templateRow.outerHTML });
   }
 
   _onDeleteItem(index) {
@@ -1152,7 +1151,7 @@ export class EwBlockProperties extends LitElement {
   }
 
   _renderItems() {
-    if (!this._isMulti) return nothing;
+    if (!this._config.multi) return nothing;
     const { fields, configured } = this._projectFields();
     const { busy } = this._write;
     return html`
@@ -1161,7 +1160,7 @@ export class EwBlockProperties extends LitElement {
           <h4 id="block-items-heading" class="nx-form-field">Items</h4>
           <button type="button" class="nx-action-btn-icon nx-btn-sm"
             aria-label="Add item" title="Add item"
-            ?disabled=${this._disabled || !this._multiTemplateRow} @click=${this._onAddItem}>
+            ?disabled=${this._disabled || !this._config.templateRow} @click=${this._onAddItem}>
             <svg aria-hidden="true" viewBox="0 0 20 20"><use href="${ADD_ICON_SRC}#icon"></use></svg>
           </button>
         </div>
@@ -1188,7 +1187,7 @@ export class EwBlockProperties extends LitElement {
                 <circle cx="5" cy="8" r="1"></circle><circle cx="11" cy="8" r="1"></circle>
                 <circle cx="5" cy="12" r="1"></circle><circle cx="11" cy="12" r="1"></circle>
               </svg>
-              ${this._model?.fields.length || this._fieldDefinitions.length ? html`
+              ${this._config.model?.fields.length || this._config.definitions.length ? html`
               <button type="button" class="nx-action-btn-icon nx-btn-sm ew-block-item-toggle"
                 draggable="false" aria-label=${`Edit item ${index + 1} fields`}
                 aria-expanded=${this._ui.expanded.has(index)}
@@ -1230,23 +1229,23 @@ export class EwBlockProperties extends LitElement {
       </section>`;
   }
 
-  async _loadFields({ keep = false } = {}) {
-    const loadId = (this._fieldLoadId ?? 0) + 1;
-    this._fieldLoadId = loadId;
-    this._multiTemplateRow = null;
-    this._libraryError = '';
+  // Publishes in stages, each only while `load` is the current load: start, model, template, error.
+  async _loadFields(load, { keep = false } = {}) {
+    const current = () => load === this._load && this.isConnected;
+    this._patch('_config', keep ? { templateRow: null, libraryError: '' } : {
+      templateRow: null,
+      libraryError: '',
+      multi: false,
+      definitions: [],
+      blockOptions: null,
+      settings: null,
+      generate: null,
+      model: null,
+      modelError: '',
+      modelNotice: '',
+    });
     this._clearDragState();
-    if (!keep) {
-      this._isMulti = false;
-      this._fieldDefinitions = [];
-      this._session.rich = null;
-      this._blockOptions = null;
-      this._siteSettings = null;
-      this._generateFieldsContext = null;
-      this._model = null;
-      this._modelError = '';
-      this._modelNotice = '';
-    }
+    if (!keep) this._session.rich = null;
     const { org, site } = this._host;
     const name = this._name;
     const variant = this._variant;
@@ -1256,89 +1255,78 @@ export class EwBlockProperties extends LitElement {
       try {
         loaded = await loadBlockModel(this._host.actions.codeOrigin, name, variant);
       } catch (error) {
-        if (loadId !== this._fieldLoadId || !this.isConnected) return;
-        this._model = null;
-        this._modelNotice = '';
-        this._modelError = `Unable to load block model: ${error.message}`;
-        this._fieldDefinitions = [];
-        this._generateFieldsContext = null;
+        if (!current()) return;
+        this._patch('_config', {
+          model: null,
+          modelNotice: '',
+          modelError: `Unable to load block model: ${error.message}`,
+          definitions: [],
+          generate: null,
+        });
         return;
       }
-      if (loadId !== this._fieldLoadId || !this.isConnected) return;
+      if (!current()) return;
       const model = loaded?.model ?? null;
       // The site's settings file holds the option lists of model fields and every link field's link types.
-      const [multi, { ext, blocks, warnings = [] }, options, settings] = await Promise.all([
-        isMultiBlock(org, site, name), loadBlockLibrary(org, site), loadBlockOptions(org, site),
-        loadSettings(this._host.actions.codeOrigin),
-      ]);
-      if (loadId !== this._fieldLoadId || !this.isConnected) return;
-      this._model = model;
-      this._modelError = '';
-      this._modelNotice = loaded?.notice ?? '';
-      this._isMulti = multi;
-      this._siteSettings = settings;
-      const siteRich = withLinkTypes(richtextSettings(settings), settings);
-      const richSettings = model ? withPreview(siteRich, loadStylesheet) : siteRich;
+      const [multi, { ext, blocks, warnings = [] }, options, settings] = await loadConfigSources({
+        org, site, name, codeOrigin: this._host.actions.codeOrigin,
+      });
+      if (!current()) return;
+      this._patch('_config', {
+        model, modelError: '', modelNotice: loaded?.notice ?? '', multi, settings,
+      });
+      const richSettings = siteRichConfig(settings, model, loadStylesheet);
       if (model) {
-        this._fieldDefinitions = [];
-        this._generateFieldsContext = null;
-        this._blockOptions = null;
-        // Rich cells compare as one field, so saving rich text is not a structure change.
-        this._modelRichCells = resolveModelFields(this._session.snapshot, model, { multi })
-          .filter((field) => field.type === 'richtext' && field.target)
-          .map(({ target }) => ({
-            type: 'richtext', rowIndex: target.rowIndex, cellIndex: target.cellIndex, multi,
-          }));
-        this._richConfig = richSettings;
+        this._patch('_config', { definitions: [], generate: null, blockOptions: null });
+        this._patch('_config', {
+          richCells: modelRichCells(this._session.snapshot, model, multi), richConfig: richSettings,
+        });
         this._watchPreview(richSettings);
         this._session.rich = this._richContext();
         if (this._session.rich) await this._loadRich();
-        if (loadId !== this._fieldLoadId || !this.isConnected) return;
+        if (!current()) return;
       }
       const match = model && !multi ? null : await getBlockFieldTemplate(blocks, name, variant, this._host.actions, {
         block: this._itemTable, multi,
       });
       const row = multi
         ? match?.item.dom.rows[1] ?? await getMultiBlockTemplateRow(org, site, name) : null;
-      if (loadId !== this._fieldLoadId || !this.isConnected) return;
-      this._multiTemplateRow = row;
-      if (model) return;
-      this._blockOptions = processBlockOptions(options);
+      if (!current()) return;
+      if (model) {
+        this._patch('_config', { templateRow: row });
+        return;
+      }
+      this._patch('_config', { templateRow: row, blockOptions: processBlockOptions(options) });
       if (!match && warnings.some((warning) => (
         normalizeBlockName(warning.name) === normalizeBlockName(name)
       ))) throw new Error(`The template for ${name} is unavailable. Retry loading the library.`);
-      // A fallback example only has some of the selected tokens, so it is never a Repair target and
-      // its broken metadata just means no fields.
-      const { fallback } = match ?? {};
-      this._generateFieldsContext = {
-        org,
-        site,
-        name,
-        variant,
-        multi,
-        templateRowCount: match && !fallback ? match.template.rows.length : null,
-        librarySources: ext?.sources ?? [],
-        blockPath: fallback ? undefined : match?.path,
-      };
-      const definitions = fallback ? tryFieldDefinitions(match, multi) : buildBlockFieldDefinitions(match, { multi });
-      this._fieldDefinitions = definitions ?? [];
-      this._richConfig = richSettings;
+      // Published before the definitions are read, so invalid metadata becomes this template's Repair target.
+      this._patch('_config', {
+        generate: generateContext({
+          org, site, name, variant, multi, match, ext,
+        }),
+      });
+      // A fallback example's broken metadata just means no fields.
+      const definitions = match?.fallback
+        ? tryFieldDefinitions(match, multi) : buildBlockFieldDefinitions(match, { multi });
+      this._patch('_config', {
+        definitions: definitions ?? [],
+        richConfig: richSettings,
+        ...(!definitions || (match && 'fields' in match.item) ? { generate: null } : {}),
+      });
       this._session.rich = null;
-      if (!definitions || (match && 'fields' in match.item)) this._generateFieldsContext = null;
     } catch (error) {
-      if (loadId !== this._fieldLoadId || !this.isConnected) return;
-      this._libraryError = `Unable to load block fields: ${error.message}`;
-      if (this._generateFieldsContext) {
-        this._generateFieldsContext = {
-          ...this._generateFieldsContext,
-          validationError: error.message,
-        };
-      }
+      if (!current()) return;
+      const { generate } = this._config;
+      this._patch('_config', {
+        libraryError: `Unable to load block fields: ${error.message}`,
+        ...(generate ? { generate: { ...generate, validationError: error.message } } : {}),
+      });
     }
   }
 
   _onGenerateFields() {
-    const context = this._generateFieldsContext;
+    const context = this._config.generate;
     const block = this._itemTable;
     if (!context || !block || block.name !== context.name
       || block.variant !== context.variant) return;
@@ -1435,12 +1423,12 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     resetBlockOptionsCache();
     resetBlockModelCache();
     const loading = this._reloadLibrary();
-    const loadId = this._fieldLoadId;
+    const load = this._load;
     try {
       await loading;
     } catch (error) {
-      if (loadId === this._fieldLoadId && this.isConnected) {
-        this._libraryError = `Unable to refresh block library: ${error.message}`;
+      if (load === this._load && this.isConnected) {
+        this._patch('_config', { libraryError: `Unable to refresh block library: ${error.message}` });
       }
     } finally {
       this._patch('_ui', { refreshing: false });
@@ -1448,22 +1436,22 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   get _fields() {
-    if (this._model) {
+    if (this._config.model) {
       const rich = this._richContext();
       this._session.rich = rich;
-      return resolveModelFields(this._session.snapshot, this._model, { multi: this._isMulti })
+      return resolveModelFields(this._session.snapshot, this._config.model, { multi: this._config.multi })
         .map((field) => (field.type === 'richtext' && field.target
           ? { ...field, ...richValue(field, rich) } : field))
         .map((field) => {
           if (!field.optionsKey || field.readOnly) return field;
-          const { values, error } = namedOptions(this._siteSettings, field.optionsKey);
+          const { values, error } = namedOptions(this._config.settings, field.optionsKey);
           return values ? { ...field, values } : { ...field, readOnly: true, error };
         });
     }
-    const options = this._blockOptions?.get(this._name);
+    const options = this._config.blockOptions?.get(this._name);
     const block = this._itemTable;
-    const definitions = this._fieldDefinitions ?? [];
-    const fields = this._isMulti
+    const definitions = this._config.definitions ?? [];
+    const fields = this._config.multi
       ? Array.from({ length: block?.rows.length || 0 }, (_, itemIndex) => (
         resolveBlockFields(block, definitions, { itemIndex })
       )).flat()
@@ -1477,7 +1465,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   /** `_fields` with model conditions applied; `_fields` itself stays complete for the write path. */
   _projectFields() {
-    if (!this._model) return { fields: this._fields, controllers: new Set(), configured: false };
+    if (!this._config.model) return { fields: this._fields, controllers: new Set(), configured: false };
     return projectModelConditions(this._fields, (field) => this._conditionValue(field));
   }
 
@@ -1754,20 +1742,19 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   // The preview stylesheet only styles the editing surface, so fields are published before it arrives, and
   // its failure is a warning beside an editor that keeps working, with its draft.
   _watchPreview(settings) {
-    this._richWarning = '';
+    this._patch('_config', { richWarning: '' });
     settings.sheet?.catch(() => {
-      if (this._richConfig !== settings) return;
-      this._richWarning = previewWarning(settings);
-      this.requestUpdate();
+      if (this._config.richConfig !== settings) return;
+      this._patch('_config', { richWarning: previewWarning(settings) });
     });
   }
 
   // The codec for the site's custom styles, once DA's modules have loaded.
-  get _richCodec() { return this._richModules?.codecs?.(this._richConfig.styles); }
+  get _richCodec() { return this._richModules?.codecs?.(this._config.richConfig.styles); }
 
   // The selected block's rich cells and, once loaded, the codec that reads them.
   _richContext() {
-    const definitions = (this._model && this._modelRichCells) || [];
+    const definitions = (this._config.model && this._config.richCells) || [];
     const inspectCell = this._richCodec?.inspectCell;
     const projection = richProjection(definitions);
     return projection && (inspectCell ? { ...projection, inspectCell } : projection);
@@ -1849,7 +1836,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         return null;
       }
       const result = await this._apply(edit.request, {
-        type: 'setCellHtml', target: edit.request.target, value, styles: this._richConfig.styles,
+        type: 'setCellHtml', target: edit.request.target, value, styles: this._config.richConfig.styles,
       });
       const current = this.isConnected && this._host.connection === connection
         && session.drafts.get(draftKey) === draft;
@@ -1902,7 +1889,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const { codecs, error } = this._richModules ?? {};
     if (error) return html`<p class="nx-input-error-msg" role="alert">${error}</p>`;
     if (!codecs) return html`<p>Loading editor…</p>`;
-    const policy = richCapabilities(field.schema, this._richConfig);
+    const policy = richCapabilities(field.schema, this._config.richConfig);
     if (policy.error) return html`<p class="nx-input-error-msg" role="alert">${policy.error}</p>`;
     if (field.readOnly) {
       return html`<p>${field.reason || "This content is read-only: the rich text editor can't edit it here."}</p>
@@ -1919,10 +1906,10 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
       policy,
       label: field.label,
       description,
-      site: this._richConfig,
+      site: this._config.richConfig,
     };
     return html`
-      ${this._richWarning ? html`<p class="ew-block-field-warning" role="status">${this._richWarning}</p>` : nothing}
+      ${this._config.richWarning ? html`<p class="ew-block-field-warning" role="status">${this._config.richWarning}</p>` : nothing}
       <ew-rich-text .value=${this._session.value(field, 'value')}
         .config=${editorConfig}
         .disabled=${this._disabled || this._write.busy}
@@ -2145,30 +2132,30 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   _renderFields() {
-    const { fields, configured } = this._isMulti ? {} : this._projectFields();
+    const { fields, configured } = this._config.multi ? {} : this._projectFields();
     return html`
-      ${this._model || this._modelError || this._modelNotice ? html`
+      ${this._config.model || this._config.modelError || this._config.modelNotice ? html`
         <button type="button" class="nx-form-btn-secondary"
           ?disabled=${this._ui.refreshing}
           @click=${this._onRefreshLibrary}>${this._ui.refreshing ? 'Refreshing...' : 'Refresh model'}</button>
       ` : nothing}
-      ${this._generateFieldsContext ? html`
+      ${this._config.generate ? html`
         <button type="button" class="nx-form-btn-secondary ew-block-generate-fields"
           ?inert=${this._write.busy} ?disabled=${this._ui.refreshing}
           @click=${this._onGenerateFields}>
-          ${this._generateFieldsContext.validationError ? 'Repair fields' : 'Generate fields'}
+          ${this._config.generate.validationError ? 'Repair fields' : 'Generate fields'}
         </button>
       ` : nothing}
-      ${this._ui.generationRequested && !this._fieldDefinitions.length ? html`
+      ${this._ui.generationRequested && !this._config.definitions.length ? html`
         <button type="button" class="nx-form-btn-secondary ew-block-refresh-library"
           ?inert=${this._write.busy} ?disabled=${this._ui.refreshing} @click=${this._onRefreshLibrary}>
           ${this._ui.refreshing ? 'Refreshing...' : 'Refresh'}
         </button>
       ` : nothing}
-      ${this._isMulti ? nothing : this._renderFieldList(fields, configured)}
-      ${this._libraryError ? html`<p class="nx-input-error-msg" role="alert">${this._libraryError}</p>` : nothing}
-      ${this._modelError ? html`<p class="nx-input-error-msg" role="alert">${this._modelError}</p>` : nothing}
-      ${this._modelNotice ? html`<p class="ew-block-model-notice" role="status">${this._modelNotice}</p>` : nothing}
+      ${this._config.multi ? nothing : this._renderFieldList(fields, configured)}
+      ${this._config.libraryError ? html`<p class="nx-input-error-msg" role="alert">${this._config.libraryError}</p>` : nothing}
+      ${this._config.modelError ? html`<p class="nx-input-error-msg" role="alert">${this._config.modelError}</p>` : nothing}
+      ${this._config.modelNotice ? html`<p class="ew-block-model-notice" role="status">${this._config.modelNotice}</p>` : nothing}
       ${this._renderEditError(this._write.busy)}`;
   }
 
@@ -2208,7 +2195,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   // Groups come only from model classes fields, and still apply if the library fails.
   get _variantGroups() {
-    const model = this._variantContext && this._model;
+    const model = this._variantContext && this._config.model;
     if (!model) return [];
     if (!groupsByModel.has(model)) groupsByModel.set(model, modelVariantGroups(model));
     return groupsByModel.get(model);
@@ -2273,7 +2260,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   // Switches come only from a model's boolean classes fields.
   _switchFields() {
-    return this._model ? modelTokenFields(this._model) : [];
+    return this._config.model ? modelTokenFields(this._config.model) : [];
   }
 
   _onVariantChange(e, context = this._variantContext) {
@@ -2290,7 +2277,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const control = event.currentTarget;
     const { checked } = control;
     control.checked = hasToken(this._variant, entry.token);
-    if (!model || model !== this._model) return undefined;
+    if (!model || model !== this._config.model) return undefined;
     const current = this._switchFields().some((field) => hasToken(field.token, entry.token)
       && field.label === entry.label);
     if (!current) return undefined;
@@ -2300,7 +2287,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   _renderTokenFields(fields) {
     const context = this._variantContext;
-    const model = this._model;
+    const { model } = this._config;
     const disabled = this._disabled || this._write.busy;
     return fields.map((entry, index) => {
       const { describedBy, notes } = this._renderFieldNotes({ key: `switch-${index}`, schema: entry });
@@ -2452,7 +2439,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
               >${html`<span>${this._name}</span>`}${switchIcon}</button>
           </div>${this._renderValidationSummary()}${this._renderVariantPicker(tokenFields)}${this._renderTokenFields(tokenFields)}
             ${this._renderFields()}${this._renderItems()}
-            ${this._libraryError && !OUT_OF_SYNC_ERRORS.has(this._write.error?.code) ? html`
+            ${this._config.libraryError && !OUT_OF_SYNC_ERRORS.has(this._write.error?.code) ? html`
               <button type="button" class="nx-form-btn-secondary" ?inert=${this._write.busy}
                 ?disabled=${this._ui.refreshing} @click=${this._onRefreshLibrary}>
                 ${this._ui.refreshing ? 'Loading library…' : 'Retry loading library'}
