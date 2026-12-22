@@ -54,6 +54,14 @@ const ADD_ICON_SRC = `${codeBase}/img/icons/s2-icon-addcircle-20-n.svg`;
 const DELETE_ICON_SRC = `${codeBase}/img/icons/s2-icon-delete-20-n.svg`;
 const DUPLICATE_ICON_SRC = `${codeBase}/img/icons/duplicate-20.svg`;
 const MAX_ITEM_TEXT_LENGTH = 30;
+// The drag key of block items; list fields drag under their field key, which is never "items".
+const ITEMS = 'items';
+const GRIP = html`
+  <svg class="ew-block-item-grip" viewBox="0 0 16 16" aria-hidden="true">
+    <circle cx="5" cy="4" r="1"></circle><circle cx="11" cy="4" r="1"></circle>
+    <circle cx="5" cy="8" r="1"></circle><circle cx="11" cy="8" r="1"></circle>
+    <circle cx="5" cy="12" r="1"></circle><circle cx="11" cy="12" r="1"></circle>
+  </svg>`;
 const OUT_OF_SYNC_ERRORS = new Set(['STALE_REVISION', 'STALE_LIVE', 'WRONG_DOCUMENT', 'WRONG_SELECTION']);
 const ALT_STATE = 'imageAltState';
 const ALT_MISSING = 'Add alt text or mark the image decorative.';
@@ -829,56 +837,20 @@ export class EwBlockProperties extends LitElement {
           </button>
         </div>
         ${validation.notes}
-        <ol class="ew-block-item-list">
-          ${Array.from({ length: field.items.length + 1 }, (_, index) => html`
-            <li class="ew-block-drop-zone" role="presentation" aria-hidden="true"
-              ?data-drop-active=${this._ui.listDrop?.key === field.key && this._ui.listDrop.index === index}
-              @dragover=${(e) => {
-                if (disabled || this._ui.listDrag?.key !== field.key) return;
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'move';
-                this._patch('_ui', { listDrop: { key: field.key, index } });
-              }}
-              @dragleave=${() => {
-                if (this._ui.listDrop?.key === field.key && this._ui.listDrop.index === index) {
-                  this._patch('_ui', { listDrop: null });
-                }
-              }}
-              @drop=${(e) => {
-                e.preventDefault();
-                const drag = this._ui.listDrag;
-                this._clearListDragState();
-                if (drag?.key === field.key && drag.target
-                  && this._isFieldTargetCurrent(drag.target)) {
-                  this._changeList(field, drag.index, index > drag.index ? index - 1 : index);
-                }
-              }}></li>
-            ${index < field.items.length ? html`
-            <li class="ew-block-item ${this._ui.listDrag?.key === field.key && this._ui.listDrag.index === index ? 'is-dragging' : ''}"
+        ${this._renderDropList(field.key, field.items.length, () => !disabled, (drag, to) => this._changeList(field, drag.index, to), (index) => html`
+            <li class="ew-block-item ${this._isDragging(field.key, index) ? 'is-dragging' : ''}"
               draggable=${!disabled}
               tabindex=${disabled ? -1 : 0} aria-label=${field.items[index].label}
               aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
               title="Drag to reorder, or press Alt+ArrowUp / Alt+ArrowDown"
-              @dragstart=${(e) => {
-                if (disabled || e.target.closest('input, button')) {
-                  e.preventDefault();
-                  return;
-                }
-                this._patch('_ui', { listDrag: { target: this._captureField(field), key: field.key, index } });
-                e.dataTransfer.effectAllowed = 'move';
-                e.dataTransfer.setData('text/plain', field.items[index].key);
-              }}
-              @dragend=${this._clearListDragState}
+              @dragstart=${(e) => this._dragStart(e, field.key, index, !disabled && this._captureField(field), ['text/plain', field.items[index].key])}
+              @dragend=${this._clearDragState}
               @keydown=${(e) => {
                 if (disabled || !e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
                 e.preventDefault();
                 this._changeList(field, index, index + (e.key === 'ArrowUp' ? -1 : 1));
               }}>
-              <svg class="ew-block-item-grip" viewBox="0 0 16 16" aria-hidden="true">
-                <circle cx="5" cy="4" r="1"></circle><circle cx="11" cy="4" r="1"></circle>
-                <circle cx="5" cy="8" r="1"></circle><circle cx="11" cy="8" r="1"></circle>
-                <circle cx="5" cy="12" r="1"></circle><circle cx="11" cy="12" r="1"></circle>
-              </svg>
+              ${GRIP}
               <div class="nx-form-field ew-block-list-item ${field.items[index].href !== undefined ? 'ew-block-field-group' : ''}"
                 aria-disabled=${(usesRadios(field.items[index]) || field.items[index].href !== undefined
                   ? locked || !field.items[index].target : disabled)
@@ -897,14 +869,9 @@ export class EwBlockProperties extends LitElement {
                 @click=${() => this._changeList(field, index, null)}>
                 <svg aria-hidden="true" viewBox="0 0 20 20"><use href="${DELETE_ICON_SRC}#icon"></use></svg>
               </button>
-            </li>` : nothing}`)}
-        </ol>
+            </li>`)}
         ${notes}
       </section>`;
-  }
-
-  _clearListDragState() {
-    this._patch('_ui', { listDrag: null, listDrop: null });
   }
 
   disconnectedCallback() {
@@ -912,18 +879,15 @@ export class EwBlockProperties extends LitElement {
     super.disconnectedCallback();
     this._patch('_host', { connection: (this._host.connection ?? 0) + 1 });
     this._host.unsubscribe?.();
-    this._patch('_host', { unsubscribe: null });
     this._host.actions?.dispose?.();
-    this._patch('_host', { actions: null });
     this._host.imagePreviews?.dispose();
-    this._patch('_host', { imagePreviews: null });
+    this._patch('_host', { unsubscribe: null, actions: null, imagePreviews: null });
     this._patch('_ui', { uploadTarget: null });
     this._patch('_write', { operation: null, queue: Promise.resolve() });
     this._variantContext = null;
     this._variantOptions = [];
     this._load = {};
     this._clearDragState();
-    this._clearListDragState();
   }
 
   _refresh() {
@@ -973,7 +937,6 @@ export class EwBlockProperties extends LitElement {
     if (prevRevision !== snapshot.revision || this._disabled
       || !sameTarget(block?.target, previous?.target) || documentChanged) {
       this._clearDragState();
-      this._clearListDragState();
     }
     const context = this._captureVariantContext();
     const libraryChanged = context?.org !== this._variantContext?.org || context?.site !== this._variantContext?.site;
@@ -1027,7 +990,7 @@ export class EwBlockProperties extends LitElement {
   }
 
   _scrollToItem(index) {
-    if (this._ui.dragSource || !this._getItemView({ editable: false })) return;
+    if (this._ui.drag?.key === ITEMS || !this._getItemView({ editable: false })) return;
     this._patch('_ui', { expanded: new Set([...this._ui.expanded, index]) });
   }
 
@@ -1088,43 +1051,59 @@ export class EwBlockProperties extends LitElement {
   }
 
   _clearDragState() {
-    this._patch('_ui', { dragSource: null, dragIndex: undefined, dropIndex: undefined });
+    this._patch('_ui', { drag: null, drop: null });
   }
 
-  _onItemDragStart(e, index) {
-    const view = this._getItemView();
-    if (!view || e.target.closest('button, input, nx-picker')) {
+  _isDragging(key, index) {
+    return this._ui.drag?.key === key && this._ui.drag.index === index;
+  }
+
+  _isDropAt(key, index) {
+    return this._ui.drop?.key === key && this._ui.drop.index === index;
+  }
+
+  /** Starts dragging item `index` of list `key`; `source` is the captured target, or falsy to refuse. */
+  _dragStart(e, key, index, source, data) {
+    if (!source || e.target.closest('button, input, nx-picker')) {
       e.preventDefault();
       return;
     }
-    this._patch('_ui', { dragSource: { ...view, index }, dragIndex: index });
+    this._patch('_ui', { drag: { key, index, source } });
     e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('application/x-da-block-item', String(index));
+    e.dataTransfer.setData(...data);
   }
 
-  _onItemDragOver(e, index) {
-    if (this._write.busy || !this._ui.dragSource || !this._getItemView()) return;
+  // Drop zones sit before each item and after the last, so zone `index` moves an item to just before item `index`.
+  _renderDropList(key, count, canDrop, move, renderItem) {
+    return html`
+      <ol class="ew-block-item-list">
+        ${Array.from({ length: count + 1 }, (_, index) => html`
+          <li class="ew-block-drop-zone" role="presentation" aria-hidden="true"
+            ?data-drop-active=${this._isDropAt(key, index)}
+            @dragover=${(e) => this._dragOver(e, key, index, canDrop)}
+            @dragleave=${() => this._isDropAt(key, index) && this._patch('_ui', { drop: null })}
+            @drop=${(e) => this._drop(e, key, index, move)}></li>
+          ${index < count ? renderItem(index) : nothing}`)}
+      </ol>`;
+  }
+
+  _dragOver(e, key, index, canDrop) {
+    if (this._ui.drag?.key !== key || !canDrop()) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = 'move';
-    this._patch('_ui', { dropIndex: index });
+    if (!this._isDropAt(key, index)) this._patch('_ui', { drop: { key, index } });
   }
 
-  _onItemDragLeave(index) {
-    if (this._ui.dropIndex === index) this._patch('_ui', { dropIndex: undefined });
-  }
-
-  _onItemDrop(e, index) {
+  _drop(e, key, index, move) {
     e.preventDefault();
     e.stopPropagation();
-    const source = this._ui.dragSource;
-    const targetIndex = this._ui.dropIndex;
-    const view = this._getItemView();
+    const { drag } = this._ui;
+    const dropped = this._isDropAt(key, index);
     this._clearDragState();
-    if (!view || !source || !this._isFieldTargetCurrent(source) || targetIndex !== index) return;
-    const destination = index - (source.index < index ? 1 : 0);
-    if (destination === source.index) return;
-    this._moveItem(source, source.index, destination);
+    if (!dropped || drag?.key !== key || !this._isFieldTargetCurrent(drag.source)) return;
+    const to = index > drag.index ? index - 1 : index;
+    if (to !== drag.index) move(drag, to);
   }
 
   _onItemKeydown(e, index) {
@@ -1190,6 +1169,8 @@ export class EwBlockProperties extends LitElement {
     if (!this._config.multi) return nothing;
     const { fields, configured } = this._renderProjection();
     const { busy } = this._write;
+    const canDrop = () => !this._write.busy && !!this._getItemView();
+    const move = (drag, to) => this._getItemView() && this._moveItem(drag.source, drag.index, to);
     return html`
       <section class="ew-block-items" aria-labelledby="block-items-heading">
         <div class="ew-block-items-header" ?inert=${busy}>
@@ -1200,29 +1181,18 @@ export class EwBlockProperties extends LitElement {
             <svg aria-hidden="true" viewBox="0 0 20 20"><use href="${ADD_ICON_SRC}#icon"></use></svg>
           </button>
         </div>
-        <ol class="ew-block-item-list">
-          ${Array.from({ length: this._itemCount + 1 }, (_, index) => html`
-            <li class="ew-block-drop-zone" role="presentation" aria-hidden="true"
-              ?data-drop-active=${this._ui.dropIndex === index}
-              @dragover=${(e) => this._onItemDragOver(e, index)}
-              @dragleave=${() => this._onItemDragLeave(index)}
-              @drop=${(e) => this._onItemDrop(e, index)}></li>
-            ${index < this._itemCount ? html`
-            <li class="ew-block-item ew-block-multi-item ${this._ui.dragIndex === index ? 'is-dragging' : ''}"
+        ${this._renderDropList(ITEMS, this._itemCount, canDrop, move, (index) => html`
+            <li class="ew-block-item ew-block-multi-item ${this._isDragging(ITEMS, index) ? 'is-dragging' : ''}"
               draggable=${!this._disabled && !busy && !this._ui.expanded.has(index)}
               tabindex=${this._disabled || busy ? -1 : 0}
               aria-label=${`Item ${index + 1}`} aria-keyshortcuts="Enter Space Alt+ArrowUp Alt+ArrowDown"
               title="Click to scroll to item. Drag to reorder, or press Alt+ArrowUp / Alt+ArrowDown"
               @click=${(e) => this._onItemClick(e, index)}
-              @dragstart=${(e) => this._onItemDragStart(e, index)}
+              @dragstart=${(e) => this._dragStart(e, ITEMS, index, this._getItemView(), ['application/x-da-block-item', String(index)])}
               @dragend=${this._clearDragState}
               @keydown=${(e) => this._onItemKeydown(e, index)}>
               <div class="ew-block-item-header" draggable=${!this._disabled} ?inert=${busy}>
-              <svg class="ew-block-item-grip" viewBox="0 0 16 16" aria-hidden="true">
-                <circle cx="5" cy="4" r="1"></circle><circle cx="11" cy="4" r="1"></circle>
-                <circle cx="5" cy="8" r="1"></circle><circle cx="11" cy="8" r="1"></circle>
-                <circle cx="5" cy="12" r="1"></circle><circle cx="11" cy="12" r="1"></circle>
-              </svg>
+              ${GRIP}
               ${this._config.model?.fields.length || this._config.definitions.length ? html`
               <button type="button" class="nx-action-btn-icon nx-btn-sm ew-block-item-toggle"
                 draggable="false" aria-label=${`Edit item ${index + 1} fields`}
@@ -1260,8 +1230,7 @@ export class EwBlockProperties extends LitElement {
                   ${this._renderFieldList(fields.filter((field) => field.itemIndex === index), configured)}
                 </div>
               ` : nothing}
-            </li>` : nothing}`)}
-        </ol>
+            </li>`)}
       </section>`;
   }
 

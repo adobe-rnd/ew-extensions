@@ -1389,8 +1389,8 @@ describe('block editor sidebar workflow', () => {
     element.updateComplete = Promise.resolve();
     const request = element._session.capture(blockTarget);
     await element._moveItem(request, 0, 1);
-    element._patch('_ui', { dragSource: { ...request, index: 0 }, dropIndex: 2 });
-    element._onItemDrop({ preventDefault() {}, stopPropagation() {} }, 2);
+    element._patch('_ui', { drag: { key: 'items', index: 0, source: request }, drop: { key: 'items', index: 2 } });
+    element._drop({ preventDefault() {}, stopPropagation() {} }, 'items', 2, (drag, to) => element._moveItem(drag.source, drag.index, to));
     expect(calls.map(([, payload]) => payload.changes[0])).to.deep.equal([
       { type: 'moveBlockRow', target: blockTarget, from: 0, to: 1 },
       { type: 'moveBlockRow', target: blockTarget, from: 0, to: 1 },
@@ -1399,16 +1399,17 @@ describe('block editor sidebar workflow', () => {
   it('keeps a state owner, so Lit does not update, when a patch changes nothing', () => {
     sdk.callback({ ...snapshot(), blocks: [{ ...block, rows: [...block.rows, ...block.rows] }] });
     element._patch('_config', { multi: true });
-    element._patch('_ui', { dragSource: { ...element._session.capture(blockTarget), index: 0 } });
+    element._patch('_ui', { drag: { key: 'items', index: 0, source: element._session.capture(blockTarget) } });
     const dragover = { preventDefault() {}, stopPropagation() {}, dataTransfer: {} };
-    element._onItemDragOver(dragover, 1);
+    const over = (index) => element._dragOver(dragover, 'items', index, () => true);
+    over(1);
     const hovering = element._ui;
-    expect(hovering.dropIndex).to.equal(1);
-    element._onItemDragOver(dragover, 1);
+    expect(hovering.drop).to.deep.equal({ key: 'items', index: 1 });
+    over(1);
     expect(element._ui, 'dragover on the same row').to.equal(hovering);
-    element._onItemDragOver(dragover, 0);
+    over(0);
     expect(element._ui, 'dragover on another row').not.to.equal(hovering);
-    expect(element._ui.dropIndex).to.equal(0);
+    expect(element._ui.drop.index).to.equal(0);
     const host = element._host;
     element._patch('_host', { error: host.error });
     expect(element._host, 'an unchanged host error').to.equal(host);
@@ -1766,60 +1767,51 @@ describe('block editor sidebar workflow', () => {
       element._host.actions.receiveLiveDocument({ html, selection: { blockIndex: 0 } });
       await element._reloadLibrary();
     };
+    const selectModel = (fields, html) => {
+      response = () => Response.json([{ ...model[0], fields }]);
+      return selectHero(html);
+    };
+    const renderedFields = () => [...renderDom(renderPart(element, '_renderFields')).querySelectorAll('[data-field]')]
+      .map((node) => node.dataset.field);
+    const visibleLabels = () => element._projectFields().fields.filter(({ hidden }) => !hidden).map(({ label }) => label);
 
     it('shows a model field only while its condition holds, re-rendering on its controller\'s draft', async () => {
-      response = () => Response.json([{
-        ...model[0],
-        fields: [
-          { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' } },
-          {
-            component: 'text', name: 'subtitle', label: 'Subtitle', ew: { selector: 'p:has(strong)' },
-            condition: { '==': [{ var: 'title' }, 'Tea'] },
-          },
-        ],
-      }]);
-      await selectHero();
-      const shown = () => [...renderDom(renderPart(element, '_renderFields')).querySelectorAll('[data-field]')]
-        .map((node) => node.dataset.field);
-      expect(shown()).to.deep.equal(['Title']);
+      await selectModel([
+        { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' } },
+        {
+          component: 'text', name: 'subtitle', label: 'Subtitle', ew: { selector: 'p:has(strong)' },
+          condition: { '==': [{ var: 'title' }, 'Tea'] },
+        },
+      ]);
+      expect(renderedFields()).to.deep.equal(['Title']);
       let updates = 0;
       element.requestUpdate = () => { updates += 1; };
       element._draftText(element._fields[0], ' Tea ', false);
-      expect([updates, shown()]).to.deep.equal([1, ['Title', 'Subtitle']]);
+      expect([updates, renderedFields()]).to.deep.equal([1, ['Title', 'Subtitle']]);
       element._draftText(element._fields[1], 'x', false);
       expect(updates, 'only the controller requests a render').to.equal(1);
     });
 
     describe('conditions', () => {
       const conditional = (dependent = { name: 'subtitle', label: 'Subtitle', ew: { selector: 'p:has(strong)' } }) => {
-        response = () => Response.json([{
-          ...model[0],
-          fields: [
-            { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' } },
-            { component: 'text', condition: { '==': [{ var: 'title' }, 'Tea'] }, ...dependent },
-          ],
-        }]);
-        return selectHero();
+        return selectModel([
+          { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' } },
+          { component: 'text', condition: { '==': [{ var: 'title' }, 'Tea'] }, ...dependent },
+        ]);
       };
 
       it('renders a chosen option\'s dependents before the write finishes', async () => {
-        response = () => Response.json([{
-          ...model[0],
-          fields: [
-            {
-              component: 'select', name: 'title', label: 'Title', ew: { selector: 'h1' },
-              options: [{ name: 'Coffee', value: 'Coffee' }, { name: 'Tea', value: 'Tea' }],
-            },
-            { component: 'text', name: 'link-text', label: 'Link text', ew: { selector: 'a' }, condition: { '==': [{ var: 'title' }, 'Tea'] } },
-          ],
-        }]);
-        await selectHero();
-        const shown = () => [...renderDom(renderPart(element, '_renderFields')).querySelectorAll('[data-field]')]
-          .map((node) => node.dataset.field);
+        await selectModel([
+          {
+            component: 'select', name: 'title', label: 'Title', ew: { selector: 'h1' },
+            options: [{ name: 'Coffee', value: 'Coffee' }, { name: 'Tea', value: 'Tea' }],
+          },
+          { component: 'text', name: 'link-text', label: 'Link text', ew: { selector: 'a' }, condition: { '==': [{ var: 'title' }, 'Tea'] } },
+        ]);
         let updates = 0;
         element.requestUpdate = () => { updates += 1; };
         const picking = element._pickOption(element._fields[0], 'Tea', false);
-        expect([updates, shown()]).to.deep.equal([1, ['Title', 'Link text']]);
+        expect([updates, renderedFields()]).to.deep.equal([1, ['Title', 'Link text']]);
         await picking;
       });
 
@@ -1849,22 +1841,17 @@ describe('block editor sidebar workflow', () => {
       });
 
       it('shows a link destination\'s dependents from its draft, before the write', async () => {
-        response = () => Response.json([{
-          ...model[0],
-          fields: [
-            { component: 'text', name: 'destination', label: 'Destination', ew: { selector: 'a[href]' } },
-            {
-              component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' },
-              condition: { '==': [{ var: 'destination' }, '/new'] },
-            },
-          ],
-        }]);
-        await selectHero();
+        await selectModel([
+          { component: 'text', name: 'destination', label: 'Destination', ew: { selector: 'a[href]' } },
+          {
+            component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' },
+            condition: { '==': [{ var: 'destination' }, '/new'] },
+          },
+        ]);
         const [destination] = element._fields;
-        const shown = () => element._projectFields().fields.filter(({ hidden }) => !hidden).map(({ label }) => label);
-        expect(shown()).to.deep.equal(['Destination']);
+        expect(visibleLabels()).to.deep.equal(['Destination']);
         element._changeLink(destination, element._linkState(destination), 'destination', '/new');
-        expect(shown()).to.deep.equal(['Destination', 'Title']);
+        expect(visibleLabels()).to.deep.equal(['Destination', 'Title']);
       });
 
       it('does not write a model alt draft while its condition hides it, and writes it once it shows again', async () => {
@@ -1885,18 +1872,13 @@ describe('block editor sidebar workflow', () => {
       });
 
       it('shows an alt text field\'s dependents from its draft, before the write', async () => {
-        response = () => Response.json([{
-          ...model[0],
-          fields: [
-            { component: 'text', name: 'alt', label: 'Alt', ew: { selector: 'img[alt]' } },
-            { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' }, condition: { '==': [{ var: 'alt' }, 'A cup'] } },
-          ],
-        }]);
-        await selectHero();
-        const shown = () => element._projectFields().fields.filter(({ hidden }) => !hidden).map(({ label }) => label);
-        expect(shown()).to.deep.equal(['Alt']);
+        await selectModel([
+          { component: 'text', name: 'alt', label: 'Alt', ew: { selector: 'img[alt]' } },
+          { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' }, condition: { '==': [{ var: 'alt' }, 'A cup'] } },
+        ]);
+        expect(visibleLabels()).to.deep.equal(['Alt']);
         element._draftAlt(element._fields[0], 'A cup');
-        expect(shown()).to.deep.equal(['Alt', 'Title']);
+        expect(visibleLabels()).to.deep.equal(['Alt', 'Title']);
       });
 
       it('does not validate a field while its condition hides it', async () => {
@@ -1935,19 +1917,15 @@ describe('block editor sidebar workflow', () => {
     });
 
     it('projects model rich text cells so the session compares each as one field', async () => {
-      response = () => Response.json([{
-        ...model[0],
-        fields: [
-          {
-            component: 'richtext',
-            name: 'body',
-            label: 'Body',
-            ew: { selector: ':scope > div:nth-child(2) > div', marks: ['strong', 'Sparkle'], styles: ['h2'] },
-          },
-        ],
-      }]);
       element._loadRich = async () => {};
-      await selectHero();
+      await selectModel([
+        {
+          component: 'richtext',
+          name: 'body',
+          label: 'Body',
+          ew: { selector: ':scope > div:nth-child(2) > div', marks: ['strong', 'Sparkle'], styles: ['h2'] },
+        },
+      ]);
       expect(element._session.rich.cellDefinitions).to.deep.equal([{
         type: 'richtext', rowIndex: 1, cellIndex: 0, multi: false,
       }]);
@@ -2032,14 +2010,10 @@ describe('block editor sidebar workflow', () => {
         css.fetches += 1;
         return new Promise((resolve, reject) => { css.settle = reject; });
       };
-      response = () => Response.json([{
-        ...model[0],
-        fields: [{
-          component: 'richtext', name: 'body', label: 'Body', ew: { selector: ':scope > div:nth-child(2) > div', marks: ['buttons'] },
-        }],
-      }]);
       element._loadRich = async () => {};
-      await selectHero();
+      await selectModel([{
+        component: 'richtext', name: 'body', label: 'Body', ew: { selector: ':scope > div:nth-child(2) > div', marks: ['buttons'] },
+      }]);
       const { buttons, error } = element._config.richConfig;
       expect([element._fields.map(({ label }) => label), buttons.map(({ name }) => name), error, element._config.richWarning])
         .to.deep.equal([['Body'], ['glow'], '', '']);
@@ -2053,14 +2027,10 @@ describe('block editor sidebar workflow', () => {
     });
 
     it('drafts, discards and saves model rich text under the field\'s own key', async () => {
-      response = () => Response.json([{
-        ...model[0],
-        fields: [
-          { component: 'richtext', name: 'body', label: 'Body', ew: { selector: ':scope > div:nth-child(2) > div', marks: ['strong'] } },
-        ],
-      }]);
       element._loadRich = async () => {};
-      await selectHero();
+      await selectModel([
+        { component: 'richtext', name: 'body', label: 'Body', ew: { selector: ':scope > div:nth-child(2) > div', marks: ['strong'] } },
+      ]);
       element._richModules = { codec: { inspectCell: (cell) => ({ ok: true, key: `key:${cell}` }) } };
       const applied = [];
       element._apply = async (request, change) => { applied.push(change); return null; };
@@ -2077,16 +2047,12 @@ describe('block editor sidebar workflow', () => {
     });
 
     it('validates model fields, including attribute values, at their severity', async () => {
-      response = () => Response.json([{
-        ...model[0],
-        fields: [
-          { component: 'text', name: 'alt', label: 'Alt', required: true, ew: { selector: 'img[alt]' } },
-          {
-            component: 'text', name: 'title', label: 'Title', validation: { maxLength: 3 }, ew: { selector: 'h1', severity: 'warning' },
-          },
-        ],
-      }]);
-      await selectHero();
+      await selectModel([
+        { component: 'text', name: 'alt', label: 'Alt', required: true, ew: { selector: 'img[alt]' } },
+        {
+          component: 'text', name: 'title', label: 'Title', validation: { maxLength: 3 }, ew: { selector: 'h1', severity: 'warning' },
+        },
+      ]);
       expect(element.validation.issues).to.deep.equal([
         { field: 'Alt', severity: 'error', message: 'Required' },
         { field: 'Title', severity: 'warning', message: 'Use 3 characters or fewer.' },
@@ -2099,14 +2065,10 @@ describe('block editor sidebar workflow', () => {
     });
 
     it('edits a model alt field with Alt text and Decorative, and leaves alt off the model image field', async () => {
-      response = () => Response.json([{
-        ...model[0],
-        fields: [
-          { component: 'reference', name: 'image', label: 'Image', ew: { selector: 'img[src]' } },
-          { component: 'text', name: 'alt', label: 'Alt', ew: { selector: 'img[alt]' } },
-        ],
-      }]);
-      await selectHero();
+      await selectModel([
+        { component: 'reference', name: 'image', label: 'Image', ew: { selector: 'img[src]' } },
+        { component: 'text', name: 'alt', label: 'Alt', ew: { selector: 'img[alt]' } },
+      ]);
       const [image, alt] = element._fields;
       expect(renderDom(element._renderField(image)).querySelector('[id$="-decorative"]')).to.equal(null);
       const dom = renderDom(element._renderField(alt));
@@ -2127,11 +2089,7 @@ describe('block editor sidebar workflow', () => {
     });
 
     it('finds a model alt field\'s draft, so Decorative clears the typed text', async () => {
-      response = () => Response.json([{
-        ...model[0],
-        fields: [{ component: 'text', name: 'alt', label: 'Alt', ew: { selector: 'img[alt]' } }],
-      }]);
-      await selectHero();
+      await selectModel([{ component: 'text', name: 'alt', label: 'Alt', ew: { selector: 'img[alt]' } }]);
       const [alt] = element._fields;
       element._draftAlt(alt, 'A cup');
       const draft = element._session.drafts.get(`${JSON.stringify(alt.target)}:imageAltState`);
@@ -2146,13 +2104,9 @@ describe('block editor sidebar workflow', () => {
 
     it('settles a replaced image\'s alt reminder only on the model alt field reviewed, by target', async () => {
       const copy = '<div><div><picture><img src="/photo.png" alt="Kept"></picture></div></div>';
-      response = () => Response.json([{
-        ...model[0],
-        fields: [1, 2].map((n) => ({
-          component: 'text', name: `alt-${n}`, label: `Alt ${n}`, ew: { selector: `:scope > div:nth-child(${n}) img[alt]` },
-        })),
-      }]);
-      await selectHero(`<main><div><div class="hero">${copy}${copy}</div></div></main>`);
+      await selectModel([1, 2].map((n) => ({
+        component: 'text', name: `alt-${n}`, label: `Alt ${n}`, ew: { selector: `:scope > div:nth-child(${n}) img[alt]` },
+      })), `<main><div><div class="hero">${copy}${copy}</div></div></main>`);
       const [first] = element._fields;
       // As a finished image replacement leaves it: a reminder for every copy of the new source.
       element._session.altReminders.set(JSON.stringify([element._session.snapshot.documentId, first.value]), { reviewed: new Map() });
@@ -2163,24 +2117,20 @@ describe('block editor sidebar workflow', () => {
     });
 
     it('renders model containers as groups or collapsible sections and tabs as collapsible sections', async () => {
-      response = () => Response.json([{
-        ...model[0],
-        fields: [
-          {
-            component: 'container', name: 'text', label: 'Text', description: 'Headline copy', fields: [
-              { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' } },
-            ],
-          },
-          { component: 'tab', label: 'Media' },
-          { component: 'reference', name: 'image', label: 'Image', ew: { selector: 'img[src]' } },
-          {
-            component: 'container', name: 'access', label: 'Accessibility', collapsible: true, fields: [
-              { component: 'text', name: 'alt', label: 'Alt', ew: { selector: 'img[alt]' } },
-            ],
-          },
-        ],
-      }]);
-      await selectHero();
+      await selectModel([
+        {
+          component: 'container', name: 'text', label: 'Text', description: 'Headline copy', fields: [
+            { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' } },
+          ],
+        },
+        { component: 'tab', label: 'Media' },
+        { component: 'reference', name: 'image', label: 'Image', ew: { selector: 'img[src]' } },
+        {
+          component: 'container', name: 'access', label: 'Accessibility', collapsible: true, fields: [
+            { component: 'text', name: 'alt', label: 'Alt', ew: { selector: 'img[alt]' } },
+          ],
+        },
+      ]);
       const { fields, configured } = element._projectFields();
       const dom = renderDom(element._renderFieldList(fields, configured));
       const group = dom.querySelector('fieldset.ew-block-field-container');
@@ -2196,17 +2146,13 @@ describe('block editor sidebar workflow', () => {
     });
 
     it('offers Add for a missing optional field and sends its plan against the selected block', async () => {
-      response = () => Response.json([{
-        ...model[0],
-        fields: [
-          { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' } },
-          {
-            component: 'text', name: 'subtitle', label: 'Subtitle', ew: { selector: 'h2', optional: true, template: '<h2>E</h2>', default: 'New' },
-          },
-          { component: 'text', name: 'kicker', label: 'Kicker', ew: { selector: 'h3', optional: true } },
-        ],
-      }]);
-      await selectHero();
+      await selectModel([
+        { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' } },
+        {
+          component: 'text', name: 'subtitle', label: 'Subtitle', ew: { selector: 'h2', optional: true, template: '<h2>E</h2>', default: 'New' },
+        },
+        { component: 'text', name: 'kicker', label: 'Kicker', ew: { selector: 'h3', optional: true } },
+      ]);
       const [title, subtitle, kicker] = element._fields;
       expect(title.optional).to.equal(undefined);
       const add = renderDom(element._renderField(subtitle)).querySelector('button[data-row-action="add"]');
@@ -2233,18 +2179,14 @@ describe('block editor sidebar workflow', () => {
 
     it('renders model choices inline or from a named list in the settings file', async () => {
       settings = () => Response.json({ options: { tones: [{ name: 'Warm', value: 'warm' }, { name: 'Cool', value: 'cool' }] } });
-      response = () => Response.json([{
-        ...model[0],
-        fields: [
-          {
-            component: 'select', name: 'title', label: 'Title', options: [{ name: 'Coffee', value: 'Coffee' }, { name: 'Tea', value: 'Tea' }], ew: { selector: 'h1' },
-          },
-          {
-            component: 'radio-group', name: 'link-text', label: 'Link text', ew: { selector: 'a', options: 'tones' },
-          },
-        ],
-      }]);
-      await selectHero();
+      await selectModel([
+        {
+          component: 'select', name: 'title', label: 'Title', options: [{ name: 'Coffee', value: 'Coffee' }, { name: 'Tea', value: 'Tea' }], ew: { selector: 'h1' },
+        },
+        {
+          component: 'radio-group', name: 'link-text', label: 'Link text', ew: { selector: 'a', options: 'tones' },
+        },
+      ]);
       const [title, link] = element._fields;
       const picker = renderDom(element._renderField(title)).querySelector('nx-picker');
       expect(picker).to.exist;
@@ -2290,16 +2232,12 @@ describe('block editor sidebar workflow', () => {
     });
 
     it('renders model description, placeholder and default as field settings', async () => {
-      response = () => Response.json([{
-        ...model[0],
-        fields: [
-          {
-            component: 'textarea', name: 'title', label: 'Title', description: 'Keep it short', placeholder: 'Headline', ew: { selector: 'h1', default: 'Welcome' },
-          },
-          { component: 'reference', name: 'image', label: 'Image', description: 'Use 16:9', ew: { selector: 'img[src]' } },
-        ],
-      }]);
-      await selectHero();
+      await selectModel([
+        {
+          component: 'textarea', name: 'title', label: 'Title', description: 'Keep it short', placeholder: 'Headline', ew: { selector: 'h1', default: 'Welcome' },
+        },
+        { component: 'reference', name: 'image', label: 'Image', description: 'Use 16:9', ew: { selector: 'img[src]' } },
+      ]);
       const [title, image] = element._fields;
       const doc = renderDom(element._renderField(title));
       const input = doc.querySelector('textarea');
@@ -2330,13 +2268,9 @@ describe('block editor sidebar workflow', () => {
 
     it('edits a model link with the site link types that its ew.linkTypes allows', async () => {
       settings = () => Response.json({ links: ENTRIES });
-      response = () => Response.json([{
-        ...model[0],
-        fields: [{
-          component: 'text', name: 'destination', label: 'Destination', ew: { selector: 'a[href]', linkTypes: ['external', 'nope'] },
-        }],
+      await selectModel([{
+        component: 'text', name: 'destination', label: 'Destination', ew: { selector: 'a[href]', linkTypes: ['external', 'nope'] },
       }]);
-      await selectHero();
       const [destination] = element._fields;
       const dom = renderDom(element._renderField(destination));
       const options = [...dom.querySelectorAll('select[name="link-type"] option')].map((option) => option.getAttribute('value'));
@@ -2358,13 +2292,9 @@ describe('block editor sidebar workflow', () => {
 
     it('edits a model link with ew.kind video as a URL with a preview and no link types', async () => {
       settings = { links: ENTRIES };
-      response = () => Response.json([{
-        ...model[0],
-        fields: [{
-          component: 'text', name: 'clip', label: 'Clip', validation: { maxLength: 3 }, ew: { selector: 'a[href]', kind: 'video' },
-        }],
+      await selectModel([{
+        component: 'text', name: 'clip', label: 'Clip', validation: { maxLength: 3 }, ew: { selector: 'a[href]', kind: 'video' },
       }]);
-      await selectHero();
       const [clip] = element._fields;
       element.willUpdate();
       const dom = renderDom(element._renderField(clip));

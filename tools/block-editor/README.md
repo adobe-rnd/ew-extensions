@@ -883,9 +883,9 @@ few owners, each with its own lifetime. Lit re-renders when a reactive owner
 `_ui` members reset by their own rule: `expanded`, `generationRequested` and
 `videoPreviews` when the block name, variant, document or selected block
 changes (`expanded` is remapped instead when only the items change or move);
-`dragSource`/`dragIndex`/`dropIndex` and `listDrag`/`listDrop` on any content
-revision, block or document change, when the form is disabled, and on
-disconnect (item drag also on every config load); `videoPending`,
+`drag`/`drop` on any content
+revision, block or document change, when the form is disabled, on every config
+load and on disconnect; `videoPending`,
 `imagePreviewError` and `uploadTarget` on connect; `refreshing` only by the
 **Refresh** action itself.
 The same block change also closes link forms, drops link and rich text drafts,
