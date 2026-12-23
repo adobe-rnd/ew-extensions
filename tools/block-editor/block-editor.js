@@ -957,9 +957,8 @@ export class EwBlockProperties extends LitElement {
     try {
       await loading;
       if (load !== this._load || !this.isConnected) return;
-      await this._loadVariants(load).catch((error) => {
-        if (!this._config.model && !this._config.modelError) throw error;
-      });
+      if (this._modelOwnsVariants) this._variantOptions = [];
+      else await this._loadVariants(load);
     } catch (error) {
       if (this.isConnected && load === this._load) {
         this._patch('_config', { libraryError: `Unable to load block library: ${error.message}` });
@@ -2120,17 +2119,6 @@ export class EwBlockProperties extends LitElement {
     this._variantOptions = options;
   }
 
-  // Switch tokens that no legacy option contains: the legacy picker ignores them and keeps them on change.
-  _independentTokens(fields) {
-    return fields.map((entry) => entry.token)
-      .filter((token) => !this._variantOptions.some((option) => hasToken(option.value, token)));
-  }
-
-  _legacyVariant(fields) {
-    const independent = this._independentTokens(fields);
-    return independent.length ? replaceTokens(this._selection.variant, independent) : this._selection.variant;
-  }
-
   _legacyVariantValue(variant) {
     return this._variantOptions?.find((option) => sameTokens(option.value, variant))?.value ?? '';
   }
@@ -2174,14 +2162,19 @@ export class EwBlockProperties extends LitElement {
     return switchesByModel.get(model);
   }
 
+  // As in UE, a model owns its variant controls through `classes` fields. A model that failed to
+  // load shows its error instead; only a missing model (404) falls back to library variants.
+  get _modelOwnsVariants() {
+    return Boolean(this._config.model || this._config.modelError);
+  }
+
+  // The library picker shows only without a model, so it owns every variant token.
   _onVariantChange(e, context = this._variantContext) {
-    const fields = this._switchFields();
-    e.currentTarget.value = this._legacyVariantValue(this._legacyVariant(fields));
+    e.currentTarget.value = this._legacyVariantValue(this._selection.variant);
+    if (this._modelOwnsVariants) return undefined;
     const value = e.detail?.value;
     if (value !== '' && !this._variantOptions.some((option) => option.value === value)) return undefined;
-    const independent = new Set(this._independentTokens(fields).map(normalizeBlockName));
-    const kept = splitTokens(this._selection.variant).filter((token) => independent.has(normalizeBlockName(token)));
-    return this._writeVariant(kept.length ? replaceTokens(value, [], kept) : value, e.currentTarget, context);
+    return this._writeVariant(value, e.currentTarget, context);
   }
 
   _onTokenToggle(event, entry, context, model) {
@@ -2279,8 +2272,9 @@ export class EwBlockProperties extends LitElement {
 
   _renderVariantPicker(fields = this._switchFields()) {
     if (this._variantGroups?.length) return this._renderVariantGroups(fields);
-    if (!this._variantOptions?.length) return nothing;
-    const variant = this._legacyVariant(fields);
+    // Library options from before a model loaded stay until _reloadLibrary clears them.
+    if (this._modelOwnsVariants || !this._variantOptions?.length) return nothing;
+    const { variant } = this._selection;
     const value = this._legacyVariantValue(variant);
     const context = this._variantContext;
     return html`

@@ -66,8 +66,10 @@ Each model also needs `"ew": { "version": 1 }`, the version of this format.
 
 Each model defines its complete form; fields are not inherited from the base
 model. Changing the block's variant reselects the model from the cached file.
-The **Variant** picker and the block switch action work as they do without a
-model.
+A model owns its variant controls, as in UE: `classes` fields (below) are the
+only variant controls in model mode, and the library-based **Variant** dropdown
+is not shown. A model without `classes` fields shows no variant control; the
+block switch action still opens the library to choose another variant.
 
 The file uses the Universal Editor model shape. As in UE, `name` is the field's
 stable id: it starts with a letter, uses letters, digits and hyphens with at most
@@ -134,7 +136,10 @@ guide authors and are always shown as plain text:
 - `placeholder` is shown in an empty text box, or in a dropdown with no
   selection instead of "Please Select". Radio buttons have no placeholder.
 - `ew.default` (text, a number or true/false) is shown under the field as
-  `Default: …` for reference. It is not written into the document.
+  `Default: …` for reference. It is not written into the document. UE's own
+  `value` key is not used for this because UE writes `value` into empty content
+  ([2026.01.15 release notes](https://experienceleague.adobe.com/en/docs/experience-manager-cloud-service/content/release-notes/universal-editor/2026/2026-01-15)),
+  which here would change a document just by selecting its block.
 
 For an image, the notes appear below **Replace image**; `placeholder` does not
 apply. Other field settings are not supported yet: a field that uses one is
@@ -493,6 +498,12 @@ the same origin block models come from:
 extension's origin. The preview proxy allows the extension's origin, so the site
 needs no CORS header configuration.
 
+This file is an EW addition, not part of the UE model format. UE models hold
+options inline, and UE configures rich text through component filters. UE has
+released remote option lists for select fields (2026.12.10), but their model
+keys are not publicly documented; once they are, named option lists can move to
+them.
+
 The file is fetched without DA authentication, once per URL, when a block is
 selected; fields wait for it. It is fetched again only after the library
 reloads. A missing file (404), or a request the browser blocks (a network
@@ -743,9 +754,8 @@ tokens remain. Only that group's tokens change; new ones take the place of the
 first removed one. Tokens outside every group and switch are kept and listed as
 read-only text. If a dropdown group already has several tokens, the dropdown shows them all
 until the author picks one or **None**. On a `div` block a multi-word token is
-written as one hyphenated class, as EDS renders it. Without groups, the sidebar
-keeps the single **Variant** dropdown. It ignores switch tokens that no option
-contains and keeps them when another option or **No variant** is chosen.
+written as one hyphenated class, as EDS renders it. A block without a model
+keeps the single library-based **Variant** dropdown instead.
 
 **Closest example.** When no library example has the block's exact tokens (in
 any order), fields come from the example of the same block whose tokens are all
@@ -764,7 +774,7 @@ to another block updates the sidebar, and moving outside all blocks clears it.
 | Edit a video link | Change the **URL** of a `video` field and move focus away. Select **Preview** to check it (see [Video](#video)). |
 | Edit text or links | Change the field and move focus away to apply it. Simple links expose their text and destination. Rich text fields are the exception: select **Save changes** (see [Rich text](#rich-text)). |
 | Change a configured value | Select an option from its dropdown or radio buttons. |
-| Change the variant | Use the variant group controls, on/off switches, or **Variant** when no groups are configured to update the block's variant tokens (`Name (token, token)`). Groups and switches keep other tokens. |
+| Change the variant | Use the model's variant group controls and on/off switches, or **Variant** for a block without a model, to update the block's variant tokens (`Name (token, token)`). Groups and switches keep other tokens. |
 | Replace the block | Click the block name to open the canvas's existing **Blocks** library and choose a replacement template. |
 | Edit repeating items | Expand an item to show its fields. Use **Add item** or its delete button to change the item count. |
 | Duplicate a repeating item | Select the item's **Duplicate item** button. An exact copy is inserted below it, then opened and focused (see [Duplicating an item](#duplicating-an-item)). |
