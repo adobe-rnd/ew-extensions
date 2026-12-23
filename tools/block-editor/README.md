@@ -80,8 +80,8 @@ the block header is excluded. Use `:scope` to anchor structural selectors.
 
 The model is the complete form: only its fields appear, in model order.
 Unlisted content is preserved. Supported components are `text`, `textarea`,
-`number` (a text input checked as a number), `reference` (image replacement
-only), `select` (dropdown) and `radio-group` (radio buttons). Optional
+`number` (a text input checked as a number), `richtext`, `reference` (image
+replacement only), `select` (dropdown) and `radio-group` (radio buttons). Optional
 `valueType` must be `number` for `number` and `string` otherwise.
 
 `select` and `radio-group` fields need exactly one source of choices: UE
@@ -111,9 +111,16 @@ guide authors and are always shown as plain text:
   `Default: …` for reference. It is not written into the document.
 
 For an image, the notes appear below **Replace image**; `placeholder` does not
-apply. Other field settings and rich text are not supported yet: a field that
-uses one is shown read-only and names the unsupported setting, rather than
-ignoring it.
+apply. Other field settings are not supported yet: a field that uses one is
+shown read-only and names the unsupported setting, rather than ignoring it.
+
+A `richtext` field edits a whole cell with the editor described under
+[Rich text](#rich-text), so its `ew.selector` must select a cell, such as
+`:scope > div:nth-child(2) > div` (in multi-item blocks, `:scope > div`).
+Other fields inside that cell become read-only, because the rich text field
+owns it. Rich text fields do not support `placeholder`, `required`,
+`validation` or `ew.severity`, and can be optional only as a whole row
+(`"row"`).
 
 Validation uses UE's keys. `required: true` flags
 an empty field. `validation.minLength` and `maxLength` (whole numbers) limit
@@ -215,6 +222,52 @@ file with no model for the block (see above), uses the existing library-based
 form below; invalid files and fetch failures show an error rather than silently
 falling back. Loading a model does not
 persist defaults or change document content.
+
+### Rich text
+
+A model `richtext` field edits a whole cell with formatting. Two optional
+lists limit what authors can use; leaving one out allows everything:
+
+```json
+{ "component": "richtext", "name": "body", "label": "Body",
+  "ew": { "selector": ":scope > div:nth-child(2) > div",
+          "marks": ["strong", "em", "link"], "styles": ["body", "h2", "eyebrow"] } }
+```
+
+- `ew.marks` lists `strong`, `em` (or `accent`), `link`, `lists` and `buttons`.
+- `ew.styles` lists `body`, `h1` to `h6` and `eyebrow`.
+- An unknown value is shown as a configuration error instead of an editor.
+
+The cell is stored as plain HTML: paragraphs, `h1`–`h6`, `ul`/`ol` lists,
+`strong`, `em`, line breaks and links (`http`, `https`, `mailto`, `tel` or a
+relative link on the site). An eyebrow is stored as `<p>[[eyebrow|text]]</p>`.
+A button is a paragraph holding only a link wrapped in `strong` or `em`, or
+both. Marks are written the way DA stores them: `em` outside `strong` outside
+the link.
+
+`em` is the **Accent** tool. The editor shows it as muted text, not italic,
+because that is how the site renders it.
+
+Bold and Accent work like a document editor: a button shows as on only when the
+whole selection has the mark, and clicking it adds the mark unless the whole
+selection already has it.
+
+A cell with anything else, such as images, tables, underline, link targets, bold
+or italic nested inside the same formatting, or formatting the field does not
+allow, stays read-only: the sidebar explains why and never rewrites it.
+
+Rich text is not saved on blur. Select **Save changes** to write the cell, or
+**Discard changes** to return to the saved content. If the block changed on the
+canvas since you started editing, the save is refused as a conflict
+(`STALE_LIVE`) and your draft is kept until you discard it. DA may rewrite the
+markup as it stores it, for example by keeping formatting off line breaks; the
+sidebar accepts the stored version as saved instead of treating the difference
+as a conflict. Other fields stay strict: if the stored text differs from what
+was sent, the save is treated as a conflict.
+
+The formatting toolbar is one Tab stop: move between its controls with the arrow
+keys, Home and End. In the Link or Button panel, Escape closes the panel without
+applying it.
 
 ### Block Editor settings file
 
@@ -418,7 +471,7 @@ to another block updates the sidebar, and moving outside all blocks clears it.
 
 | Task | How |
 | --- | --- |
-| Edit text or links | Change the field and move focus away to apply it. Simple links expose their text and destination. |
+| Edit text or links | Change the field and move focus away to apply it. Simple links expose their text and destination. Rich text fields are the exception: select **Save changes** (see [Rich text](#rich-text)). |
 | Change a configured value | Select an option from its dropdown or radio buttons. |
 | Change the variant | Use the variant group controls (or **Variant** when no groups are configured) to update the block's variant tokens (`Name (token, token)`). Tokens not in any group are kept. |
 | Replace the block | Click the block name to open the canvas's existing **Blocks** library and choose a replacement template. |
@@ -431,9 +484,11 @@ Image uploads are stored with a unique filename in the document's media folder,
 so replacing an image does not overwrite an asset used elsewhere. Existing alt
 text and enclosing links are preserved. AEM Assets browsing is not supported.
 
-There is no separate sidebar save step. Changes enter the live editor and follow
-its normal autosave; a successful sidebar update is not a separate confirmation
-that durable saving has finished.
+Other fields have no separate sidebar save step. Changes enter the live editor
+and follow its normal autosave; a successful sidebar update is not a separate
+confirmation that durable saving has finished. Rich text fields are the
+exception: they are written only when you select **Save changes**, and the
+written cell then follows the same autosave.
 
 ## Troubleshooting and limitations
 
@@ -442,9 +497,9 @@ that durable saving has finished.
 | No fields appear | Place the caret inside a block, check that the Blocks library has a template for the block's exact variant (or a subset/base template whose tokens are all on the block), and add its fields metadata. |
 | **Generate fields** or **Repair fields** appears | The matched template has missing or invalid field metadata (**Repair fields** is shown only for an exact variant match). Generate or repair it, save the library document, then click **Refresh**. |
 | A field does not match the selected block structure | Compare the page block with its library template and check the metadata's row, cell, and field counts. Incompatible fields are not editable. |
-| A field is read-only | Check document permissions and content structure. Complex rich/nested markup, mixed text/image fields, and fields with multiple images are not editable through the sidebar. |
+| A field is read-only | Check document permissions and content structure. Mixed text/image fields and fields with multiple images are not editable through the sidebar. Complex rich or nested markup is editable only in a `richtext` field that can keep all of it (see [Rich text](#rich-text)). |
 | A library template cannot load | Check its library entry and document availability, then click **Retry loading library**. Other successfully loaded templates remain usable. |
-| An edit conflicts with a canvas update | Review the latest canvas content. **Discard drafts** clears pending text edits and returns to the latest live values without reloading the document. |
+| An edit conflicts with a canvas update | Review the latest canvas content. **Discard changes** clears pending edits, including rich text drafts, and returns to the latest live values without reloading the document. A rich text field also has its own **Discard changes** for its draft. |
 
 Edits are checked against the captured document and selected block before being
 applied. If the selection moves or the document changes while you are editing,
