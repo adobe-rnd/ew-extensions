@@ -503,6 +503,7 @@ export class EwBlockProperties extends LitElement {
   async _reloadLibrary({ keep = false } = {}) {
     this._resetVariantContext();
     const loading = this._loadFields({ keep });
+    this._libraryLoading = loading;
     const loadId = this._fieldLoadId;
     try {
       await loading;
@@ -1054,7 +1055,9 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
       return null;
     }
     this._documentBusy = true;
-    const operation = this._run('applyChanges', { ...request, changes: [change] });
+    const operation = this._run('applyChanges', {
+      ...request, changes: Array.isArray(change) ? change : [change],
+    });
     this._documentOperation = operation;
     try {
       return await operation;
@@ -1066,7 +1069,60 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     }
   }
 
+  // The write changes the revision, so only the connection, document and selected block are compared.
+  _sameBlockSelected({ connection, request }) {
+    return this.isConnected && !this._disabled && connection === this._connection
+      && this._session.snapshot?.documentId === request.documentId
+      && sameTarget(request.target, this._itemTable?.target);
+  }
+
+  _renderModelOptional(field) {
+    const action = field.missing ? 'add' : 'remove';
+    const reason = field.optional?.error;
+    const reasonId = `${field.key}-optional-reason`;
+    return html`
+      <button type="button" class="nx-form-btn-secondary ew-block-row-action"
+        data-model-field=${field.name} data-row-action=${action}
+        ?disabled=${this._disabled || this._documentBusy || !!reason}
+        aria-describedby=${reason ? reasonId : nothing}
+        @click=${() => this._onModelOptional(field, action)}>
+        ${`${field.missing ? 'Add' : 'Remove'} ${field.label}`}
+      </button>
+      ${reason ? html`<p id=${reasonId} class="ew-block-field-help">${reason}</p>` : nothing}`;
+  }
+
+  async _onModelOptional(field, action) {
+    const context = { connection: this._connection, request: this._session.capture(this._itemTable?.target) };
+    const changes = field.optional?.changes;
+    if (!changes || !context.request || this._disabled || this._documentBusy) return;
+    const { target } = context.request;
+    const batch = changes.map(({
+      rowIndex, cellIndex, fieldIndex, ...change
+    }) => (change.type === 'setText'
+      ? { ...change, target: { ...target, rowIndex, cellIndex, fieldIndex } }
+      : { ...change, target, rowIndex, cellIndex }));
+    await this._keepFocus(async () => {
+      const result = await this._apply(context.request, batch);
+      await this._libraryLoading?.catch(() => {});
+      return result;
+    }, () => {
+      if (!this._sameBlockSelected(context)) return null;
+      const root = this.renderRoot ?? this.shadowRoot;
+      const next = action === 'add' ? 'remove' : 'add';
+      return root.querySelector(`button[data-model-field="${field.name}"][data-row-action="${next}"]`)
+        ?? root.querySelector('.ew-block-name');
+    });
+  }
+
   _renderField(field) {
+    if (field.missing) {
+      return html`
+        <div class="nx-form-field ew-block-field" data-field=${field.label}>
+          <span class="ew-block-field-label">${field.label}</span>
+          <p class="ew-block-field-help">Not on this page.</p>
+          ${this._renderModelOptional(field)}
+        </div>`;
+    }
     const locked = this._disabled || !field.target || field.readOnly;
     const disabled = locked || this._documentBusy;
     const image = field.type === 'image' ? this._renderFieldNotes(field) : null;
@@ -1095,6 +1151,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
               ${image.notes}
             ` : control}
             ${field.error ? html`<span class="nx-input-error-msg" role="alert">${field.error}</span>` : nothing}
+            ${field.optional && !field.readOnly ? this._renderModelOptional(field) : nothing}
           </div>`;
   }
 

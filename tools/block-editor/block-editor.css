@@ -233,6 +233,23 @@
   overflow-wrap: anywhere;
 }
 
+.ew-block-row-action {
+  align-self: flex-start;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ew-block-row-action:focus-visible {
+  outline: 2px solid var(--s2-focus-ring-color, currentColor);
+  outline-offset: 2px;
+}
+
+.ew-block-row-action:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .ew-block-list-item {
   flex: 1;
   min-width: 0;

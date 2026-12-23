@@ -123,6 +123,24 @@ depends on a future picker update.
 UE's `value` is deliberately not supported: Universal Editor writes it to the
 content when the field loads, and these defaults must stay display-only.
 
+`ew.optional` lets authors add and remove a field's content. `true` makes the
+matched element optional: **Remove** deletes the cell's top-level element that
+contains it (for a link inside a paragraph, the whole paragraph). `"row"` makes
+the field's whole content row optional; it is not allowed in multi-item blocks,
+and the block's last row cannot be removed. When the selector matches nothing,
+the field shows "Not on this page." and an **Add** button instead of an error.
+Add needs `ew.template`: the HTML to insert, exactly one element (for `"row"`, a
+`div` row of `div` cells). It cannot contain scripts, styles, embeds, forms or
+event handlers. A model never falls back to a library example for new content;
+without `ew.template`, Add is disabled and says why.
+New content goes after the nearest earlier field that is on the page, or before
+the next one. In element mode it needs one of them; a new row with neither is
+appended. A nonempty `ew.default` is written into a new text field. Add and
+Remove are checked first: they are disabled with the reason if the template
+would not match the field's selector exactly once, or if the change would alter
+which content any other field edits. `ew.template` without `ew.optional` is an
+invalid field.
+
 Multi-item blocks still use the existing block library `editor` configuration
 (`block=<block-name>`, `property=multi`), not a new model setting. For these blocks,
 the same model fields are repeated for every content row. Selectors run within

@@ -982,6 +982,42 @@ describe('block editor sidebar workflow', () => {
       await element._reloadLibrary();
     };
 
+    it('offers Add for a missing optional field and sends its plan against the selected block', async () => {
+      response = () => Response.json([{
+        ...model[0],
+        fields: [
+          { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' } },
+          {
+            component: 'text', name: 'eyebrow', label: 'Eyebrow', ew: { selector: 'h2', optional: true, template: '<h2>E</h2>', default: 'New' },
+          },
+          { component: 'text', name: 'kicker', label: 'Kicker', ew: { selector: 'h3', optional: true } },
+        ],
+      }]);
+      await selectHero();
+      const [title, eyebrow, kicker] = element._fields;
+      expect(title.optional).to.equal(undefined);
+      const add = renderDom(element._renderField(eyebrow)).querySelector('button[data-row-action="add"]');
+      expect([add.textContent.trim(), add.getAttribute('?disabled')]).to.deep.equal(['Add Eyebrow', 'false']);
+      const blocked = renderDom(element._renderField(kicker));
+      const button = blocked.querySelector('button');
+      expect(button.getAttribute('?disabled')).to.equal('true');
+      expect(blocked.getElementById(button.getAttribute('aria-describedby')).textContent).to.equal('Add needs an ew.template in the model.');
+      let sent;
+      const apply = element._apply;
+      element._apply = async (request, changes) => { sent = { request, changes }; return {}; };
+      await element._onModelOptional(eyebrow, 'add');
+      element._apply = apply;
+      const { target } = sent.request;
+      expect(sent.changes).to.deep.equal([
+        {
+          type: 'insertCellContent', target, rowIndex: 1, cellIndex: 0, childIndex: 1, html: '<h2>E</h2>',
+        },
+        {
+          type: 'setText', target: { ...target, rowIndex: 1, cellIndex: 0, fieldIndex: 1 }, value: 'New',
+        },
+      ]);
+    });
+
     it('renders model choices inline or from a named list in the settings file', async () => {
       settings = () => Response.json({ options: { tones: [{ name: 'Warm', value: 'warm' }, { name: 'Cool', value: 'cool' }] } });
       response = () => Response.json([{
