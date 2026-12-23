@@ -251,6 +251,15 @@ describe('block editor live HTML replacement adapter', () => {
       expect(hero()).to.equal(intro);
     });
 
+    it('keeps the template text for a blank ew.default and writes a padded one trimmed', async () => {
+      live = page(intro);
+      select();
+      const added = (value) => resolveModelFields(latest(), fields(subtitle({ template: '<h2>Subtitle</h2>', default: value })))[1];
+      expect(added('  ').optional.changes.map(({ type }) => type)).to.deep.equal(['insertCellContent']);
+      await run(added('  Padded  ').optional.changes);
+      expect(hero()).to.equal('<div><div><h1>Title</h1><h2>Padded</h2><p>Body</p></div></div>');
+    });
+
     it('writes ew.default into new link text, which belongs to the paragraph holding the link', async () => {
       live = page('<div><div><h1>Title</h1></div></div>');
       select();
@@ -601,6 +610,26 @@ describe('block editor live HTML replacement adapter', () => {
     ]);
   });
 
+  it('reuses resolved model fields only for the same snapshot, model and multi', () => {
+    const model = {
+      id: 'cards', ew: { version: 1 }, fields: [{ component: 'text', name: 'title', label: 'Title', ew: { selector: ':scope > div:nth-child(1) h3' } }],
+    };
+    select();
+    const first = latest();
+    const fields = resolveModelFields(first, model);
+    expect(fields.map(({ value }) => value)).to.deep.equal(['Unique title']);
+    expect(resolveModelFields(first, model)).to.equal(fields);
+    const copy = structuredClone(model);
+    const fromCopy = resolveModelFields(first, copy);
+    expect(fromCopy).to.not.equal(fields);
+    expect(fromCopy).to.deep.equal(fields);
+    expect(resolveModelFields(first, model, { multi: true }).map(({ value }) => value))
+      .to.deep.equal(['Unique title', 'Second title']);
+    select(0, live.replace('Unique title', 'Changed title'));
+    expect(resolveModelFields(latest(), model).map(({ value }) => value)).to.deep.equal(['Changed title']);
+    expect(resolveModelFields(first, model)).to.equal(fields);
+  });
+
   it('maps required, validation and ew.severity to validation rules and rejects invalid ones', () => {
     select();
     const field = (extra, ew = {}) => ({
@@ -608,15 +637,17 @@ describe('block editor live HTML replacement adapter', () => {
     });
     const one = (extra, ew) => resolveModelFields(latest(), { id: 'cards', ew: { version: 1 }, fields: [field(extra, ew)] })[0];
     expect(one({ required: true, validation: { minLength: 2, maxLength: 60 } }, { severity: 'warning' }).schema).to.deep.equal({
-      label: 'F', type: '', help: '', placeholder: '', default: '', required: true, min: '2', max: '60', severity: 'warning',
+      label: 'F', type: '', help: '', placeholder: '', default: '', required: true, min: 2, max: 60, severity: 'warning',
     });
     expect(one({
       component: 'number', valueType: 'number', validation: { numberMin: -1.5, numberMax: 500 },
-    }).schema).to.include({ type: 'number', min: '-1.5', max: '500' });
+    }).schema).to.include({ type: 'number', min: -1.5, max: 500 });
     const tiny = one({ component: 'number', valueType: 'number', validation: { numberMin: 1e-7, numberMax: 1e21 } }).schema;
     expect(['0', '0.0000001', '1000000000000000000000', '2000000000000000000000']
       .map((value) => validateValue(value, tiny).length), 'exponent-form bounds still apply').to.deep.equal([1, 0, 0, 1]);
-    expect(one({ component: 'number', valueType: 'number', validation: { numberMin: -1.5e-8 } }).schema.min).to.equal('-0.000000015');
+    const negative = one({ component: 'number', valueType: 'number', validation: { numberMin: -1.5e-8 } }).schema;
+    expect(validateValue('-1', negative).map(({ message }) => message))
+      .to.deep.equal(['Use a number greater than or equal to -0.000000015.']);
     expect(one({ required: false }).schema).to.equal(undefined);
     expect([
       one({ required: 'yes' }),
@@ -815,7 +846,7 @@ describe('block editor live HTML replacement adapter', () => {
     actions.dispose();
     actions = createDocumentActions(sdk);
     expect(await actions.getEditorConfig()).to.deep.equal({
-      configs: [{ library: { data: library } }], hasAemAssets: false,
+      configs: [{ library: { data: library } }],
     });
     expect(calls).to.deep.equal([
       ['daFetch', 'https://admin.hlx.page/ping/org/site'],
@@ -877,7 +908,7 @@ describe('block editor live HTML replacement adapter', () => {
         : new Response(null, { headers: { 'x-api-upgrade-available': 'true' } })
     );
     expect(await actions.getEditorConfig()).to.deep.equal({
-      configs: [{ library: { data: [] } }], hasAemAssets: false,
+      configs: [{ library: { data: [] } }],
     });
   });
   it('keeps the legacy org config when the legacy site config is missing', async () => {
@@ -887,7 +918,7 @@ describe('block editor live HTML replacement adapter', () => {
       return url === 'https://admin.da.live/config/org'
         ? Response.json(orgConfig) : new Response(null, { status: 404 });
     };
-    expect(await actions.getEditorConfig()).to.deep.equal({ configs: [orgConfig], hasAemAssets: false });
+    expect(await actions.getEditorConfig()).to.deep.equal({ configs: [orgConfig] });
   });
   it('skips a forbidden legacy org config and keeps the site config', async () => {
     const siteConfig = { library: { data: [{ title: 'Blocks', path: '/site-library.json' }] } };
@@ -896,7 +927,7 @@ describe('block editor live HTML replacement adapter', () => {
       return url === 'https://admin.da.live/config/org/site'
         ? Response.json(siteConfig) : new Response(null, { status: 403 });
     };
-    expect(await actions.getEditorConfig()).to.deep.equal({ configs: [siteConfig], hasAemAssets: false });
+    expect(await actions.getEditorConfig()).to.deep.equal({ configs: [siteConfig] });
   });
   it('requires read access to the legacy site config', async () => {
     sdk.actions.daFetch = async (url) => {
@@ -1181,6 +1212,22 @@ describe('block editor live HTML replacement adapter', () => {
     await apply({ type: 'changeList', target: target({ fieldIndex: 2 }), from: null, to: null, value: 'dark' });
     expect([...new DOMParser().parseFromString(live, 'text/html').querySelectorAll('li')].at(-1).textContent).to.equal('dark');
   });
+  it('keeps document and template markup inert while resolving fields and writing rows', async () => {
+    const hostile = '<img src="data:image/png;base64,broken" onerror="window.ewDocumentScript = true">';
+    live = `<main><div><div class="cards"><div><div><h3>Title</h3>${hostile}</div></div></div></div></main>`;
+    select();
+    resolveModelFields(latest(), {
+      id: 'cards', ew: { version: 1 }, fields: [{ component: 'text', name: 'title', label: 'Title', ew: { selector: 'h3' } }],
+    });
+    await apply({ type: 'appendBlockRow', target: latest().selectedBlock, html: `<tr><td><h3>New</h3>${hostile}</td></tr>` });
+    await new Promise((resolve) => {
+      const control = new Image();
+      control.addEventListener('error', () => setTimeout(resolve, 50), { once: true });
+      control.src = 'data:image/png;base64,broken';
+    });
+    expect(window.ewDocumentScript).to.equal(undefined);
+    expect(calls.at(-1)[1].match(/onerror/g)).to.have.length(2);
+  });
   it('supports variant, append, move and delete operations through live replacement', async () => {
     select();
     await apply({ type: 'setBlockVariant', target: latest().selectedBlock, value: 'wide, dark' });
@@ -1284,7 +1331,7 @@ describe('block editor live HTML replacement adapter', () => {
     [
       ['the canonical DA form of a valid value', '<p>a</p>', '<p><strong><em>x</em></strong> <b>y</b></p>', '<p><em><strong>x</strong></em> <strong>y</strong></p>'],
       ['a cell that only carries live DA markup, guarded by the raw live HTML',
-        '<h2 data-prose-index="4">One<br class="ProseMirror-yjs-selection" style="color: red">two</h2><p>Hi<span class="ProseMirror-yjs-cursor">Ann</span></p>',
+        '<h2 data-prose-index="4">One<br class="ProseMirror-yjs-selection" style="background-color: #0af">two</h2><p>Hi<span class="ProseMirror-yjs-cursor">Ann</span></p>',
         '<h2>One</h2>', '<h2>One</h2>'],
     ].forEach(([name, current, value, written]) => {
       it(`writes ${name}`, async () => {

@@ -121,6 +121,12 @@ describe('rich text settings from the settings file', () => {
     });
   });
 
+  it('names unsupported richtext keys as a configuration error', () => {
+    const config = richtextSettings(settings({ marks: [{ name: 'em', label: 'Accent' }], styles: [], fonts: 1 }));
+    expect(config.labels.em).to.equal('Accent');
+    expect(config.error).to.equal(`${at}: richtext: unsupported styles, fonts; remove them.`);
+  });
+
   it('names the settings file in entry errors and keeps the preview on its origin', () => {
     expect(richtextSettings(settings({
       buttons: [{ name: 'link', marks: 'link' }], preview: 'https://elsewhere.test/p.css',

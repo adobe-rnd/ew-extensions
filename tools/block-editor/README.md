@@ -556,7 +556,8 @@ ignored.
   does not list).
 
 `name` is case-insensitive and `label` defaults to `name`. A `richtext` that is
-not an object, a member that is not a list of objects, an entry the editor
+not an object, a key other than `buttons`, `marks` and `preview`, a member that
+is not a list of objects, an entry the editor
 cannot use, or a name or button value set twice shows a configuration error
 naming the settings file on every rich text field instead of an editor; only
 the first of a repeated entry is kept. So does a settings file that cannot be
@@ -882,7 +883,7 @@ few owners, each with its own lifetime. Lit re-renders when a reactive owner
 
 `_ui` members reset by their own rule: `expanded`, `generationRequested` and
 `videoPreviews` when the block name, variant, document or selected block
-changes (`expanded` is remapped instead when only the items change or move);
+changes (otherwise `expanded` is kept while the item count is unchanged and cleared when it changes);
 `drag`/`drop` on any content
 revision, block or document change, when the form is disabled, on every config
 load and on disconnect; `videoPending`,
@@ -905,6 +906,11 @@ Rules:
   reads `_view`, so one update projects and validates the fields once.
 - `_fields` has no side effects. `_patch('_config', …)` and setting
   `_richModules` update `session.rich` while a model is configured.
+- `resolveModelFields` keeps its result per snapshot, model and `multi`, so
+  `_fields` does not parse the document again until one of them is replaced.
+  Snapshots and models are never changed in place, and nothing changes a
+  field it returns: copy the field instead.
+- A draft's key is `session.keyOf(field, property)`; nothing else builds it.
 
 Staleness guards that remain, and why:
 

@@ -1,6 +1,6 @@
 import { expect } from '@esm-bundle/chai';
 import {
-  parseVariants, getBlockTableHtml, getBlockFieldTemplate, getBlockVariantOptions,
+  parseVariants, getBlockTableHtml, getBlockFieldTemplate,
   getBlockVariantChoices, configureLibrary, loadBlockLibrary, loadSiteSettings, loadStylesheet,
   resetBlockLibraryCache, siteSettingsUrl, getMultiBlockTemplateRow,
 } from '../../../tools/block-editor/library.js';
@@ -174,6 +174,23 @@ describe('block editor library parsing', () => {
     expect(item.description).to.equal('Keep me');
     expect(item.dom.querySelector('.library-metadata')).to.equal(null);
   });
+  it('keeps library markup inert, so its inline handlers never run', async () => {
+    const hostile = '<img src="data:image/png;base64,broken" onerror="window.ewLibraryScript = true">';
+    const items = parseVariants(`<main><div>
+      <div class="hero"><div><div>${hostile}</div></div></div>
+      <div class="library-container-start"></div>
+      <div class="cards"><div><div>${hostile}</div></div></div><p>${hostile}</p>
+      <div class="library-container-end"></div>
+      </div></main>`, 'https://example.com/library');
+    await new Promise((resolve) => {
+      const control = new Image();
+      control.addEventListener('error', () => setTimeout(resolve, 50), { once: true });
+      control.src = 'data:image/png;base64,broken';
+    });
+    expect(window.ewLibraryScript).to.equal(undefined);
+    expect(items.map((item) => item.dom.querySelectorAll('img[onerror]').length)).to.deep.equal([1, 2]);
+    expect(items.every((item) => item.dom.ownerDocument !== document)).to.equal(true);
+  });
   it('pads only the final cell of a short row', () => {
     const block = document.createElement('div');
     block.className = 'example';
@@ -191,7 +208,7 @@ describe('block editor library parsing', () => {
     });
     expect(request.html).to.equal(item.dom.outerHTML);
     expect(matched.path).to.equal('/library/cards');
-    expect(await getBlockVariantOptions(blocks, 'cards')).to.deep.equal(['compact']);
+    expect(await getBlockVariantChoices(blocks, 'cards')).to.deep.equal([{ value: 'compact', label: 'compact' }]);
   });
   it('resolves fields for a grouped variant without losing its section metadata', async () => {
     const items = parseVariants(`<main><div>
@@ -374,9 +391,7 @@ describe('block editor grouped library templates', () => {
     expect(await getBlockVariantChoices(blocks, 'slideshow')).to.deep.equal([
       { value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' },
     ]);
-    expect(await getBlockVariantOptions(blocks, 'slideshow')).to.deep.equal(['dark', 'light']);
     expect(await getBlockVariantChoices(blocks, 'cards')).to.deep.equal([{ value: 'compact', label: 'compact' }]);
-    expect(await getBlockVariantOptions(blocks, 'cards')).to.deep.equal(['compact']);
   });
 
   it('uses the first matching grouped block as the multi-item template row', async () => {
@@ -387,8 +402,9 @@ describe('block editor grouped library templates', () => {
       daFetch: async (url) => (url === index
         ? Response.json({ data: [{ name: 'Slideshow', path: template }] }) : new Response(source)),
     });
-    expect((await getMultiBlockTemplateRow('org', 'site', 'slideshow')).textContent).to.equal('Dark slide');
-    expect((await getMultiBlockTemplateRow('org', 'site', 'cards')).textContent).to.equal('Card');
+    const { blocks } = await loadBlockLibrary('org', 'site');
+    expect((await getMultiBlockTemplateRow(blocks, 'slideshow')).textContent).to.equal('Dark slide');
+    expect((await getMultiBlockTemplateRow(blocks, 'cards')).textContent).to.equal('Card');
   });
 });
 

@@ -32,20 +32,22 @@ export async function loadSettings(codeOrigin) {
   }
 }
 
+const LIST_ERRORS = {
+  pairs: 'must be a non-empty list of { name, value } text pairs',
+  unique: 'repeats a value; values must be unique',
+};
+
 /** The option list named `key` under `options` in the settings file, or an error naming the file and the key. */
 export function namedOptions(settings, key) {
-  const file = settings?.href || SETTINGS_PATH;
-  const at = `${SETTINGS}: ${file}`;
-  if (settings?.failed) return { error: `${at} could not be loaded, so the option list "${key}" is unavailable.` };
-  const { json } = settings ?? {};
-  if (json !== undefined && !isObject(json)) return { error: `${at} must hold an object, so "${key}" is unavailable.` };
+  const { href, failed, json } = settings ?? {};
+  const fail = (problem) => ({ error: `${SETTINGS}: ${href || SETTINGS_PATH}${problem}.` });
+  if (failed) return fail(` could not be loaded, so the option list "${key}" is unavailable`);
+  if (json !== undefined && !isObject(json)) return fail(` must hold an object, so "${key}" is unavailable`);
   const lists = json?.options;
   if (lists !== undefined && !isObject(lists)) {
-    return { error: `${at}: options must be an object of named option lists, so "${key}" is unavailable.` };
+    return fail(`: options must be an object of named option lists, so "${key}" is unavailable`);
   }
-  if (!lists || !Object.hasOwn(lists, key)) return { error: `${at} has no option list "${key}".` };
+  if (!Object.hasOwn(lists ?? {}, key)) return fail(` has no option list "${key}"`);
   const { values, error } = parseOptionList(lists[key]);
-  if (error === 'unique') return { error: `${at}: option list "${key}" repeats a value; values must be unique.` };
-  if (error) return { error: `${at}: option list "${key}" must be a non-empty list of { name, value } text pairs.` };
-  return { values };
+  return error ? fail(`: option list "${key}" ${LIST_ERRORS[error]}`) : { values };
 }

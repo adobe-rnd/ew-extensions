@@ -1,5 +1,4 @@
 export const normalizeBlockName = (name) => (name || '').toLowerCase().replace(/[\s_-]+/g, ' ').trim();
-export const normalizeVariant = (value) => (value || '').split(',').map(normalizeBlockName).sort().join(',');
 export const normalizeForSlashMenu = (value) => value?.toLowerCase().trim().replace(/\s+/g, '-');
 export const targetKey = (target) => JSON.stringify(target);
 // A link's href and button style are one draft value, so a change to either is a conflict for both.
@@ -38,7 +37,7 @@ export function richValue(cell, rich) {
 }
 
 const richField = (cell, rich) => ({ type: 'richtext', target: cell.richTarget, ...richValue(cell, rich) });
-const isRichTarget = (target) => target?.cellIndex !== undefined && target.fieldIndex === undefined;
+export const isRichTarget = (target) => target?.cellIndex !== undefined && target.fieldIndex === undefined;
 
 const richCellKey = (multi, rowIndex, cellIndex) => `${multi ? '*' : rowIndex}-${cellIndex}`;
 
@@ -157,6 +156,7 @@ export function isMultiBlockConfigured(rows, name) {
     && row.property?.toLowerCase().trim() === 'multi');
 }
 
+/** A lookup of a block's options by key; a block with none of its own gets the options for all blocks. */
 export function processBlockOptions(data) {
   const map = new Map();
   (data || []).forEach((row) => {
@@ -181,9 +181,7 @@ export function processBlockOptions(data) {
       });
     }
   });
-  const get = map.get.bind(map);
-  map.get = (name) => get(normalizeForSlashMenu(name)) || get('all');
-  return map;
+  return (name) => map.get(normalizeForSlashMenu(name)) || map.get('all');
 }
 
 const fieldLayout = (field) => [field.type, field.tagName, field.href !== undefined];
@@ -199,23 +197,22 @@ function fieldContent(field, edit) {
     value.items?.map((item) => fieldContent(item, edit))];
 }
 const cellContent = (cell, edit) => cell.fields.map((field) => fieldContent(field, edit));
-const rowContent = (row, edit) => [row.key, row.cells.map((cell) => cellContent(cell, edit))];
+const rowContent = (row, edit) => row.cells.map((cell) => cellContent(cell, edit));
 const blockContent = (block, edit) => [
   blockLayout(block), block.rows.map((row) => rowContent(row, edit)),
 ];
 
 function samePosition(before, after, index, layout, content, edit) {
   if (before.length !== after.length || !before[index] || !after[index]) return false;
-  if (before[index].key !== after[index].key) return false;
   const shape = JSON.stringify(layout(before[index]));
   if (shape !== JSON.stringify(layout(after[index]))) return false;
+  if (JSON.stringify(content(before[index], edit)) === JSON.stringify(content(after[index]))) return true;
   const previous = before.map((entry) => JSON.stringify(content(entry, edit)));
   const current = after.map((entry) => JSON.stringify(content(entry)));
-  if (previous[index] === current[index]) return true;
   if (previous.some((value, i) => i !== index && value === current[index])
     || current.some((value, i) => i !== index && value === previous[index])) return false;
-  // Without stable keys, several changed siblings of the same shape may have been reordered.
-  return before[index].key !== undefined || before.filter((entry, i) => (
+  // Entries have no stable identity, so several changed siblings of the same shape may have been reordered.
+  return before.filter((entry, i) => (
     JSON.stringify(layout(entry)) === shape && previous[i] !== current[i]
   )).length === 1;
 }
@@ -269,6 +266,8 @@ export class EditorSession {
     // Replaced images whose alt text the author has not reviewed yet, by document and stored source. Keyed by
     // document, so they outlive a document switch.
     this.altReminders = new Map();
+    // The selected block's rich projection, set by the component.
+    this.rich = null;
   }
 
   /** Closes every open form and drops the drafts that match. */
@@ -293,8 +292,13 @@ export class EditorSession {
     };
   }
 
+  /** The key of a field property's draft. */
+  keyOf(field, property) {
+    return `${targetKey(field.target)}:${property}`;
+  }
+
   draft(field, property, value) {
-    const key = `${targetKey(field.target)}:${property}`;
+    const key = this.keyOf(field, property);
     if (!this.drafts.has(key)) {
       this.drafts.set(key, {
         ...this.capture(field.target),
@@ -309,7 +313,7 @@ export class EditorSession {
   }
 
   value(field, property) {
-    return this.drafts.get(`${targetKey(field.target)}:${property}`)?.value ?? field[property];
+    return this.drafts.get(this.keyOf(field, property))?.value ?? field[property];
   }
 
   _rebase(draft, edit) {
@@ -325,7 +329,7 @@ export class EditorSession {
   }
 
   edit(field, property, value) {
-    const key = `${targetKey(field.target)}:${property}`;
+    const key = this.keyOf(field, property);
     const draft = this.drafts.get(key);
     if (value === (draft?.base ?? field[property])) {
       // A rich draft always saves its latest value, so returning to the base discards it.
@@ -353,7 +357,7 @@ export class EditorSession {
     const copy = block?.rows[inserted];
     const source = block?.rows[inserted - 1];
     if (!copy || !source) return;
-    if (JSON.stringify(rowContent(copy)) !== JSON.stringify(rowContent({ ...source, key: copy.key }))) return;
+    if (JSON.stringify(rowContent(copy)) !== JSON.stringify(rowContent(source))) return;
     this.drafts.forEach((draft) => {
       if (!sameTarget(draft.target, target) || draft.target.rowIndex >= inserted) return;
       const before = projectSnapshot(draft.snapshot, this.rich);

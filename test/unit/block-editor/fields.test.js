@@ -94,9 +94,9 @@ describe('block editor metadata and source-faithful sidecars', () => {
       { blocks: 'cards, hero', key: 'Size', values: 'Large=lg' },
       { blocks: 'cards', key: 'Color', values: 'Green=green' },
     ]);
-    expect(options.get('Cards').get('color')).to.deep.equal([{ title: 'Green', value: 'green' }]);
-    expect(options.get('hero').get('color')).to.have.length(2);
-    expect(options.get('unknown').get('color')).to.have.length(2);
+    expect(options('Cards').get('color')).to.deep.equal([{ title: 'Green', value: 'green' }]);
+    expect(options('hero').get('color')).to.have.length(2);
+    expect(options('unknown').get('color')).to.have.length(2);
   });
   it('matches selected blocks only by existing attribute and index', () => {
     expect(sameTarget(blockTarget, { ...blockTarget })).to.equal(true);
@@ -440,7 +440,7 @@ describe('options sheet parsing', () => {
       { blocks: 'cards', key: 'Size', values: ' | = |' },
       { blocks: 'cards', key: 'Color', values: ' | ' },
       null,
-    ]).get('cards');
+    ])('cards');
     expect(options.get('color')).to.deep.equal([choice('Red', 'r'), choice('xl'), choice('Only'), choice('Ratio', '16=9')]);
     expect(options.get('size')).to.deep.equal([choice('S', 's')]);
   });

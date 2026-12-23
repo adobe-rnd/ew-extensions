@@ -9,7 +9,7 @@ export function renderLinkControls({
   const errorId = `${id}-link-error`;
   const blockedId = `${id}-text-blocked`;
   const invalid = (field) => (error?.field === field ? 'true' : nothing);
-  const description = (field, help = '') => [help, error?.field === field ? errorId : ''].filter(Boolean).join(' ') || nothing;
+  const description = (field) => (error?.field === field ? errorId : nothing);
   const change = (property) => (event) => onChange(property, event.target.value);
   const variants = buttons ?? [];
   const unlisted = value.style && !variants.some(({ marks }) => marks === value.style);

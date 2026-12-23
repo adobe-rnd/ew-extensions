@@ -1,16 +1,18 @@
 // Helpers for the Block Editor's config load. Everything comes in as arguments: the component decides when a
 // load is current and publishes its results.
 import { resolveModelFields } from './document.js';
-import { isMultiBlock, loadBlockLibrary, loadBlockOptions } from './library.js';
+import { isMultiBlockConfigured } from './fields.js';
+import { loadBlockLibrary } from './library.js';
 import { richtextSettings, withLinkTypes, withPreview } from './rich-config.js';
 import { loadSettings } from './settings.js';
 
 /** The site's sources a block's fields are read from, once its model has loaded. */
-export const loadConfigSources = ({
+export const loadConfigSources = async ({
   org, site, name, codeOrigin,
-}) => Promise.all([
-  isMultiBlock(org, site, name), loadBlockLibrary(org, site), loadBlockOptions(org, site), loadSettings(codeOrigin),
-]);
+}) => {
+  const [library, settings] = await Promise.all([loadBlockLibrary(org, site), loadSettings(codeOrigin)]);
+  return [isMultiBlockConfigured(library.editor, name), library, library.options, settings];
+};
 
 /**
  * The site's rich text settings. A model's rich fields also get the preview stylesheet, which `loadSheet` starts
