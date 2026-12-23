@@ -79,14 +79,26 @@ children represent cells. Table sources expose that same `div > div` structure;
 the block header is excluded. Use `:scope` to anchor structural selectors.
 
 The model is the complete form: only its fields appear, in model order.
-Unlisted content is preserved. Supported components are `text`, `textarea` and
-`reference` (image replacement only). Optional `valueType` must be `string`.
+Unlisted content is preserved. Supported components are `text`, `textarea`,
+`reference` (image replacement only), `select` (dropdown) and `radio-group`
+(radio buttons). Optional `valueType` must be `string`.
+
+`select` and `radio-group` fields need exactly one source of choices: UE
+`options`, a list of `{ "name": "Label", "value": "stored" }` pairs, or
+`ew.options`, the name of a list under `options` in the site's
+[Block Editor settings file](#block-editor-settings-file). Option values must be
+unique and non-empty, and choice fields can only edit text, not alt text or link
+URLs. Lists are closed: only option values are written to the document. A value
+already in the document that is not in the list is kept and shown with a warning
+until you choose a listed option. Matching is exact, including case.
+
 `component`, `name`, `label` and `ew.selector` are required. Optional settings
 guide authors and are always shown as plain text:
 
 - `description` is shown under the field and announced as the control's
   description.
-- `placeholder` is shown in an empty text box.
+- `placeholder` is shown in an empty text box, or in a dropdown with no
+  selection instead of "Please Select". Radio buttons have no placeholder.
 - `ew.default` (text, a number or true/false) is shown under the field as
   `Default: …` for reference. It is not written into the document.
 
@@ -94,6 +106,12 @@ For an image, the notes appear below **Replace image**; `placeholder` does not
 apply. Other field settings and rich text are not supported yet: a field that
 uses one is shown read-only and names the unsupported setting, rather than
 ignoring it.
+
+**Known limitation.** For dropdowns, the description (help, default and any
+off-list warning) is set on the outer picker element only. The picker does not
+pass it to its inner button, so screen readers may not announce it when the
+dropdown has focus; it is still shown on screen. A supported way to forward it
+depends on a future picker update.
 
 UE's `value` is deliberately not supported: Universal Editor writes it to the
 content when the field loads, and these defaults must stay display-only.
@@ -130,6 +148,46 @@ file with no model for the block (see above), uses the existing library-based
 form below; invalid files and fetch failures show an error rather than silently
 falling back. Loading a model does not
 persist defaults or change document content.
+
+### Block Editor settings file
+
+Site-specific editor settings live in the site's code, not in the editor or in
+DA sheets. A developer adds `tools/block-editor/settings.json` to the site's code
+repository, the same way `tools/sidekick/config.json` configures Sidekick. The
+editor reads it from the site's code through DA's CORS-enabled preview proxy,
+the same origin block models come from:
+`https://<ref>--<site>--<org>.preview.da.live/tools/block-editor/settings.json`
+(`ref` is the branch of the page being edited, so a page opened with
+`?ref=<branch>` reads that branch's settings and models together). It is not read from `aem.live`: that origin sends no
+`Access-Control-Allow-Origin` header, so the browser blocks the request from the
+extension's origin. The preview proxy allows the extension's origin, so the site
+needs no CORS header configuration.
+
+The file is fetched without DA authentication, once per URL, when a block with a
+model is selected. It is fetched again only after the library reloads. A missing
+file (404), or a request the browser blocks (a network failure, or a proxy that
+does not allow the extension's origin), means the site has no settings.
+
+The file is a JSON object. `options` holds named option lists for `ew.options`;
+each list uses the same `{ "name": "Label", "value": "stored" }` pairs as inline
+`options`:
+
+```json
+{
+  "options": {
+    "tout-icon": [
+      { "name": "Checkmark", "value": ":checkmark:" },
+      { "name": "Magnifying glass", "value": ":magnifying-glass:" }
+    ]
+  }
+}
+```
+
+A field whose `ew.options` names a list the file does not have, or a list that
+is not a non-empty list of text pairs with unique values, is shown read-only
+with an error naming the settings file and the list. So is every such field when
+the file cannot be loaded or read. Other fields are unaffected. Unknown keys are
+ignored.
 
 ## Library metadata fallback
 
@@ -251,8 +309,14 @@ library index's `options` sheet:
 `blocks` is a comma-separated list of block names, or `all` for shared options.
 `key` matches the key in the block's key/value row. Separate choices with `|`;
 `Label=value` provides a display label and a stored value. If `=value` is omitted,
-the label itself is stored. These options are separate from the field labels in
-Library Metadata.
+the label itself is stored; `=value` alone shows the value as its label. Empty
+choices are ignored. These options are separate from the field labels in
+Library Metadata. Block models do not use this sheet; their lists come from the
+model or the [Block Editor settings file](#block-editor-settings-file).
+
+Option lists are closed: only option values are written to the document. A value
+already in the document that is not in the list is kept and shown with a warning
+until you choose a listed option. Matching is exact, including case.
 
 ## Using the sidebar
 
@@ -262,7 +326,7 @@ to another block updates the sidebar, and moving outside all blocks clears it.
 | Task | How |
 | --- | --- |
 | Edit text or links | Change the field and move focus away to apply it. Simple links expose their text and destination. |
-| Change a configured value | Select an option from its dropdown. |
+| Change a configured value | Select an option from its dropdown or radio buttons. |
 | Change the variant | Use **Variant** to apply a variant available in the library. This changes the block's variant classes, not its content template. |
 | Replace the block | Click the block name to open the canvas's existing **Blocks** library and choose a replacement template. |
 | Edit repeating items | Expand an item to show its fields. Use **Add item** or its delete button to change the item count. |
