@@ -2043,7 +2043,8 @@ describe('block editor sidebar workflow', () => {
       show(header);
       await element._reloadLibrary();
     };
-    const view = () => renderDom(element._renderVariantPicker());
+    const switchFields = () => element._switchFields();
+    const view = () => renderDom(element._renderVariantPicker(switchFields()));
     const writes = () => calls.filter(([action]) => action === 'applyChanges')
       .map(([, request]) => request.changes[0].value);
     const group = (name) => element._variantGroups.find((entry) => entry.name === name);
@@ -2181,6 +2182,66 @@ describe('block editor sidebar workflow', () => {
       await load('Hero (dark)');
       expect([element._generateFieldsContext, element._fieldDefinitions, element._libraryError])
         .to.deep.equal([null, [], '']);
+    });
+
+    describe('on/off switches', () => {
+      const switchView = () => renderDom(element._renderTokenFields(switchFields()));
+      const toggle = async (checked, entry = switchFields()[0], rows = element._model) => {
+        const control = { checked, focus() {} };
+        await element._onTokenToggle({ currentTarget: control }, entry, element._variantContext, rows);
+        return control.checked;
+      };
+      const switchField = (name, label, description) => ({
+        component: 'boolean', name, label, valueType: 'boolean', ...(description && { description }),
+      });
+      beforeEach(() => {
+        modelFields = [...modelFields, switchField('classes_full-bleed', 'Full bleed', 'Edge to edge')];
+      });
+
+      it('renders a described switch that is on when the header has its token, outside the other tokens', async () => {
+        await load('Hero (zeta, FULL_BLEED)');
+        expect(switchFields().map(({ label, token, help }) => [label, token, help]))
+          .to.deep.equal([['Full bleed', 'full-bleed', 'Edge to edge']]);
+        const input = switchView().querySelector('input[role="switch"]');
+        expect([input.closest('label').textContent.trim(), input.getAttribute('.checked')])
+          .to.deep.equal(['Full bleed', 'true']);
+        expect(switchView().getElementById(input.getAttribute('aria-describedby')).textContent).to.equal('Edge to edge');
+        expect(view().querySelector('.ew-block-variant-note:last-child').textContent).to.equal('Other tokens (kept): zeta');
+        const model = element._model;
+        show('Hero (zeta)');
+        for (let tries = 0; element._model !== model && tries < 20; tries += 1) await flush();
+        expect(switchView().querySelector('input').getAttribute('.checked')).to.equal('false');
+      });
+
+      it('writes only its token, restores the control and ignores unchanged or stale events', async () => {
+        await load('Hero (zeta, dark)');
+        expect(await toggle(true)).to.equal(false);
+        const model = element._model;
+        show('Hero (zeta, full-bleed, dark)');
+        for (let tries = 0; element._model !== model && tries < 20; tries += 1) await flush();
+        const entry = switchFields()[0];
+        await toggle(false, entry);
+        await toggle(true, entry);
+        await toggle(false, entry, { ...element._model });
+        await toggle(false, entry, null);
+        await toggle(false, { ...entry, token: 'edge' });
+        expect(writes()).to.deep.equal(['zeta, dark, full-bleed', 'zeta, dark']);
+      });
+
+      it('lets the legacy picker ignore and keep a switch token that no option owns', async () => {
+        modelFields = [switchField('classes_full-bleed', 'Full bleed')];
+        templates = `${heroExample('hero')}${heroExample('hero dark')}${heroExample('hero glow top')}`;
+        await load('Hero (dark, full bleed)');
+        expect(view().querySelector('[aria-label="Block variant"]').getAttribute('.value')).to.equal('dark');
+        await element._onVariantChange({ currentTarget: { focus() {} }, detail: { value: 'glow, top' } });
+        await element._onVariantChange({ currentTarget: { focus() {} }, detail: { value: '' } });
+        modelFields = [switchField('classes_top', 'Top')];
+        resetBlockModelCache();
+        await load('Hero (dark, top)');
+        expect(view().querySelector('[aria-label="Block variant"]').getAttribute('.labelOverride')).to.equal('dark, top');
+        await element._onVariantChange({ currentTarget: { focus() {} }, detail: { value: 'dark' } });
+        expect(writes()).to.deep.equal(['glow, top, full bleed', 'full bleed', 'dark']);
+      });
     });
 
     it('keeps the single variant picker without groups, matching its value in any token order', async () => {

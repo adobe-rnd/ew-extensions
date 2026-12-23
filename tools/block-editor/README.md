@@ -100,6 +100,17 @@ independent switches, with inline `options`; `label` is the group name. They
 take no `ew` settings. The groups behave as described under
 [Variant groups](#variant-groups).
 
+A `boolean` field named `classes_<token>` is an on/off switch for that one
+token, as in EDS: `{"component": "boolean", "name": "classes_bleed",
+"label": "Full bleed", "valueType": "boolean"}` adds `bleed` to the header when
+on and removes it when off. The token is the name without `classes_`, matched
+case-insensitively. Only `description` (shown under the switch) and
+`valueType` (which must be `boolean`) are allowed besides the required keys.
+A switch toggles one variant token; it is not a stored true/false value. It
+appears after the variant controls, even without other fields, and content rows
+are never changed. Switches may share tokens with variant groups; both controls
+show the same header state.
+
 `component`, `name`, `label` and `ew.selector` are required. Optional settings
 guide authors and are always shown as plain text:
 
@@ -451,11 +462,12 @@ written in the header, so they are shown as read-only notes.
 
 Changing a group rewrites the header as `Name (token, token)`, or `Name` when no
 tokens remain. Only that group's tokens change; new ones take the place of the
-first removed one. Tokens outside every group are kept and listed as read-only
-text. If a dropdown group already has several tokens, the dropdown shows them all
+first removed one. Tokens outside every group and switch are kept and listed as
+read-only text. If a dropdown group already has several tokens, the dropdown shows them all
 until the author picks one or **None**. On a `div` block a multi-word token is
 written as one hyphenated class, as EDS renders it. Without groups, the sidebar
-keeps the single **Variant** dropdown.
+keeps the single **Variant** dropdown. It ignores switch tokens that no option
+contains and keeps them when another option or **No variant** is chosen.
 
 **Closest example.** When no library example has the block's exact tokens (in
 any order), fields come from the example of the same block whose tokens are all
@@ -473,7 +485,7 @@ to another block updates the sidebar, and moving outside all blocks clears it.
 | --- | --- |
 | Edit text or links | Change the field and move focus away to apply it. Simple links expose their text and destination. Rich text fields are the exception: select **Save changes** (see [Rich text](#rich-text)). |
 | Change a configured value | Select an option from its dropdown or radio buttons. |
-| Change the variant | Use the variant group controls (or **Variant** when no groups are configured) to update the block's variant tokens (`Name (token, token)`). Tokens not in any group are kept. |
+| Change the variant | Use the variant group controls, on/off switches, or **Variant** when no groups are configured to update the block's variant tokens (`Name (token, token)`). Groups and switches keep other tokens. |
 | Replace the block | Click the block name to open the canvas's existing **Blocks** library and choose a replacement template. |
 | Edit repeating items | Expand an item to show its fields. Use **Add item** or its delete button to change the item count. |
 | Reorder repeating items | Drag an item by its header, or focus the item and press **Alt+ArrowUp** / **Alt+ArrowDown**. |
