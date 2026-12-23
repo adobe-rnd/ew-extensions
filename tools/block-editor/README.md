@@ -80,8 +80,9 @@ the block header is excluded. Use `:scope` to anchor structural selectors.
 
 The model is the complete form: only its fields appear, in model order.
 Unlisted content is preserved. Supported components are `text`, `textarea`,
-`reference` (image replacement only), `select` (dropdown) and `radio-group`
-(radio buttons). Optional `valueType` must be `string`.
+`number` (a text input checked as a number), `reference` (image replacement
+only), `select` (dropdown) and `radio-group` (radio buttons). Optional
+`valueType` must be `number` for `number` and `string` otherwise.
 
 `select` and `radio-group` fields need exactly one source of choices: UE
 `options`, a list of `{ "name": "Label", "value": "stored" }` pairs, or
@@ -114,11 +115,52 @@ apply. Other field settings and rich text are not supported yet: a field that
 uses one is shown read-only and names the unsupported setting, rather than
 ignoring it.
 
+Validation uses UE's keys. `required: true` flags
+an empty field. `validation.minLength` and `maxLength` (whole numbers) limit
+text length; on `number` fields, `validation.numberMin` and `numberMax` limit the
+value instead, and `Enter a number.` is shown when the value is not a plain
+decimal. `ew.severity` (`"error"`, the default, or `"warning"`) sets the
+level of the field's messages. Validation never blocks saving,
+unlike UE, which blocks saving a field with an error. Invalid values, or a
+minimum above the maximum, make the field invalid. `valueFormat`,
+`validation.regExp` and `customErrorMsg` are not supported yet.
+
+Rules apply to editable text fields (a link's text, not its URL)
+and, for a list, to each item's text; option-backed fields are checked as text.
+A `required` list with no items, or image with no source, reports `Required` on
+its Add item or Replace image button. An empty optional value is never checked.
+
+**Inline messages and summary.** Issues appear below each control as soon as a
+block is selected and update as you type. Errors set `aria-invalid`; warnings are
+prefixed with `Warning: `. A summary at the top of the form lists every issue;
+activating one opens its repeating item if needed and focuses the control.
+
 **Known limitation.** For dropdowns, the description (help, default and any
-off-list warning) is set on the outer picker element only. The picker does not
-pass it to its inner button, so screen readers may not announce it when the
-dropdown has focus; it is still shown on screen. A supported way to forward it
-depends on a future picker update.
+off-list warning) and the validation attributes are set on the
+outer picker element only. The picker does not pass them to its inner button, so
+screen readers may not announce the help text or validation state when the
+dropdown has focus; they are still shown on screen, and issues also appear in the
+summary. A supported way to forward them depends on a future picker update.
+
+**Validation event.** `<ew-block-properties>` exposes the current result on its
+`validation` property and dispatches a bubbling, composed `ew-block-validation`
+event whenever that result changes:
+
+```js
+{
+  block: 'Cards', variant: '', documentId: 'doc',
+  target: { attribute: 'source-block', index: 10 },
+  valid: false, // false only when an issue has severity 'error'
+  issues: [
+    { field: 'Title', itemIndex: 0, severity: 'error', message: 'Required' },
+    { field: 'Links', itemIndex: 0, listItemIndex: 1, severity: 'warning', message: 'Use 40 characters or fewer.' },
+  ],
+}
+```
+
+`itemIndex` and `listItemIndex` are zero-based and present only when they apply.
+Nothing is sent before the first selection; deselecting sends one cleared result
+(`block: ''`, `target: null`, `valid: true`, `issues: []`).
 
 UE's `value` is deliberately not supported: Universal Editor writes it to the
 content when the field loads, and these defaults must stay display-only.

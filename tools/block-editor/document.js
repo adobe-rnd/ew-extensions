@@ -154,10 +154,10 @@ function fieldElement(table, target) {
 // Keys each model field may use. Feature PRs extend these sets as they add support;
 // any other key keeps the field read-only rather than silently ignoring it.
 export const MODEL_FIELD_KEYS = new Set([
-  'component', 'name', 'label', 'valueType', 'description', 'placeholder', 'options', 'ew',
+  'component', 'name', 'label', 'valueType', 'description', 'placeholder', 'options', 'required', 'validation', 'ew',
 ]);
-export const MODEL_FIELD_EW_KEYS = new Set(['selector', 'default', 'options', 'optional', 'template']);
-const MODEL_COMPONENTS = new Set(['text', 'textarea', 'reference', 'select', 'radio-group']);
+export const MODEL_FIELD_EW_KEYS = new Set(['selector', 'default', 'options', 'optional', 'template', 'severity']);
+const MODEL_COMPONENTS = new Set(['text', 'textarea', 'number', 'reference', 'select', 'radio-group']);
 // UE `classes` fields write block variant tokens to the block header instead of content.
 const isClassesField = (definition) => /^classes(?:_|$)/.test(definition?.name ?? '');
 const CLASSES_KEYS = new Set(['component', 'name', 'label', 'description', 'options']);
@@ -190,6 +190,56 @@ const DEFAULT_TYPES = new Set(['string', 'number', 'boolean']);
 const MODEL_FIELD_NAME = /^[a-zA-Z][a-zA-Z0-9-]*(?:_[a-zA-Z0-9-]+)?$/;
 
 // Maps UE description/placeholder and ew.default onto the field-settings shape the form renders.
+// A bound as the plain decimal the validator parses: `${1e-7}` is "1e-7", which it would reject and drop.
+const decimalText = (number) => {
+  const [mantissa, exponent] = String(number).split('e');
+  if (!exponent) return mantissa;
+  const sign = mantissa.startsWith('-') ? '-' : '';
+  const [whole, fraction = ''] = mantissa.replace('-', '').split('.');
+  const digits = whole + fraction;
+  const point = whole.length + Number(exponent);
+  if (point <= 0) return `${sign}0.${'0'.repeat(-point)}${digits}`;
+  return point >= digits.length ? `${sign}${digits.padEnd(point, '0')}` : `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
+};
+
+// UE `validation` keys: lengths for text, numberMin/numberMax for the number component.
+function modelValidation(definition) {
+  const { required, validation = {} } = definition;
+  const severity = definition.ew?.severity;
+  const number = definition.component === 'number';
+  const [minKey, maxKey] = number ? ['numberMin', 'numberMax'] : ['minLength', 'maxLength'];
+  if (required !== undefined && typeof required !== 'boolean') return { error: 'Model required must be true or false.' };
+  if (severity !== undefined && !['error', 'warning'].includes(severity)) {
+    return { error: 'Model ew.severity must be "error" or "warning".' };
+  }
+  if (!validation || typeof validation !== 'object' || Array.isArray(validation)) {
+    return { error: 'Model validation must be an object.' };
+  }
+  const unsupported = Object.keys(validation).filter((key) => ![minKey, maxKey].includes(key));
+  if (unsupported.length) {
+    return { error: `Unsupported model settings: ${unsupported.map((key) => `validation.${key}`).join(', ')}.` };
+  }
+  const valid = (bound) => bound === undefined || (number
+    ? Number.isFinite(bound) : Number.isInteger(bound) && bound >= 0);
+  const min = validation[minKey];
+  const max = validation[maxKey];
+  if (!valid(min) || !valid(max)) {
+    return { error: `Model validation.${minKey} and ${maxKey} must be ${number ? 'numbers' : 'whole numbers of 0 or more'}.` };
+  }
+  if (min !== undefined && max !== undefined && min > max) {
+    return { error: `Model validation.${minKey} cannot be greater than ${maxKey}.` };
+  }
+  return {
+    rules: {
+      ...(number ? { type: 'number' } : {}),
+      ...(required ? { required: true } : {}),
+      ...(min === undefined ? {} : { min: decimalText(min) }),
+      ...(max === undefined ? {} : { max: decimalText(max) }),
+      ...(severity ? { severity } : {}),
+    },
+  };
+}
+
 function modelFieldSchema(definition) {
   const { description = '', placeholder = '' } = definition;
   const value = definition.ew?.default;
@@ -199,13 +249,15 @@ function modelFieldSchema(definition) {
   if (value !== undefined && !DEFAULT_TYPES.has(typeof value)) {
     return { error: 'Model ew.default must be text, a number or true/false.' };
   }
+  const { error, rules } = modelValidation(definition);
+  if (error) return { error };
   const help = description.trim();
   const hint = placeholder.trim();
   const fallback = value === undefined ? '' : `${value}`.trim();
-  if (!help && !hint && !fallback) return {};
+  if (!help && !hint && !fallback && !Object.keys(rules).length) return {};
   return {
     schema: {
-      label: definition.label, type: '', help, placeholder: hint, default: fallback,
+      label: definition.label, type: '', help, placeholder: hint, default: fallback, ...rules,
     },
   };
 }
@@ -419,8 +471,9 @@ export function resolveModelFields(snapshot, model, { multi = false } = {}) {
       const { error } = classesGroup(definition);
       return error && !itemIndex ? invalid(error) : [];
     }
+    const valueType = definition.component === 'number' ? 'number' : 'string';
     if (!MODEL_COMPONENTS.has(definition.component)
-      || (definition.valueType !== undefined && definition.valueType !== 'string')) {
+      || (definition.valueType !== undefined && definition.valueType !== valueType)) {
       return invalid('This model component or valueType is not supported.');
     }
     const unsupported = unsupportedModelSettings(definition);
@@ -462,10 +515,10 @@ export function resolveModelFields(snapshot, model, { multi = false } = {}) {
     const { field } = candidate;
     const image = field.type === 'image' && selected.matches('img');
     const link = field.href !== undefined && selected.matches('a');
-    const compatible = definition.component === 'reference'
-      ? image && attribute === 'src'
-      : (!choices.optionDisplay && ((image && attribute === 'alt') || (link && attribute === 'href')))
-        || (!attribute && field.type === 'text');
+    const plainText = !attribute && field.type === 'text';
+    const compatible = { reference: image && attribute === 'src', number: plainText }[definition.component]
+      ?? ((!choices.optionDisplay && ((image && attribute === 'alt') || (link && attribute === 'href')))
+        || plainText);
     if (!compatible) return invalid('The model component and selected content or attribute do not match.');
     const property = { alt: 'alt', href: 'href' }[attribute] || 'value';
     return {
