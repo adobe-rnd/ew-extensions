@@ -28,6 +28,18 @@
   margin: var(--s2-spacing-100, 8px) 0;
 }
 
+.ew-block-model-notice {
+  margin: var(--s2-spacing-100, 8px) 0;
+  padding: var(--s2-spacing-150, 12px);
+  border: 1px solid #f5d47a;
+  border-radius: var(--s2-corner-radius-200, 8px);
+  background: #fff8e6;
+  color: #6b4a00;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .ew-block-empty-state {
   display: flex;
   flex-direction: column;

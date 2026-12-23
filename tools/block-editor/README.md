@@ -35,16 +35,18 @@ library. The file contains a non-empty array of models:
 [
   {
     "id": "hero",
+    "ew": { "version": 1 },
     "fields": [
-      { "component": "reference", "name": "img[src]", "label": "Image" },
-      { "component": "text", "name": "img[alt]", "label": "Alternative text" },
-      { "component": "text", "name": "h1", "label": "Title" }
+      { "component": "reference", "name": "image", "label": "Image", "ew": { "selector": "img[src]" } },
+      { "component": "text", "name": "imageAlt", "label": "Alternative text", "ew": { "selector": "img[alt]" } },
+      { "component": "text", "name": "title", "label": "Title", "ew": { "selector": "h1" } }
     ]
   },
   {
     "id": "hero.compact",
+    "ew": { "version": 1 },
     "fields": [
-      { "component": "text", "name": "h1", "label": "Compact title" }
+      { "component": "text", "name": "title", "label": "Compact title", "ew": { "selector": "h1" } }
     ]
   }
 ]
@@ -57,16 +59,21 @@ variant classes. IDs must be unique, and class tokens cannot repeat within an ID
 Variant class order does not matter. The model whose variant classes all match
 and which has the most classes wins: `hero.compact.dark` wins over `hero.compact`
 for a `hero` with both variants. A base ID such as `hero` is the fallback for
-variants without a more specific model. Equally specific matches or no matching
-model produce an error, not a fallback to library fields.
+variants without a more specific model. If equally specific models match, the
+base model is used; with no base model, or no matching model at all, the
+library-based form is used. Both cases show a notice naming the models involved.
+Each model also needs `"ew": { "version": 1 }`, the version of this format.
 
 Each model defines its complete form; fields are not inherited from the base
 model. Changing the block's variant reselects the model from the cached file.
-Use the existing block switch action to open the library and choose a different
-block or variant; model selection adds no new variant control or model property.
+The **Variant** picker and the block switch action work as they do without a
+model.
 
-The file uses the Universal Editor model shape, but `name` is a selector rather
-than a property path. Selectors run within the selected **undecorated source
+The file uses the Universal Editor model shape. As in UE, `name` is the field's
+stable id: it starts with a letter, uses letters, digits and hyphens with at most
+one underscore, and is unique within the model. Settings UE does not have live in
+one `ew` object. The field's content location is the CSS selector in
+`ew.selector`. Selectors run within the selected **undecorated source
 block**, not the preview DOM. The root's children represent content rows, whose
 children represent cells. Table sources expose that same `div > div` structure;
 the block header is excluded. Use `:scope` to anchor structural selectors.
@@ -74,8 +81,9 @@ the block header is excluded. Use `:scope` to anchor structural selectors.
 The model is the complete form: only its fields appear, in model order.
 Unlisted content is preserved. Supported components are `text`, `textarea` and
 `reference` (image replacement only). Optional `valueType` must be `string`.
-`component`, `name` and `label` are required. Other field settings and rich text
-are not supported in this first version.
+`component`, `name`, `label` and `ew.selector` are required. Other field settings
+and rich text are not supported yet: a field that uses one is shown read-only and
+names the unsupported setting, rather than ignoring it.
 
 Multi-item blocks still use the existing block library `editor` configuration
 (`block=<block-name>`, `property=multi`), not a new model setting. For these blocks,
@@ -89,7 +97,7 @@ disabled when no template is available. The model describes fields, not the
 HTML needed to create new items. Model files do not support UE `multi` containers,
 nested repeaters, or a mixture of fixed and repeated rows.
 
-Recognized terminal suffixes select an editable property:
+Recognized terminal suffixes on `ew.selector` select an editable property:
 
 - `img[src]`: image replacement using the existing upload workflow.
 - `img[alt]`: alternative text, including images without an existing `alt`.
@@ -104,9 +112,10 @@ mixed content disable only their affected fields and show diagnostics.
 Selectors cannot replace structural containers or enable arbitrary HTML edits.
 Existing stale-document, selection and read-only protections still apply.
 
-Use **Refresh model** to reload changes to the file. Only a missing file (404)
-uses the existing library-based form below; invalid files and fetch failures
-show an error rather than silently falling back. Loading a model does not
+Use **Refresh model** to reload changes to the file. A missing file (404), or a
+file with no model for the block (see above), uses the existing library-based
+form below; invalid files and fetch failures show an error rather than silently
+falling back. Loading a model does not
 persist defaults or change document content.
 
 ## Library metadata fallback
