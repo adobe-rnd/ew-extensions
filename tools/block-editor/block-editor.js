@@ -58,6 +58,7 @@ export class EwBlockProperties extends LitElement {
     _fieldDefinitions: { state: true },
     _model: { state: true },
     _modelError: { state: true },
+    _modelNotice: { state: true },
     _blockOptions: { state: true },
     _fieldError: { state: true },
     _fieldErrorCode: { state: true },
@@ -80,6 +81,7 @@ export class EwBlockProperties extends LitElement {
     this._fieldDefinitions = [];
     this._model = null;
     this._modelError = '';
+    this._modelNotice = '';
     this._blockOptions = null;
     this._fieldError = '';
     this._fieldErrorCode = '';
@@ -419,8 +421,9 @@ export class EwBlockProperties extends LitElement {
     try {
       await loading;
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
-      if (this._model || this._modelError) this._variantOptions = [];
-      else await this._loadVariants({ keep });
+      await this._loadVariants({ keep }).catch((error) => {
+        if (!this._model && !this._modelError) throw error;
+      });
     } catch (error) {
       if (this.isConnected && loadId === this._fieldLoadId) {
         this._libraryError = `Unable to load block library: ${error.message}`;
@@ -642,30 +645,34 @@ export class EwBlockProperties extends LitElement {
       this._generateFieldsContext = null;
       this._model = null;
       this._modelError = '';
+      this._modelNotice = '';
     }
     const { org, site } = this._hashState ?? {};
     const name = this._name;
     const variant = this._variant;
     if (!org || !site || !name || !this._actions) return;
     try {
-      let model;
+      let loaded;
       try {
-        model = await loadBlockModel(this._actions.codeOrigin, name, variant);
+        loaded = await loadBlockModel(this._actions.codeOrigin, name, variant);
       } catch (error) {
         if (loadId !== this._fieldLoadId || !this.isConnected) return;
         this._model = null;
+        this._modelNotice = '';
         this._modelError = `Unable to load block model: ${error.message}`;
         this._fieldDefinitions = [];
         this._generateFieldsContext = null;
         return;
       }
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
+      const model = loaded?.model ?? null;
       const [multi, { ext, blocks, warnings = [] }, options] = await Promise.all([
         isMultiBlock(org, site, name), loadBlockLibrary(org, site), loadBlockOptions(org, site),
       ]);
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
       this._model = model;
       this._modelError = '';
+      this._modelNotice = loaded?.notice ?? '';
       this._isMulti = multi;
       if (model) {
         this._fieldDefinitions = [];
@@ -977,7 +984,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   _renderFields() {
     return html`
-      ${this._model || this._modelError ? html`
+      ${this._model || this._modelError || this._modelNotice ? html`
         <button type="button" class="nx-form-btn-secondary"
           ?disabled=${this._refreshingLibrary}
           @click=${this._onRefreshLibrary}>${this._refreshingLibrary ? 'Refreshing...' : 'Refresh model'}</button>
@@ -998,6 +1005,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
       ${this._isMulti ? nothing : this._fields.map((field) => this._renderField(field))}
       ${this._libraryError ? html`<p class="nx-input-error-msg" role="alert">${this._libraryError}</p>` : nothing}
       ${this._modelError ? html`<p class="nx-input-error-msg" role="alert">${this._modelError}</p>` : nothing}
+      ${this._modelNotice ? html`<p class="ew-block-model-notice" role="status">${this._modelNotice}</p>` : nothing}
       ${this._renderEditError()}`;
   }
 
