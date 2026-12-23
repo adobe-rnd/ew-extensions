@@ -1,7 +1,12 @@
 export const normalizeBlockName = (name) => (name || '').toLowerCase().replace(/[\s_-]+/g, ' ').trim();
-export const normalizeVariant = (value) => (value || '').split(',').map(normalizeBlockName).sort().join(',');
 export const normalizeForSlashMenu = (value) => value?.toLowerCase().trim().replace(/\s+/g, '-');
 export const targetKey = (target) => JSON.stringify(target);
+// A link's href and button style are one draft value, so a change to either is a conflict for both.
+export const linkPair = (href, buttonStyle) => JSON.stringify([href, buttonStyle ?? null]);
+export const readLinkPair = (pair) => {
+  const [href, buttonStyle] = JSON.parse(pair);
+  return { href, buttonStyle };
+};
 export const sameTarget = (a, b) => !!a && !!b && a.attribute === b.attribute && a.index === b.index;
 
 export function matchFieldCount(fields, count) {
@@ -10,8 +15,61 @@ export function matchFieldCount(fields, count) {
   return content.length === count && content.every((field) => field.type === 'image') ? content : fields;
 }
 
-export function blockFieldStructure(block, { multi = false } = {}) {
-  const rows = block?.rows || [];
+const RICH_UNREADABLE = "This content is read-only: it has formatting or elements the rich text editor can't keep.";
+const inspections = new WeakMap();
+
+// Parsing a cell is costly and fields are resolved on every render, so the last results are kept per codec.
+function inspectRich(inspectCell, html) {
+  if (!inspections.has(inspectCell)) inspections.set(inspectCell, new Map());
+  const cache = inspections.get(inspectCell);
+  if (!cache.has(html)) {
+    if (cache.size >= 64) cache.delete(cache.keys().next().value);
+    cache.set(html, inspectCell(html, { source: 'live' }));
+  }
+  return cache.get(html);
+}
+
+// A rich cell's value is its canonical key; until the codec loads, it is read-only and has no value.
+export function richValue(cell, rich) {
+  if (!rich?.inspectCell) return { value: '', readOnly: true };
+  const result = inspectRich(rich.inspectCell, cell.html);
+  return result.ok ? { value: result.key, readOnly: false } : { value: '', readOnly: true, reason: RICH_UNREADABLE };
+}
+
+const richField = (cell, rich) => ({ type: 'richtext', target: cell.richTarget, ...richValue(cell, rich) });
+export const isRichTarget = (target) => target?.cellIndex !== undefined && target.fieldIndex === undefined;
+
+const richCellKey = (multi, rowIndex, cellIndex) => `${multi ? '*' : rowIndex}-${cellIndex}`;
+
+export function richProjection(definitions) {
+  const rich = definitions.filter((definition) => definition.type === 'richtext');
+  return rich.length ? { cellDefinitions: rich, multi: rich[0].multi } : null;
+}
+
+// A rich cell is compared as a single field, so saving it does not look like a structure change.
+function projectRows(rows, rich) {
+  if (!rich) return rows;
+  const cells = new Set(rich.cellDefinitions.map(({ multi, rowIndex, cellIndex }) => (
+    richCellKey(multi, rowIndex, cellIndex))));
+  return rows.map((row, rowIndex) => ({
+    ...row,
+    cells: row.cells.map((cell, cellIndex) => (
+      cells.has(richCellKey(rich.multi, rowIndex, cellIndex)) ? { ...cell, fields: [richField(cell, rich)] } : cell
+    )),
+  }));
+}
+
+function projectSnapshot(snapshot, rich) {
+  if (!rich || !snapshot?.blocks) return snapshot;
+  return {
+    ...snapshot,
+    blocks: snapshot.blocks.map((block) => (sameTarget(block.target, snapshot.selectedBlock)
+      ? { ...block, rows: projectRows(block.rows, rich) } : block)),
+  };
+}
+
+export function blockFieldStructure(block, { multi = false, rich = null } = {}) {
+  const rows = projectRows(block?.rows || [], rich);
   return JSON.stringify((multi ? rows.slice(0, 1) : rows).map((row) => row.cells.map((cell) => {
     const types = cell.fields.map((field) => field.type);
     const images = cell.fields.filter((field) => field.type === 'image').length;
@@ -98,14 +156,18 @@ export function isMultiBlockConfigured(rows, name) {
     && row.property?.toLowerCase().trim() === 'multi');
 }
 
+/** A lookup of a block's options by key; a block with none of its own gets the options for all blocks. */
 export function processBlockOptions(data) {
   const map = new Map();
   (data || []).forEach((row) => {
-    if (!row.blocks || !row.key || !row.values) return;
+    if (!row?.blocks || !row.key || !row.values) return;
     const values = row.values.split('|').map((entry) => {
-      const [title, value] = entry.split('=').map((part) => part.trim());
-      return { title, value: value || title };
-    });
+      const at = entry.indexOf('=');
+      const [title = '', value = ''] = (at < 0 ? [entry] : [entry.slice(0, at), entry.slice(at + 1)])
+        .map((part) => part.trim());
+      return { title: title || value, value: value || title };
+    }).filter(({ value }) => value);
+    if (!values.length) return;
     row.blocks.split(',').forEach((name) => {
       const key = normalizeForSlashMenu(name);
       if (!map.has(key)) map.set(key, new Map());
@@ -119,9 +181,7 @@ export function processBlockOptions(data) {
       });
     }
   });
-  const get = map.get.bind(map);
-  map.get = (name) => get(normalizeForSlashMenu(name)) || get('all');
-  return map;
+  return (name) => map.get(normalizeForSlashMenu(name)) || map.get('all');
 }
 
 const fieldLayout = (field) => [field.type, field.tagName, field.href !== undefined];
@@ -130,29 +190,29 @@ const rowLayout = (row) => row.cells.map(cellLayout);
 const blockLayout = (block) => [block.name, block.variant, block.rows.map(rowLayout)];
 
 function fieldContent(field, edit) {
-  const value = edit && targetKey(field.target) === targetKey(edit.target)
-    ? { ...field, [edit.property]: edit.value } : field;
-  return [fieldLayout(value), value.value, value.href, value.alt,
+  const own = edit && targetKey(field.target) === targetKey(edit.target);
+  const value = own ? { ...field, [edit.property]: edit.value } : field;
+  const pair = own && edit.property === 'linkValue' ? value.linkValue : linkPair(value.href, value.buttonStyle);
+  return [fieldLayout(value), value.value, value.href === undefined ? undefined : pair,
     value.items?.map((item) => fieldContent(item, edit))];
 }
 const cellContent = (cell, edit) => cell.fields.map((field) => fieldContent(field, edit));
-const rowContent = (row, edit) => [row.key, row.cells.map((cell) => cellContent(cell, edit))];
+const rowContent = (row, edit) => row.cells.map((cell) => cellContent(cell, edit));
 const blockContent = (block, edit) => [
   blockLayout(block), block.rows.map((row) => rowContent(row, edit)),
 ];
 
 function samePosition(before, after, index, layout, content, edit) {
   if (before.length !== after.length || !before[index] || !after[index]) return false;
-  if (before[index].key !== after[index].key) return false;
   const shape = JSON.stringify(layout(before[index]));
   if (shape !== JSON.stringify(layout(after[index]))) return false;
+  if (JSON.stringify(content(before[index], edit)) === JSON.stringify(content(after[index]))) return true;
   const previous = before.map((entry) => JSON.stringify(content(entry, edit)));
   const current = after.map((entry) => JSON.stringify(content(entry)));
-  if (previous[index] === current[index]) return true;
   if (previous.some((value, i) => i !== index && value === current[index])
     || current.some((value, i) => i !== index && value === previous[index])) return false;
-  // Without stable keys, several changed siblings of the same shape may have been reordered.
-  return before[index].key !== undefined || before.filter((entry, i) => (
+  // Entries have no stable identity, so several changed siblings of the same shape may have been reordered.
+  return before.filter((entry, i) => (
     JSON.stringify(layout(entry)) === shape && previous[i] !== current[i]
   )).length === 1;
 }
@@ -181,6 +241,7 @@ function canIdentifyField(before, after, target, edit) {
   if (!samePosition(previousCells, currentCells, target.cellIndex, cellLayout, cellContent, edit)) {
     return false;
   }
+  if (target.fieldIndex === undefined) return true;
   const previousFields = previousCells[target.cellIndex].fields;
   const currentFields = currentCells[target.cellIndex].fields;
   if (!samePosition(previousFields, currentFields, target.fieldIndex, fieldLayout, fieldContent, edit)) {
@@ -200,6 +261,19 @@ export class EditorSession {
   constructor() {
     this.snapshot = null;
     this.drafts = new Map();
+    // Open link forms by field key: what the author is typing before it resolves to one stored value.
+    this.forms = new Map();
+    // Replaced images whose alt text the author has not reviewed yet, by document and stored source. Keyed by
+    // document, so they outlive a document switch.
+    this.altReminders = new Map();
+    // The selected block's rich projection, set by the component.
+    this.rich = null;
+  }
+
+  /** Closes every open form and drops the drafts that match. */
+  discard(match = () => true) {
+    this.forms.clear();
+    this.drafts.forEach((draft, key) => { if (match(draft)) this.drafts.delete(key); });
   }
 
   receive(snapshot) {
@@ -218,8 +292,13 @@ export class EditorSession {
     };
   }
 
+  /** The key of a field property's draft. */
+  keyOf(field, property) {
+    return `${targetKey(field.target)}:${property}`;
+  }
+
   draft(field, property, value) {
-    const key = `${targetKey(field.target)}:${property}`;
+    const key = this.keyOf(field, property);
     if (!this.drafts.has(key)) {
       this.drafts.set(key, {
         ...this.capture(field.target),
@@ -234,28 +313,30 @@ export class EditorSession {
   }
 
   value(field, property) {
-    return this.drafts.get(`${targetKey(field.target)}:${property}`)?.value ?? field[property];
+    return this.drafts.get(this.keyOf(field, property))?.value ?? field[property];
   }
 
   _rebase(draft, edit) {
-    const current = snapshotField(this.snapshot, draft.target);
+    const snapshot = projectSnapshot(this.snapshot, this.rich);
+    const current = snapshotField(snapshot, draft.target);
     const unchanged = current
       ? !current.readOnly && JSON.stringify(fieldLayout(current)) === draft.layout
         && current[draft.property] === draft.base
-        && canIdentifyField(draft.snapshot, this.snapshot, draft.target, edit)
+        && canIdentifyField(projectSnapshot(draft.snapshot, this.rich), snapshot, draft.target, edit)
       : this.snapshot === draft.snapshot && !this.snapshot?.blocks;
     if (unchanged) Object.assign(draft, this.capture(draft.target), { snapshot: this.snapshot });
     return unchanged;
   }
 
   edit(field, property, value) {
-    const key = `${targetKey(field.target)}:${property}`;
+    const key = this.keyOf(field, property);
     const draft = this.drafts.get(key);
     if (value === (draft?.base ?? field[property])) {
-      if (!draft || draft.value === value) this.drafts.delete(key);
+      // A rich draft always saves its latest value, so returning to the base discards it.
+      if (!draft || draft.value === value || isRichTarget(draft.target)) this.drafts.delete(key);
       return null;
     }
-    if (!draft) return { key, request: this.capture(field.target), snapshot: this.snapshot };
+    if (!draft) return { key, request: this.capture(field.target), snapshot: this.snapshot, conflict: false };
     const unchanged = this._rebase(draft);
     return {
       key,
@@ -266,24 +347,74 @@ export class EditorSession {
     };
   }
 
-  acknowledge(edit, property, value) {
+  /**
+   * After this session duplicated row `inserted - 1` of `target`, re-anchors drafts above the copy to the
+   * host's exact reply, but only where the reply is the draft's own snapshot plus that one copied row.
+   */
+  rebaseInserted(reply, target, inserted) {
+    const after = projectSnapshot(reply, this.rich);
+    const block = after?.blocks?.find((entry) => sameTarget(entry.target, target));
+    const copy = block?.rows[inserted];
+    const source = block?.rows[inserted - 1];
+    if (!copy || !source) return;
+    if (JSON.stringify(rowContent(copy)) !== JSON.stringify(rowContent(source))) return;
+    this.drafts.forEach((draft) => {
+      if (!sameTarget(draft.target, target) || draft.target.rowIndex >= inserted) return;
+      const before = projectSnapshot(draft.snapshot, this.rich);
+      const expected = before?.blocks && {
+        ...before,
+        blocks: before.blocks.map((entry) => (sameTarget(entry.target, target)
+          ? { ...entry, rows: entry.rows.toSpliced(inserted, 0, copy) } : entry)),
+      };
+      const current = snapshotField(after, draft.target);
+      if (expected && current && !current.readOnly && current[draft.property] === draft.base
+        && JSON.stringify(fieldLayout(current)) === draft.layout
+        && canIdentifyField(expected, after, draft.target)) {
+        Object.assign(draft, this.capture(draft.target, reply), { snapshot: reply });
+      }
+    });
+  }
+
+  // Acknowledges a write against the host's exact reply, not the latest live document, so a newer
+  // collaborator value stays a conflict for anything still waiting.
+  acknowledge(edit, property, value, reply) {
     const draft = this.drafts.get(edit.key);
     if (!draft || draft !== edit.draft) return false;
-    const current = snapshotField(this.snapshot, draft.target);
-    if (!current || current.readOnly || current[property] !== value
-      || !canIdentifyField(edit.snapshot, this.snapshot, draft.target, {
-        target: draft.target, property, value,
-      })) return false;
-    draft.base = value;
-    Object.assign(draft, this.capture(draft.target), { snapshot: this.snapshot });
-    if (draft.value === value) this.drafts.delete(edit.key);
+    const projected = projectSnapshot(reply, this.rich);
+    const current = snapshotField(projected, draft.target);
+    // Rich text goes through acknowledgeRich. Plain text must come back exactly as sent; anything
+    // else is someone else's edit.
+    if (!current || current.readOnly || current[property] !== value) return false;
+    const own = { target: draft.target, property, value: current[property] };
+    if (!canIdentifyField(projectSnapshot(edit.snapshot, this.rich), projected, draft.target, own)) return false;
+    this._settle(edit, draft, reply, own, draft.value === value);
+    return true;
+  }
+
+  // Acknowledges a rich write against the host's exact reply, not the latest live document: the
+  // reply's value becomes the base, and the draft goes unless newer typing is waiting.
+  acknowledgeRich(edit, { reply, richAck }) {
+    const draft = this.drafts.get(edit.key);
+    if (!draft || draft !== edit.draft || !richAck.received.ok) return false;
+    const own = { target: draft.target, property: 'value', value: richAck.received.key };
+    // The reply must hold this same field: same block, row and cell, with everything else as it was sent.
+    const projected = projectSnapshot(reply, this.rich);
+    const field = snapshotField(projected, draft.target);
+    if (!field || field.readOnly || field.value !== own.value
+      || !canIdentifyField(projectSnapshot(edit.snapshot, this.rich), projected, draft.target, own)) return false;
+    this._settle(edit, draft, reply, own, draft.value === richAck.sentKey || draft.value === own.value);
+    return true;
+  }
+
+  _settle(edit, draft, reply, own, done) {
+    draft.base = own.value;
+    Object.assign(draft, this.capture(draft.target, reply), { snapshot: reply });
+    if (done) this.drafts.delete(edit.key);
     this.drafts.forEach((pending) => {
       if (pending === draft) return;
       const ownEdit = pending.revision === edit.request.revision
-        && pending.liveBlockSignature === edit.request.liveBlockSignature
-        ? { target: draft.target, property, value } : undefined;
+        && pending.liveBlockSignature === edit.request.liveBlockSignature ? own : undefined;
       this._rebase(pending, ownEdit);
     });
-    return true;
   }
 }
