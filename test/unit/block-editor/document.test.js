@@ -5,6 +5,42 @@ import {
 import { EditorSession } from '../../../tools/block-editor/fields.js';
 import { configureLibrary, loadBlockLibrary, resetBlockLibraryCache } from '../../../tools/block-editor/library.js';
 
+describe('block editor icons', () => {
+  it('reads DA icon spans as their :name: text and writes them back as text', async () => {
+    const tout = (icon, title) => `<div><p>${icon}</p><h6>${title}</h6><p>Body ${title}</p></div>`;
+    let live = `<main><div><div class="touts"><div>${tout('<span class="icon icon-video"></span>', 'One')}${tout('<span class="icon icon-shield"></span>', 'Two')}</div></div></div></main>`;
+    const sent = [];
+    const sendHTML = async (html, options) => {
+      sent.push(html);
+      live = `<main><div>${html}</div></main>`;
+      return { ok: true, html: live, selection: { blockIndex: options.expected.blockIndex }, editable: true };
+    };
+    let snapshot;
+    const actions = createDocumentActions({ project: { org: 'org', repo: 'site', path: '/page' }, capabilities: { sendHTMLReplace: 1 }, actions: { sendHTML } }, { onSnapshot: (next) => { snapshot = next; } });
+    actions.receiveLiveDocument({ html: live, selection: { blockIndex: 0 }, editable: true });
+    const [icon, title] = resolveModelFields(snapshot, {
+      id: 'touts',
+      ew: { version: 1 },
+      fields: [
+        { component: 'text', name: 'icon', label: 'Icon', ew: { selector: 'div:nth-child(1) > p:first-child' } },
+        { component: 'text', name: 'title', label: 'Title', ew: { selector: 'div:nth-child(1) > h6' } },
+      ],
+    });
+    expect(icon.error).to.not.be.ok;
+    expect(icon.value).to.equal(':video:');
+    const { documentId, revision, liveBlockSignature } = snapshot;
+    await actions.applyChanges({
+      documentId, revision, liveBlockSignature, changes: [{ type: 'setText', target: icon.target, value: ':repeat:' }],
+    });
+    actions.dispose();
+    expect(title.value).to.equal('One');
+    expect(sent).to.have.length(1);
+    expect(sent[0]).to.include('<p>:repeat:</p><h6>One</h6>');
+    expect(sent[0]).to.include('<p>:shield:</p><h6>Two</h6>');
+    expect(sent[0]).not.to.include('icon-');
+  });
+});
+
 describe('block editor live HTML replacement adapter', () => {
   const original = `<main><div><p>Keep outside content</p><div class="cards compact">
     <div><div><h3>Unique title</h3><p><a href="/old">Link label</a></p><ul><li>One</li><li>Two</li></ul><picture><img src="/media.png"></picture></div></div>
@@ -77,12 +113,13 @@ describe('block editor live HTML replacement adapter', () => {
     select();
     const fields = resolveModelFields(latest(), {
       id: 'cards',
+      ew: { version: 1 },
       fields: [
-        { component: 'text', name: 'img[alt]', label: 'Alt' },
-        { component: 'reference', name: 'img[src]', label: 'Image' },
-        { component: 'text', name: 'a[href]', label: 'Destination' },
-        { component: 'text', name: 'a', label: 'Link text' },
-        { component: 'textarea', name: ':scope > div:first-child h3', label: 'Title' },
+        { component: 'text', name: 'alt', label: 'Alt', ew: { selector: 'img[alt]' } },
+        { component: 'reference', name: 'image', label: 'Image', ew: { selector: 'img[src]' } },
+        { component: 'text', name: 'destination', label: 'Destination', ew: { selector: 'a[href]' } },
+        { component: 'text', name: 'link-text', label: 'Link text', ew: { selector: 'a' } },
+        { component: 'textarea', name: 'title', label: 'Title', ew: { selector: ':scope > div:first-child h3' } },
       ],
     });
     expect(fields.map((entry) => entry.label)).to.deep.equal(['Alt', 'Image', 'Destination', 'Link text', 'Title']);
@@ -102,7 +139,8 @@ describe('block editor live HTML replacement adapter', () => {
   it('uses the same model selectors for table sources and div sources, including blockquotes', () => {
     const model = {
       id: 'hero',
-      fields: [{ component: 'text', name: ':scope.hero.compact > div > div > blockquote > h1', label: 'Title' }],
+      ew: { version: 1 },
+      fields: [{ component: 'text', name: 'title', label: 'Title', ew: { selector: ':scope.hero.compact > div > div > blockquote > h1' } }],
     };
     for (const html of [
       '<div class="hero compact"><div><div><blockquote><h1>Title</h1></blockquote></div></div></div>',
@@ -120,17 +158,18 @@ describe('block editor live HTML replacement adapter', () => {
     select();
     const fields = resolveModelFields(latest(), {
       id: 'cards',
+      ew: { version: 1 },
       fields: [
-        { component: 'text', name: 'a', label: 'Valid' },
-        { component: 'text', name: 'h3', label: 'Ambiguous' },
-        { component: 'text', name: 'h1', label: 'Missing' },
-        { component: 'text', name: '???', label: 'Invalid' },
-        { component: 'text', name: 'img[src]', label: 'Wrong component' },
-        { component: 'richtext', name: 'p', label: 'Unsupported' },
-        { component: 'text', name: 'a[href]', label: 'Conditional', condition: {} },
-        { component: 'text', name: 'img[alt]', label: 'Alt 1' },
-        { component: 'text', name: 'img[alt]', label: 'Alt 2' },
-        { component: 'text', name: ':scope > div', label: 'Container' },
+        { component: 'text', name: 'valid', label: 'Valid', ew: { selector: 'a' } },
+        { component: 'text', name: 'ambiguous', label: 'Ambiguous', ew: { selector: 'h3' } },
+        { component: 'text', name: 'missing', label: 'Missing', ew: { selector: 'h1' } },
+        { component: 'text', name: 'invalid', label: 'Invalid', ew: { selector: '???' } },
+        { component: 'text', name: 'wrong-component', label: 'Wrong component', ew: { selector: 'img[src]' } },
+        { component: 'richtext', name: 'unsupported', label: 'Unsupported', ew: { selector: 'p' } },
+        { component: 'text', name: 'conditional', label: 'Conditional', ew: { selector: 'a[href]' }, condition: {} },
+        { component: 'text', name: 'alt-1', label: 'Alt 1', ew: { selector: 'img[alt]' } },
+        { component: 'text', name: 'alt-2', label: 'Alt 2', ew: { selector: 'img[alt]' } },
+        { component: 'text', name: 'container', label: 'Container', ew: { selector: ':scope > div' } },
       ],
     });
     expect(fields[0].readOnly).to.equal(false);
@@ -143,8 +182,60 @@ describe('block editor live HTML replacement adapter', () => {
     expect(fields[8].error).to.include('same content property');
   });
 
+  it('maps description, placeholder and ew.default to field settings and rejects non-scalar values', () => {
+    select();
+    const fields = resolveModelFields(latest(), {
+      id: 'cards',
+      ew: { version: 1 },
+      fields: [
+        {
+          component: 'text', name: 'cta', label: 'CTA', description: ' Shown under the field ', placeholder: 'Learn more', ew: { selector: 'a', default: 'Explore' },
+        },
+        { component: 'text', name: 'count', label: 'Count', ew: { selector: 'a[href]', default: 0 } },
+        { component: 'text', name: 'plain', label: 'Plain', ew: { selector: 'img[alt]' } },
+        { component: 'text', name: 'bad-default', label: 'Bad', ew: { selector: 'a', default: ['x'] } },
+        { component: 'text', name: 'bad-help', label: 'Bad help', description: 3, ew: { selector: 'a' } },
+      ],
+    });
+    expect(fields[0].schema).to.deep.equal({
+      label: 'CTA', type: '', help: 'Shown under the field', placeholder: 'Learn more', default: 'Explore',
+    });
+    expect(fields[0].readOnly).to.equal(false);
+    expect(fields[1].schema.default).to.equal('0');
+    expect(fields[2]).not.to.have.property('schema');
+    expect(fields[3].error).to.equal('Model ew.default must be text, a number or true/false.');
+    expect(fields[4].error).to.equal('Model description and placeholder must be text.');
+  });
+
+  it('binds by ew.selector and disables fields with invalid ids, duplicate ids or unknown ew settings', () => {
+    select();
+    const fields = resolveModelFields(latest(), {
+      id: 'cards',
+      ew: { version: 1 },
+      fields: [
+        { component: 'text', name: 'link_text', label: 'Valid', ew: { selector: 'a' } },
+        { component: 'text', name: 'a', label: 'Name is not a selector' },
+        { component: 'text', name: 'img[alt]', label: 'Selector as name', ew: { selector: 'img[alt]' } },
+        { component: 'text', name: 'a_b_c', label: 'Two underscores', ew: { selector: 'img[alt]' } },
+        { component: 'text', name: 'dup', label: 'Dup 1', ew: { selector: 'img[alt]' } },
+        { component: 'text', name: 'dup', label: 'Dup 2', ew: { selector: 'a[href]' } },
+        { component: 'text', name: 'extra', label: 'Unknown ew', ew: { selector: 'a[href]', future: true } },
+        { component: 'text', name: 'array-ew', label: 'Array ew', ew: [] },
+      ],
+    });
+    expect(fields[0]).to.include({ readOnly: false, error: '', name: 'link_text', property: 'value' });
+    expect(fields[1].error).to.equal('Model fields need an ew.selector.');
+    expect(fields[2].error).to.include('Model field names must start with a letter');
+    expect(fields[3].error).to.include('at most one underscore');
+    expect(fields[4].error).to.equal('Model field names must be unique: dup');
+    expect(fields[5].error).to.equal('Model field names must be unique: dup');
+    expect(fields[6].error).to.equal('Unsupported model settings: ew.future.');
+    expect(fields[7].error).to.equal('Unsupported model settings: ew.');
+    expect(fields.slice(1).every((entry) => entry.readOnly && !entry.target)).to.equal(true);
+  });
+
   it('re-resolves source selectors on updates and retains existing mixed-content protection', () => {
-    const model = { id: 'hero', fields: [{ component: 'text', name: 'h1', label: 'Title' }] };
+    const model = { id: 'hero', ew: { version: 1 }, fields: [{ component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' } }] };
     select(0, '<main><div><div class="hero"><div><div><h1>Title</h1></div></div></div></div></main>');
     expect(resolveModelFields(latest(), model)[0].value).to.equal('Title');
     select(0, latest().html.replace('<h1>Title</h1>', '<h1>Some <em>rich</em> text</h1>'));
@@ -156,9 +247,10 @@ describe('block editor live HTML replacement adapter', () => {
   it('scopes configured multi-item model selectors to each source row in divs and tables', () => {
     const model = {
       id: 'cards',
+      ew: { version: 1 },
       fields: [
-        { component: 'text', name: ':scope > div > h3', label: 'Title' },
-        { component: 'text', name: 'img[alt]', label: 'Alt' },
+        { component: 'text', name: 'title', label: 'Title', ew: { selector: ':scope > div > h3' } },
+        { component: 'text', name: 'alt', label: 'Alt', ew: { selector: 'img[alt]' } },
       ],
     };
     for (const html of [
@@ -179,7 +271,7 @@ describe('block editor live HTML replacement adapter', () => {
   });
 
   it('isolates ambiguous model fields to their item and keeps block-scoped matching without multi config', () => {
-    const model = { id: 'cards', fields: [{ component: 'text', name: 'h3', label: 'Title' }] };
+    const model = { id: 'cards', ew: { version: 1 }, fields: [{ component: 'text', name: 'title', label: 'Title', ew: { selector: 'h3' } }] };
     select(0, '<main><div><div class="cards"><div><div><h3>First</h3><h3>Extra</h3></div></div><div><div><h3>Second</h3></div></div></div></div></main>');
     const fields = resolveModelFields(latest(), model, { multi: true });
     expect(fields[0].error).to.include('found 2');
