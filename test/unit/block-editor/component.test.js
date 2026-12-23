@@ -2458,13 +2458,13 @@ describe('block editor sidebar workflow', () => {
       expect(element._fields.map((entry) => entry.label)).to.include('Title');
     });
 
-    it('keeps the variant picker in model mode', async () => {
+    it('shows no library variant picker in model mode; variants come from classes fields', async () => {
       index = { data: [{ name: 'Hero', path: `${window.location.origin}/fixture/model-cards.html` }] };
       template = '<main><div><div class="hero left"><div><div><h1>Template</h1></div></div></div></div></main>';
       await selectHero();
       expect(element._config.model.id).to.equal('hero');
-      expect(element._variantOptions).to.deep.equal([{ value: 'left', label: 'left' }]);
-      expect(JSON.stringify(element._renderVariantPicker())).to.include('Block variant');
+      expect(element._variantOptions).to.deep.equal([]);
+      expect(element._renderVariantPicker()).to.equal(nothing);
     });
 
     it('does not save a draft after its selector stops identifying the field', async () => {
@@ -4067,21 +4067,6 @@ describe('block editor sidebar workflow', () => {
         await toggle(false, entry, null);
         await toggle(false, { ...entry, token: 'edge' });
         expect(writes()).to.deep.equal(['zeta, dark, full-bleed', 'zeta, dark']);
-      });
-
-      it('lets the legacy picker ignore and keep a switch token that no option owns', async () => {
-        modelFields = [switchField('classes_full-bleed', 'Full bleed')];
-        templates = `${heroExample('hero')}${heroExample('hero dark')}${heroExample('hero glow top')}`;
-        await load('Hero (dark, full bleed)');
-        expect(view().querySelector('[aria-label="Block variant"]').getAttribute('.value')).to.equal('dark');
-        await element._onVariantChange({ currentTarget: { focus() {} }, detail: { value: 'glow, top' } });
-        await element._onVariantChange({ currentTarget: { focus() {} }, detail: { value: '' } });
-        modelFields = [switchField('classes_top', 'Top')];
-        resetBlockModelCache();
-        await load('Hero (dark, top)');
-        expect(view().querySelector('[aria-label="Block variant"]').getAttribute('.labelOverride')).to.equal('dark, top');
-        await element._onVariantChange({ currentTarget: { focus() {} }, detail: { value: 'dark' } });
-        expect(writes()).to.deep.equal(['glow, top, full bleed', 'full bleed', 'dark']);
       });
     });
 
