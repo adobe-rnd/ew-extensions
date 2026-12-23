@@ -7,6 +7,7 @@ import { tokenKeys } from './schema.js';
 
 const libraries = new Map();
 const settingsFiles = new Map();
+const stylesheets = new Map();
 const descriptions = new WeakMap();
 let dependencies;
 
@@ -133,6 +134,26 @@ export function loadSiteSettings(href) {
   return json;
 }
 
+async function fetchStylesheet(href) {
+  const response = await fetchLibraryResource(href);
+  if (!response.ok) throw new Error(`Unable to fetch ${href}: ${response.status}`);
+  // The base keeps url() references relative to the stylesheet rather than to the editor.
+  return new CSSStyleSheet({ baseURL: href }).replace(await response.text());
+}
+
+/**
+ * A stylesheet fetched like the library itself, so DA content gets authentication. Each href loads once,
+ * and a failure is kept too, until the library cache resets.
+ */
+export function loadStylesheet(href) {
+  if (stylesheets.has(href)) return stylesheets.get(href);
+  const sheet = fetchStylesheet(href);
+  // A caller may stop listening before it settles; the failure still reaches every caller that awaits it.
+  sheet.catch(() => {});
+  stylesheets.set(href, sheet);
+  return sheet;
+}
+
 async function getBlockVariants(path) {
   const hosted = ['hlx.page', 'hlx.live', 'aem.page', 'aem.live'].some((suffix) => {
     try { return new URL(path).hostname.endsWith(suffix); } catch { return false; }
@@ -141,6 +162,8 @@ async function getBlockVariants(path) {
   if (!response.ok) throw new Error(`Unable to load block template ${path}: ${response.status}`);
   return parseVariants(await response.text(), path);
 }
+
+const emptyLibrary = () => ({ ext: null, blocks: [], options: [], editor: [] });
 
 async function load(org, site) {
   let sources;
@@ -152,7 +175,7 @@ async function load(org, site) {
     const rows = configs.flatMap((config) => config?.library?.data || []);
     const row = rows.find((entry) => entry.title?.trim().toLowerCase() === 'blocks'
       && (!entry.ref || entry.ref === 'main' || libraryConfig.ref === 'local' || entry.ref === libraryConfig.ref));
-    if (!row) return { ext: null, blocks: [], options: [], editor: [] };
+    if (!row) return emptyLibrary();
     sources = (row.path || '').split(',').map((path) => {
       const value = path.trim();
       if (!value.startsWith('/')) return value;
@@ -185,7 +208,7 @@ async function load(org, site) {
 }
 
 export function loadBlockLibrary(org, site) {
-  if (!org || !site) return Promise.resolve({ ext: null, blocks: [], options: [], editor: [] });
+  if (!org || !site) return Promise.resolve(emptyLibrary());
   const key = `${org}/${site}`;
   if (!libraries.has(key)) {
     libraries.set(key, load(org, site).catch((error) => { libraries.delete(key); throw error; }));
@@ -199,6 +222,7 @@ export const isMultiBlock = async (org, site, name) => (
 export const resetBlockLibraryCache = () => {
   libraries.clear();
   settingsFiles.clear();
+  stylesheets.clear();
 };
 export const resetBlockOptionsCache = resetBlockLibraryCache;
 

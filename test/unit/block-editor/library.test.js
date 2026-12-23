@@ -1,8 +1,8 @@
 import { expect } from '@esm-bundle/chai';
 import {
   parseVariants, getBlockTableHtml, getBlockFieldTemplate, getBlockVariantOptions,
-  getBlockVariantChoices, configureLibrary, loadBlockLibrary, loadSiteSettings, resetBlockLibraryCache,
-  siteSettingsUrl, getMultiBlockTemplateRow,
+  getBlockVariantChoices, configureLibrary, loadBlockLibrary, loadSiteSettings, loadStylesheet,
+  resetBlockLibraryCache, siteSettingsUrl, getMultiBlockTemplateRow,
 } from '../../../tools/block-editor/library.js';
 import {
   getConfig, validateBase, isLocalHost, setAdminEnvironment, ADMIN_URLS,
@@ -90,6 +90,58 @@ describe('block editor library authentication', () => {
 
     await loadBlockLibrary('org', 'site');
     expect(requests).to.deep.equal(sources);
+  });
+});
+
+describe('block editor library stylesheets', () => {
+  let originalFetch;
+
+  beforeEach(() => {
+    originalFetch = window.fetch;
+    resetBlockLibraryCache();
+  });
+  afterEach(() => {
+    window.fetch = originalFetch;
+    configureLibrary(undefined);
+    resetBlockLibraryCache();
+  });
+
+  [
+    [loadStylesheet, 'styles/preview.css', 'p { color: red; }', 401, (sheet) => sheet.cssRules[0].cssText],
+  ].forEach(([load, path, body, failStatus, read]) => {
+    it(`${load.name} fetches once per URL, with DA authentication on DA content, and keeps a failure until reset`, async () => {
+      const href = `https://content.da.live/org/site/${path}`;
+      const calls = [];
+      let status = failStatus;
+      configureLibrary({
+        daFetch: async (url, options) => {
+          calls.push([url, options]);
+          return new Response(body, { status });
+        },
+      });
+      const failure = async () => load(href).then(() => '', (error) => error.message);
+      expect(await failure()).to.equal(`Unable to fetch ${href}: ${failStatus}`);
+      status = 200;
+      expect(await failure()).to.equal(`Unable to fetch ${href}: ${failStatus}`);
+      resetBlockLibraryCache();
+      const [first, second] = await Promise.all([load(href), load(href)]);
+      expect([first === second, read(first)]).to.deep.equal([true, body]);
+      expect(calls).to.deep.equal([[href, { noRedirect: true }], [href, { noRedirect: true }]]);
+    });
+  });
+
+  it('leaves no unhandled rejection when nobody waits for a failed stylesheet', async () => {
+    const unhandled = [];
+    const record = (event) => { unhandled.push(event.reason); event.preventDefault(); };
+    window.addEventListener('unhandledrejection', record);
+    configureLibrary({ daFetch: async () => new Response('', { status: 500 }) });
+    try {
+      loadStylesheet('https://content.da.live/org/site/styles/unwatched.css');
+      await new Promise((resolve) => { setTimeout(resolve, 50); });
+      expect(unhandled).to.deep.equal([]);
+    } finally {
+      window.removeEventListener('unhandledrejection', record);
+    }
   });
 });
 
