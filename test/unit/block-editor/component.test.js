@@ -24,6 +24,84 @@ const renderNow = (element) => { element.willUpdate(); return element.render(); 
 const ALT_MISSING = 'Add alt text or mark the image decorative.';
 const ALT_CHECK = 'Check alt text for the new image';
 
+// Field sections. Values bound to `name=` in document order, which is also the mounted DOM order.
+const boundAll = (value, name, found = []) => {
+  if (Array.isArray(value)) value.forEach((entry) => boundAll(entry, name, found));
+  else if (value?.strings) {
+    value.values.forEach((entry, index) => {
+      if (value.strings[index].endsWith(`${name}=`)) found.push(entry);
+      else boundAll(entry, name, found);
+    });
+  }
+  return found;
+};
+const sectionsOf = (host) => [...host.shadowRoot.querySelectorAll('.ew-block-field-section')];
+const summaryOf = (section) => section.querySelector(':scope > summary').textContent.trim();
+// The stub installs no listeners: install each disclosure's bound @toggle handler and, like Lit, swap it on reuse.
+const toggleHandlers = new WeakMap();
+const bindSections = (host, template) => {
+  const handlers = boundAll(template, '@toggle');
+  const nodes = sectionsOf(host);
+  expect(handlers, 'one @toggle handler per section').to.have.length(nodes.length);
+  nodes.forEach((node, index) => {
+    if (!toggleHandlers.has(node)) {
+      node.addEventListener('toggle', (event) => toggleHandlers.get(node).call(host, event));
+    }
+    toggleHandlers.set(node, handlers[index]);
+  });
+};
+// Property bindings (`.name=`) of each <ew-rich-text> in document order, as Lit would assign them.
+const editorBindings = (value, found = []) => {
+  if (Array.isArray(value)) value.forEach((entry) => editorBindings(entry, found));
+  else if (value?.strings) {
+    let markup = '';
+    let current;
+    value.strings.forEach((text, index) => {
+      markup += text;
+      if (index >= value.values.length) return;
+      const open = markup.lastIndexOf('<ew-rich-text');
+      const property = text.match(/\.([\w-]+)=$/)?.[1];
+      if (open >= 0 && !markup.slice(open).includes('>') && property) {
+        if (current?.open !== open) { current = { open, props: {} }; found.push(current.props); }
+        current.props[property] = value.values[index];
+      } else editorBindings(value.values[index], found);
+    });
+  }
+  return found;
+};
+// A Lit update that creates new nodes: willUpdate sees the old DOM, then the commit, then updated.
+const mountSidebar = (host) => {
+  host.willUpdate(new Map());
+  const template = host.render();
+  host.shadowRoot.replaceChildren(...document.importNode(renderDom(template).body, true).childNodes);
+  const editors = [...host.shadowRoot.querySelectorAll('ew-rich-text')];
+  const props = editorBindings(template);
+  expect(props, 'one property binding set per editor').to.have.length(editors.length);
+  editors.forEach((editor, index) => Object.assign(editor, props[index]));
+  bindSections(host, template);
+  host.updated(new Map());
+};
+// A Lit update that reuses the mounted disclosures: only the incoming key and listener are committed.
+const patchSidebar = (host, change = () => {}) => {
+  change();
+  host.willUpdate(new Map());
+  const template = host.render();
+  const incoming = [...renderDom(template).querySelectorAll('.ew-block-field-section')];
+  const nodes = sectionsOf(host);
+  expect(nodes.map(summaryOf), 'same disclosures').to.deep.equal(incoming.map(summaryOf));
+  nodes.forEach((node, index) => { node.dataset.sectionKey = incoming[index].dataset.sectionKey; });
+  bindSections(host, template);
+  host.updated(new Map());
+};
+const toggled = (node) => new Promise((resolve) => { node.addEventListener('toggle', resolve, { once: true }); });
+// Native activation; resolves after the component's own toggle listener has run.
+const activate = (section) => {
+  expect(section, 'a rendered .ew-block-field-section').to.be.instanceOf(HTMLDetailsElement);
+  const done = toggled(section);
+  section.querySelector(':scope > summary').click();
+  return done;
+};
+
 describe('block editor sidebar workflow', () => {
   let Component;
   let sdk;
@@ -1693,6 +1771,39 @@ describe('block editor sidebar workflow', () => {
       expect(checks()).to.deep.equal(['Alt 2']);
     });
 
+    it('renders model containers as groups or collapsible sections and tabs as collapsible sections', async () => {
+      response = () => Response.json([{
+        ...model[0],
+        fields: [
+          {
+            component: 'container', name: 'text', label: 'Text', description: 'Headline copy', fields: [
+              { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' } },
+            ],
+          },
+          { component: 'tab', label: 'Media' },
+          { component: 'reference', name: 'image', label: 'Image', ew: { selector: 'img[src]' } },
+          {
+            component: 'container', name: 'access', label: 'Accessibility', collapsible: true, fields: [
+              { component: 'text', name: 'alt', label: 'Alt', ew: { selector: 'img[alt]' } },
+            ],
+          },
+        ],
+      }]);
+      await selectHero();
+      const { fields, configured } = element._projectFields();
+      const dom = renderDom(element._renderFieldList(fields, configured));
+      const group = dom.querySelector('fieldset.ew-block-field-container');
+      expect(group.querySelector(':scope > legend').textContent).to.equal('Text');
+      expect(group.querySelector(':scope > .ew-block-field-help').textContent).to.equal('Headline copy');
+      expect(group.querySelector(':scope > .ew-block-field label').textContent).to.contain('Title');
+      const sections = [...dom.querySelectorAll('details.ew-block-field-section')];
+      expect(sections.map((section) => section.querySelector(':scope > summary').textContent.trim()))
+        .to.deep.equal(['Media', 'Accessibility']);
+      expect(sections.map((section) => JSON.parse(section.dataset.sectionKey).at(-1))).to.deep.equal(['tab-1', 'access']);
+      expect(sections[0].querySelectorAll(':scope > .ew-block-field')).to.have.length(1);
+      expect(sections[1].querySelector('[role="group"] input[type="checkbox"]')).to.not.equal(null);
+    });
+
     it('offers Add for a missing optional field and sends its plan against the selected block', async () => {
       response = () => Response.json([{
         ...model[0],
@@ -2404,10 +2515,10 @@ describe('block editor sidebar workflow', () => {
       // Settings and choices come from a model; rendering only reads `schema`, `values` and `optionDisplay`.
       const settings = new Map(schema);
       const decorate = (current) => {
-        const { options, ...rest } = settings.get(current.label.toLowerCase()) ?? {};
+        const { options, section, ...rest } = settings.get(current.label.toLowerCase()) ?? {};
         const withList = (entry) => (entry.type === 'text' && lists[options] ? { ...entry, ...lists[options] } : entry);
         return settings.has(current.label.toLowerCase()) ? {
-          ...withList(current), items: current.items?.map(withList), schema: rest,
+          ...withList(current), items: current.items?.map(withList), schema: rest, ...(section && { section }),
         } : current;
       };
       const base = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), '_fields').get;
@@ -2757,6 +2868,324 @@ describe('block editor sidebar workflow', () => {
         await element._focusValidationIssue(issue);
         expect(element.shadowRoot.activeElement?.id).to.equal(id);
       });
+    });
+
+    describe('field sections', () => {
+      // A section as a model container or tab gives it to its fields.
+      const sec = (label, id = label.toLowerCase()) => ({ id, label, description: '', collapsible: true });
+      const content = sec('Content');
+      // Hides fields as a model condition would, so sections can be checked with hidden members.
+      const hideWhile = (isHidden) => {
+        element._projectFields = () => ({
+          fields: element._fields.map((current) => (isHidden(current) ? { ...current, hidden: true } : current)),
+          controllers: new Set(),
+          configured: true,
+        });
+      };
+      // Top-level entries: a field label, or [summary, member labels] for a section.
+      const layout = (root) => [...root.children].flatMap((node) => {
+        if (node.matches('.ew-block-field-section')) {
+          return [[summaryOf(node), [...node.querySelectorAll('[data-field]')].map((child) => child.dataset.field)]];
+        }
+        return node.matches('[data-field]') ? [node.dataset.field] : [];
+      });
+      const fieldList = () => renderDom(element._renderFields()).body;
+      const showItems = (rows, schema, expanded = rows.map((_, index) => index)) => {
+        sdk.callback({
+          ...snapshot(2),
+          blocks: [{
+            ...block,
+            rows: rows.map((specs, rowIndex) => ({
+              cells: [{
+                fields: specs.map(({ label, items, ...spec }, fieldIndex) => {
+                  const target = { ...fieldTarget, rowIndex, fieldIndex };
+                  return {
+                    type: 'text', value: '', readOnly: false, ...spec, target,
+                    ...(items && {
+                      items: items.map((item, itemIndex) => ({ ...field, ...item, target: { ...target, itemIndex } })),
+                    }),
+                  };
+                }),
+              }],
+            })),
+          }],
+        });
+        element._isMulti = true;
+        element._fieldDefinitions = rows[0].map(({ label, type = 'text' }, fieldIndex) => ({
+          key: `definition-${fieldIndex}`, label, rowIndex: 0, cellIndex: 0, fieldIndex, type, multi: true,
+          rowCount: 1, cellCount: 1, fieldCount: rows[0].length,
+        }));
+        element._blockOptions = processBlockOptions([]);
+        const settings = new Map(schema);
+        const base = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), '_fields').get;
+        Object.defineProperty(element, '_fields', {
+          configurable: true,
+          get: () => base.call(element).map((current) => {
+            if (!settings.has(current.label.toLowerCase())) return current;
+            const { section, ...rest } = settings.get(current.label.toLowerCase());
+            return { ...current, schema: rest, ...(section && { section }) };
+          }),
+        });
+        element._expandedItems = new Set(expanded);
+      };
+      const useUpdates = () => Object.defineProperty(element, 'updateComplete', {
+        configurable: true, get: () => Promise.resolve().then(() => mountSidebar(element)),
+      });
+      const opened = () => sectionsOf(element).map((node) => node.open);
+
+      it('groups fields into open native disclosures at their first field, keeping metadata order', () => {
+        const payload = '<img src=x onerror=alert(1)>';
+        show(['Eyebrow', 'Note', 'Title', 'Alt', 'Footer', 'Body'].map((label) => ({ label })), [
+          entry('Eyebrow', { section: sec('Main Content', 'main') }), entry('Title', { section: sec('Main Content', 'main') }),
+          entry('Alt', { section: sec(payload, 'alt') }), entry('Body', { section: sec('Main Content', 'main') }),
+        ]);
+        const root = fieldList();
+        expect(layout(root)).to.deep.equal([['Main Content', ['Eyebrow', 'Title', 'Body']], 'Note', [payload, ['Alt']], 'Footer']);
+        const sections = [...root.querySelectorAll('.ew-block-field-section')];
+        expect(sections.map((node) => [node.localName, node.hasAttribute('open'), node.hasAttribute('name'),
+          node.firstElementChild.localName])).to.deep.equal([['details', true, false, 'summary'], ['details', true, false, 'summary']]);
+        expect(root.querySelector('img, summary [data-field]')).to.equal(null);
+        expect(new Set(sections.map((node) => node.dataset.sectionKey)).size).to.equal(2);
+      });
+
+      it('renders sections in browsers without native Map.groupBy (pre-Safari 17.4)', () => {
+        const native = Object.getOwnPropertyDescriptor(Map, 'groupBy');
+        delete Map.groupBy;
+        try {
+          show(['Title', 'Note', 'Body'].map((label) => ({ label })), [
+            entry('Title', { section: content }), entry('Body', { section: content })]);
+          expect(layout(fieldList())).to.deep.equal([['Content', ['Title', 'Body']], 'Note']);
+        } finally {
+          if (native) Object.defineProperty(Map, 'groupBy', native);
+        }
+      });
+
+      it('anchors and names a section by its first member while hidden, and omits a section whose fields are all hidden', () => {
+        show(['Type', 'Details', 'Note', 'More', 'Expert'].map((label) => ({ label, value: '' })), [
+          entry('Details', { section: sec('Extra Info') }),
+          entry('More', { section: sec('Extra Info') }),
+          entry('Expert', { section: sec('Advanced') }),
+        ]);
+        let custom = false;
+        hideWhile((current) => !custom && ['Details', 'Expert'].includes(current.label));
+        expect(layout(fieldList())).to.deep.equal(['Type', ['Extra Info', ['More']], 'Note']);
+        custom = true;
+        expect(layout(fieldList())).to.deep.equal(['Type', ['Extra Info', ['Details', 'More']], 'Note', ['Advanced', ['Expert']]]);
+      });
+
+      it('groups each expanded repeating item separately and renders nothing for a collapsed one', () => {
+        showItems([0, 1, 2].map(() => [{ label: 'Title' }, { label: 'Note' }, { label: 'Body' }]), [
+          entry('Title', { section: content }), entry('Body', { section: content })], [0, 2]);
+        const doc = renderDom(element._renderItems());
+        const item = (index) => doc.getElementById(`ew-block-item-fields-${index}`);
+        expect([0, 2].map((index) => layout(item(index)))).to.deep.equal([0, 2].map(() => [['Content', ['Title', 'Body']], 'Note']));
+        expect(item(1)).to.equal(null);
+        expect([...doc.querySelectorAll('.ew-block-field-section')].map((node) => node.hasAttribute('open')))
+          .to.deep.equal([true, true]);
+      });
+
+      it('renders the legacy flat list, hidden slots included, when no section is configured', () => {
+        show([{ label: 'Type', value: 'std' }, { label: 'Details' }, { label: 'Note' }], [entry('Details', { help: 'Help' })]);
+        hideWhile((current) => current.label === 'Details');
+        const { fields, configured } = element._projectFields();
+        const list = element._renderFieldList(fields, configured);
+        expect(list).to.be.an('array').with.length(3);
+        expect(list[1]).to.equal(nothing);
+        expect(list.map((rendered) => toHtml(rendered)))
+          .to.deep.equal(fields.map((current) => toHtml(element._renderField(current, configured))));
+        expect([layout(fieldList()), fieldList().querySelector('details')]).to.deep.equal([['Type', 'Note'], null]);
+        showItems([[{ label: 'Title' }, { label: 'Note' }]], []);
+        const items = renderDom(element._renderItems());
+        expect([layout(items.getElementById('ew-block-item-fields-0')), items.querySelector('details')])
+          .to.deep.equal([['Title', 'Note'], null]);
+      });
+
+      describe('open state', () => {
+        it('remembers a close per block and section across an immediate switch, in memory only', async () => {
+          const specs = [{ label: 'Title' }, { label: 'Body' }];
+          const schema = [entry('Title', { section: content }), entry('Body', { section: sec('Media') })];
+          show(specs, schema);
+          const stored = [localStorage.length, sessionStorage.length];
+          mountSidebar(element);
+          const [section, media] = sectionsOf(element);
+          expect(section, 'a rendered .ew-block-field-section').to.be.instanceOf(HTMLDetailsElement);
+          expect(media, 'a second .ew-block-field-section').to.be.instanceOf(HTMLDetailsElement);
+          const cards = section.dataset.sectionKey;
+          const cardsMedia = media.dataset.sectionKey;
+          expect([section.open, media.open]).to.deep.equal([true, true]);
+          const closing = activate(section);
+          expect([section.open, media.open], 'only the activated section closes').to.deep.equal([false, true]);
+          patchSidebar(element, () => { element._name = 'Hero'; });
+          expect([sectionsOf(element)[0] === section, section.dataset.sectionKey === cards, section.open, media.open])
+            .to.deep.equal([true, false, true, true]);
+          await closing;
+          expect([section.open, media.open], 'the late close event does not apply to the new block')
+            .to.deep.equal([true, true]);
+          const reclosing = toggled(section);
+          patchSidebar(element, () => { element._name = 'Cards'; });
+          expect([section.dataset.sectionKey, media.dataset.sectionKey, section.open, media.open])
+            .to.deep.equal([cards, cardsMedia, false, true]);
+          await reclosing;
+          expect([section.open, media.open]).to.deep.equal([false, true]);
+          await activate(media);
+          expect([section.open, media.open], 'the other section closes independently').to.deep.equal([false, false]);
+          await activate(section);
+          expect([section.open, media.open], 'reopening one leaves the other closed').to.deep.equal([true, false]);
+          mountSidebar(element);
+          const [fresh, freshMedia] = sectionsOf(element);
+          expect([fresh === section, fresh.open, freshMedia.open], 'new disclosures for the same block')
+            .to.deep.equal([false, true, false]);
+          await toggled(freshMedia);
+          expect([fresh.open, freshMedia.open]).to.deep.equal([true, false]);
+          expect([localStorage.length, sessionStorage.length]).to.deep.equal(stored);
+
+          element.remove();
+          element = new Component();
+          element.attachShadow({ mode: 'open' });
+          document.body.append(element);
+          await flush();
+          element._actions = sdk.actions;
+          element._hashState = {};
+          show(specs, schema);
+          mountSidebar(element);
+          const other = sectionsOf(element);
+          expect([other.map((node) => node.dataset.sectionKey), other.map((node) => node.open)],
+            'a new editor instance starts with every section open').to.deep.equal([[cards, cardsMedia], [true, true]]);
+        });
+
+        it('keeps a close through an unrelated update before its toggle event, and through removal and return', async () => {
+          show([{ label: 'Type', value: 'on' }, { label: 'Title' }], [entry('Title', { section: content })]);
+          let removed = false;
+          hideWhile((current) => removed && current.label === 'Title');
+          mountSidebar(element);
+          const [section] = sectionsOf(element);
+          const closing = activate(section);
+          patchSidebar(element, () => {
+            const next = structuredClone(element._session.snapshot);
+            next.revision += 1;
+            sdk.callback(next);
+          });
+          expect(section.open).to.equal(false);
+          await closing;
+          patchSidebar(element);
+          expect(section.open).to.equal(false);
+          removed = true;
+          mountSidebar(element);
+          expect(sectionsOf(element)).to.deep.equal([]);
+          removed = false;
+          mountSidebar(element);
+          const [returned] = sectionsOf(element);
+          expect(returned.open).to.equal(false);
+          await toggled(returned);
+        });
+
+        it('keeps sibling items in step without one sibling undoing the other', async () => {
+          showItems([[{ label: 'Title' }], [{ label: 'Title' }]], [entry('Title', { section: content })]);
+          mountSidebar(element);
+          const [first, second] = sectionsOf(element);
+          expect(opened()).to.deep.equal([true, true]);
+          const events = [activate(first), toggled(second)];
+          patchSidebar(element);
+          expect(opened(), 'an update before the toggle event').to.deep.equal([false, false]);
+          await Promise.all(events);
+          expect(opened()).to.deep.equal([false, false]);
+          const syncing = toggled(first);
+          await activate(second);
+          expect(opened(), 'the toggle event alone updates the sibling').to.deep.equal([true, true]);
+          await syncing;
+          expect(opened()).to.deep.equal([true, true]);
+        });
+
+        it('shares state across reordered equivalent variant tokens and keeps distinct variants apart', async () => {
+          show([{ label: 'Title' }], [entry('Title', { section: content })]);
+          element._variant = 'dark, wide';
+          mountSidebar(element);
+          const [section] = sectionsOf(element);
+          await activate(section);
+          patchSidebar(element, () => { element._variant = 'Wide,  DARK'; });
+          expect(section.open, 'equivalent tokens').to.equal(false);
+          let settled = toggled(section);
+          patchSidebar(element, () => { element._variant = 'dark'; });
+          expect(section.open, 'a different variant').to.equal(true);
+          await settled;
+          settled = toggled(section);
+          patchSidebar(element, () => { element._variant = 'wide, dark'; });
+          expect(section.open).to.equal(false);
+          await settled;
+        });
+      });
+
+      describe('validation focus', () => {
+        // Records each control's section state on entry to its native focus() call, so the order
+        // holds whether or not the page has window focus (a background page fires no focusin).
+        const { focus } = HTMLElement.prototype;
+        afterEach(() => { HTMLElement.prototype.focus = focus; });
+        const focusLog = () => {
+          const seen = [];
+          HTMLElement.prototype.focus = new Proxy(focus, {
+            apply: (original, target, args) => {
+              if (target.getRootNode() === element.shadowRoot) {
+                seen.push([target.id, target.closest('.ew-block-field-section')?.open]);
+              }
+              return Reflect.apply(original, target, args);
+            },
+          });
+          return seen;
+        };
+
+        it('opens a collapsed section before focusing its control from the summary', async () => {
+          show([{ label: 'Title' }, { label: 'Note' }], [entry('Title', { section: content, required: true })]);
+          useUpdates();
+          mountSidebar(element);
+          await activate(sectionsOf(element)[0]);
+          expect(opened()).to.deep.equal([false]);
+          const [issue] = element._readValidation().issues;
+          const id = `ew-block-field-${issue.key}`;
+          const seen = focusLog();
+          await element._focusValidationIssue(issue);
+          expect(element.shadowRoot.activeElement).to.equal(element.shadowRoot.getElementById(id));
+          expect(seen).to.deep.equal([[id, true]]);
+          mountSidebar(element);
+          expect(opened(), 'still open after another update').to.deep.equal([true]);
+        });
+
+        it('opens the section in a collapsed repeating item and around a list item before focusing them', async () => {
+          showItems([
+            [{ label: 'Title', value: 'Hi' }, { label: 'Links', type: 'list', items: [{ value: 'ok' }, { value: 'long' }] }],
+            [{ label: 'Title', value: '' }, { label: 'Links', type: 'list', items: [{ value: 'ok' }] }],
+          ], [entry('Title', { section: content, required: true }), entry('Links', { section: content, max: '3' })], [0]);
+          useUpdates();
+          mountSidebar(element);
+          await activate(sectionsOf(element)[0]);
+          const title = element._readValidation().issues.find((issue) => issue.field === 'Title');
+          const link = element._readValidation().issues.find((issue) => issue.listItemIndex === 1);
+          expect([title.itemIndex, link.itemIndex]).to.deep.equal([1, 0]);
+          const seen = focusLog();
+          await element._focusValidationIssue(title);
+          expect(element.shadowRoot.activeElement?.id).to.equal(`ew-block-field-${title.key}`);
+          await activate(sectionsOf(element)[1]);
+          expect(opened()).to.deep.equal([false, false]);
+          await element._focusValidationIssue(link);
+          expect(element.shadowRoot.activeElement?.id).to.equal(`ew-block-field-${link.key}`);
+          expect(seen).to.deep.equal([[`ew-block-field-${title.key}`, true], [`ew-block-field-${link.key}`, true]]);
+        });
+
+        it('neither opens the section nor focuses a control the existing guards refuse', async () => {
+          show([{ label: 'Title' }], [entry('Title', { section: content, required: true })]);
+          useUpdates();
+          mountSidebar(element);
+          await activate(sectionsOf(element)[0]);
+          element._documentBusy = true;
+          const [issue] = element._readValidation().issues;
+          await element._focusValidationIssue(issue);
+          expect(element.shadowRoot.getElementById(`ew-block-field-${issue.key}`)).to.not.equal(null);
+          expect([element.shadowRoot.activeElement, opened()]).to.deep.equal([null, [false]]);
+          element._documentBusy = false;
+          mountSidebar(element);
+          expect(opened()).to.deep.equal([false]);
+        });
+      });
+
     });
   });
 
@@ -3180,6 +3609,45 @@ describe('block editor sidebar workflow', () => {
         expect(writes[0].request.changes[0].value).to.equal(typed);
         element._discardRich(richKey);
         expect(draft()).to.equal(undefined);
+      });
+
+      it('keeps the mounted editor and its unsaved draft while its section is collapsed and reopened', async () => {
+        element._model = {
+          ...richModel, fields: [{ component: 'container', name: 'text', label: 'Text', collapsible: true, fields: richModel.fields }],
+        };
+        element._richChange(richKey, typed);
+        const saved = draft();
+        mountSidebar(element);
+        const [section] = sectionsOf(element);
+        expect(section, 'a rendered .ew-block-field-section').to.be.instanceOf(HTMLDetailsElement);
+        const editor = section.querySelector('ew-rich-text');
+        expect(editor?.isConnected).to.equal(true);
+        const richTarget = element._richTarget;
+        expect([editor.value, editor.config?.target], 'mounted with the unsaved draft')
+          .to.deep.equal([typed, `${richTarget}:${richKey}`]);
+        let updates = 0;
+        element.requestUpdate = () => { updates += 1; };
+        let destroyed = 0;
+        const destroy = editor._destroy;
+        editor._destroy = function countDestroy() { destroyed += 1; return destroy.call(this); };
+        await activate(section);
+        expect([section.open, section.contains(editor), editor.isConnected, editor.value])
+          .to.deep.equal([false, true, true, typed]);
+        await activate(section);
+        expect([section.open, section.querySelector('ew-rich-text') === editor, editor.isConnected, destroyed])
+          .to.deep.equal([true, true, true, 0]);
+        expect(editor.value, 'reopened editor keeps the draft').to.equal(typed);
+        expect(draft()).to.equal(saved);
+        expect([draft().value, element._richTarget, updates, calls]).to.deep.equal([typed, richTarget, 0, []]);
+        expect([...control(element._fields[0]).querySelectorAll('button')]
+          .map((button) => [button.textContent, button.getAttribute('?disabled')]))
+          .to.deep.equal([['Save changes', 'false'], ['Discard changes', null]]);
+        await activate(section);
+        expect(section.open).to.equal(false);
+        const closed = element.render();
+        expect(renderDom(closed).querySelector('.ew-block-field-section ew-rich-text'), 'closed-state render')
+          .to.not.equal(null);
+        expect(editorBindings(closed).map((props) => props.value), 'closed-state editor value').to.deep.equal([typed]);
       });
 
       it('passes a clean live update to the editor without a write', async () => {
