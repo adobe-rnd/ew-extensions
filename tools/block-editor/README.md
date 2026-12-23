@@ -155,6 +155,12 @@ names, such as `["internal", "external"]`; a link's current type stays offered
 so it never changes on its own. A name the settings file does not list is
 reported in the field.
 
+A field whose `ew.selector` selects an image's `alt`, such as `img[alt]`, edits it with
+an Alt text box and a Decorative checkbox; Decorative writes an empty `alt`.
+An image field has no alt controls or missing-alt warning of its own, so add an
+alt field when the block needs one. On an alt field, Decorative satisfies
+`required`, and a `validation` rule's issues replace the missing-alt advice.
+
 Validation uses UE's keys. `required: true` flags
 an empty field. `validation.minLength` and `maxLength` (whole numbers) limit
 text length; on `number` fields, `validation.numberMin` and `numberMax` limit the
@@ -710,10 +716,40 @@ to another block updates the sidebar, and moving outside all blocks clears it.
 | Reorder repeating items | Drag an item by its header, or focus the item and press **Alt+ArrowUp** / **Alt+ArrowDown**. |
 | Edit lists | Change individual items, or use the list controls to add, delete, and reorder them. |
 | Replace an image | Click **Replace image** and choose a PNG, JPEG, GIF, or SVG file up to 20 MB. |
+| Edit image alt text | Type in **Alt text** below the image, then press **Enter** or move focus away to apply it. Check **Decorative** for an image that needs no description. |
 
 Image uploads are stored with a unique filename in the document's media folder,
-so replacing an image does not overwrite an asset used elsewhere. Existing alt
-text and enclosing links are preserved. AEM Assets browsing is not supported.
+so replacing an image does not overwrite an asset used elsewhere. Enclosing
+links are preserved. AEM Assets browsing is not supported.
+
+### Alt text
+
+Each editable image has an **Alt text** field and a **Decorative** checkbox;
+images the sidebar shows read-only have neither. Alt text is written exactly as
+typed; if the page stores it differently, for example with spaces collapsed, the
+field shows the stored text. Clearing the alt text, or editing it to only
+spaces, removes the `alt` attribute; moving focus through existing alt text of
+only spaces without changing it leaves it as is. Checking **Decorative** writes an empty `alt=""`, which tells screen
+readers to skip the image, and disables the text field; unchecking
+**Decorative** removes the alt attribute again. An image with no alt attribute,
+or alt text of only spaces, shows the warning "Add alt text or mark the image
+decorative."
+
+Replacing an image keeps its existing alt text and shows the warning "Check alt
+text for the new image" until you review it: apply new alt text, check or
+uncheck **Decorative**, or press **Enter** in the unchanged alt field to confirm
+the kept text. Typing, moving focus away without a change, a failed or
+discarded change, and edits to other fields do not clear it. If the same image
+appears more than once in the page, each copy shows the warning until it is
+reviewed. Moving, adding or removing a copy shows the warning again on every
+copy, even if the page later returns to its earlier arrangement, and another
+person changing a reviewed copy's alt text shows it again on that copy.
+
+The Check alt text reminder lasts only for this editing session: it is not
+saved in the document and is gone after you reload or reopen the editor. A
+successful sidebar update means the live editor accepted the alt text, not that
+it has been saved. Whether DA keeps an empty `alt=""` apart from a missing alt
+after saving and reloading has not been verified.
 
 Other fields have no separate sidebar save step. Changes enter the live editor
 and follow its normal autosave; a successful sidebar update is not a separate
