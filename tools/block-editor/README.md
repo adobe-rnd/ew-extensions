@@ -170,6 +170,10 @@ names, such as `["internal", "external"]`; a link's current type stays offered
 so it never changes on its own. A name the settings file does not list is
 reported in the field.
 
+Add `"kind": "video"` to `ew` on a `text` field whose selector ends in `[href]` to
+edit the link as a [video](#video): a URL box and a Preview button, with no link
+types or button style. It cannot be combined with `ew.linkTypes`.
+
 A field whose `ew.selector` selects an image's `alt`, such as `img[alt]`, edits it with
 an Alt text box and a Decorative checkbox; Decorative writes an empty `alt`.
 An image field has no alt controls or missing-alt warning of its own, so add an
@@ -438,6 +442,44 @@ as a conflict.
 The formatting toolbar is one Tab stop: move between its controls with the arrow
 keys, Home and End. In the Link or Button panel, Escape closes the panel without
 applying it and returns focus to the toolbar button that opened it.
+
+### Video
+
+Add `"kind": "video"` to `ew` on a `text` field whose selector selects the
+`href` of the cell's one link to the video, as EDS video blocks are authored.
+The sidebar shows the field label, one **URL** input and a **Preview** button.
+
+```json
+{ "component": "text", "name": "video", "label": "Video",
+  "description": "Paste the video URL.",
+  "ew": { "selector": ":scope > div:nth-child(1) a[href]", "kind": "video" } }
+```
+
+- Only the link's `href` is written. Its text, button style and any surrounding
+  markup are kept. The site's link types do not apply: the URL is checked like a
+  plain link (`http`, `https`, `mailto`, `tel` or a relative link, with no
+  whitespace) and an invalid URL shows an error and writes nothing.
+- **Preview** loads nothing until you select it. A direct `https` link to a
+  `.mp4`, `.webm` or `.mov` file opens a native player with controls that
+  never autoplays, with `preload="none"` so the browser is asked not to
+  download the video until you play it. Any other
+  absolute URL, such as a YouTube or Vimeo page, gets an **Open video** link in a
+  new tab instead; the sidebar never embeds third-party players. A relative link
+  has no preview.
+- If the block has no link yet, the selector matches nothing and the field shows
+  the selector error (or **Add** for an `ew.optional` field with a template).
+  Otherwise link the video URL in the document; the URL box does not create the
+  link.
+- `ew.kind` must be `video`, needs a `text` component and a selector ending in
+  `[href]`, and cannot be combined with `ew.linkTypes`; otherwise the field shows
+  a model error. Poster and title stay separate fields.
+
+Open questions, not handled yet: choosing or uploading a video (host asset
+picker, AEM Assets / Dynamic Media, a provider such as Wistia), provider embeds
+and thumbnails as a poster default, whether a site's CSP or CORS settings allow
+the preview player to load from its video host, and whether the link text
+should follow the URL when it is the URL itself.
+
 ### Block Editor settings file
 
 Site-specific editor settings live in the site's code, not in the editor or in
@@ -724,6 +766,7 @@ to another block updates the sidebar, and moving outside all blocks clears it.
 
 | Task | How |
 | --- | --- |
+| Edit a video link | Change the **URL** of a `video` field and move focus away. Select **Preview** to check it (see [Video](#video)). |
 | Edit text or links | Change the field and move focus away to apply it. Simple links expose their text and destination. Rich text fields are the exception: select **Save changes** (see [Rich text](#rich-text)). |
 | Change a configured value | Select an option from its dropdown or radio buttons. |
 | Change the variant | Use the variant group controls, on/off switches, or **Variant** when no groups are configured to update the block's variant tokens (`Name (token, token)`). Groups and switches keep other tokens. |
