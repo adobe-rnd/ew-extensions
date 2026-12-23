@@ -10,8 +10,41 @@ export function matchFieldCount(fields, count) {
   return content.length === count && content.every((field) => field.type === 'image') ? content : fields;
 }
 
-export function blockFieldStructure(block, { multi = false } = {}) {
-  const rows = block?.rows || [];
+const richField = (cell) => ({
+  type: 'richtext', value: cell.html, target: cell.richTarget, readOnly: cell.richReadOnly,
+});
+
+const richCellKey = (multi, rowIndex, cellIndex) => `${multi ? '*' : rowIndex}-${cellIndex}`;
+
+export function richProjection(definitions) {
+  const rich = definitions.filter((definition) => definition.type === 'richtext');
+  return rich.length ? { cellDefinitions: rich, multi: rich[0].multi } : null;
+}
+
+// A rich cell is compared as a single field, so saving it does not look like a structure change.
+function projectRows(rows, rich) {
+  if (!rich) return rows;
+  const cells = new Set(rich.cellDefinitions.map(({ multi, rowIndex, cellIndex }) => (
+    richCellKey(multi, rowIndex, cellIndex))));
+  return rows.map((row, rowIndex) => ({
+    ...row,
+    cells: row.cells.map((cell, cellIndex) => (
+      cells.has(richCellKey(rich.multi, rowIndex, cellIndex)) ? { ...cell, fields: [richField(cell)] } : cell
+    )),
+  }));
+}
+
+function projectSnapshot(snapshot, rich) {
+  if (!rich || !snapshot?.blocks) return snapshot;
+  return {
+    ...snapshot,
+    blocks: snapshot.blocks.map((block) => (sameTarget(block.target, snapshot.selectedBlock)
+      ? { ...block, rows: projectRows(block.rows, rich) } : block)),
+  };
+}
+
+export function blockFieldStructure(block, { multi = false, rich = null } = {}) {
+  const rows = projectRows(block?.rows || [], rich);
   return JSON.stringify((multi ? rows.slice(0, 1) : rows).map((row) => row.cells.map((cell) => {
     const types = cell.fields.map((field) => field.type);
     const images = cell.fields.filter((field) => field.type === 'image').length;
@@ -101,11 +134,14 @@ export function isMultiBlockConfigured(rows, name) {
 export function processBlockOptions(data) {
   const map = new Map();
   (data || []).forEach((row) => {
-    if (!row.blocks || !row.key || !row.values) return;
+    if (!row?.blocks || !row.key || !row.values) return;
     const values = row.values.split('|').map((entry) => {
-      const [title, value] = entry.split('=').map((part) => part.trim());
-      return { title, value: value || title };
-    });
+      const at = entry.indexOf('=');
+      const [title = '', value = ''] = (at < 0 ? [entry] : [entry.slice(0, at), entry.slice(at + 1)])
+        .map((part) => part.trim());
+      return { title: title || value, value: value || title };
+    }).filter(({ value }) => value);
+    if (!values.length) return;
     row.blocks.split(',').forEach((name) => {
       const key = normalizeForSlashMenu(name);
       if (!map.has(key)) map.set(key, new Map());
@@ -181,6 +217,7 @@ function canIdentifyField(before, after, target, edit) {
   if (!samePosition(previousCells, currentCells, target.cellIndex, cellLayout, cellContent, edit)) {
     return false;
   }
+  if (target.fieldIndex === undefined) return true;
   const previousFields = previousCells[target.cellIndex].fields;
   const currentFields = currentCells[target.cellIndex].fields;
   if (!samePosition(previousFields, currentFields, target.fieldIndex, fieldLayout, fieldContent, edit)) {
@@ -238,11 +275,12 @@ export class EditorSession {
   }
 
   _rebase(draft, edit) {
-    const current = snapshotField(this.snapshot, draft.target);
+    const snapshot = projectSnapshot(this.snapshot, this.rich);
+    const current = snapshotField(snapshot, draft.target);
     const unchanged = current
       ? !current.readOnly && JSON.stringify(fieldLayout(current)) === draft.layout
         && current[draft.property] === draft.base
-        && canIdentifyField(draft.snapshot, this.snapshot, draft.target, edit)
+        && canIdentifyField(projectSnapshot(draft.snapshot, this.rich), snapshot, draft.target, edit)
       : this.snapshot === draft.snapshot && !this.snapshot?.blocks;
     if (unchanged) Object.assign(draft, this.capture(draft.target), { snapshot: this.snapshot });
     return unchanged;
@@ -269,19 +307,20 @@ export class EditorSession {
   acknowledge(edit, property, value) {
     const draft = this.drafts.get(edit.key);
     if (!draft || draft !== edit.draft) return false;
-    const current = snapshotField(this.snapshot, draft.target);
-    if (!current || current.readOnly || current[property] !== value
-      || !canIdentifyField(edit.snapshot, this.snapshot, draft.target, {
-        target: draft.target, property, value,
-      })) return false;
-    draft.base = value;
+    const snapshot = projectSnapshot(this.snapshot, this.rich);
+    const current = snapshotField(snapshot, draft.target);
+    // DA rewrites rich markup as it stores it, so for rich text the stored value becomes the base.
+    // Plain text must come back exactly as sent; anything else is someone else's edit.
+    if (!current || current.readOnly || (current.type !== 'richtext' && current[property] !== value)) return false;
+    const own = { target: draft.target, property, value: current[property] };
+    if (!canIdentifyField(projectSnapshot(edit.snapshot, this.rich), snapshot, draft.target, own)) return false;
+    draft.base = own.value;
     Object.assign(draft, this.capture(draft.target), { snapshot: this.snapshot });
     if (draft.value === value) this.drafts.delete(edit.key);
     this.drafts.forEach((pending) => {
       if (pending === draft) return;
       const ownEdit = pending.revision === edit.request.revision
-        && pending.liveBlockSignature === edit.request.liveBlockSignature
-        ? { target: draft.target, property, value } : undefined;
+        && pending.liveBlockSignature === edit.request.liveBlockSignature ? own : undefined;
       this._rebase(pending, ownEdit);
     });
     return true;
