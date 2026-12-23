@@ -2465,6 +2465,15 @@ describe('block editor sidebar workflow', () => {
       expect(element._config.model.id).to.equal('hero');
       expect(element._variantOptions).to.deep.equal([]);
       expect(element._renderVariantPicker()).to.equal(nothing);
+      // Options left from library mode until the reload clears them must not render or write.
+      const { variant } = element._selection;
+      element._variantOptions = [{ value: 'left', label: 'Left' }];
+      expect(element._renderVariantPicker()).to.equal(nothing);
+      const control = { value: '' };
+      expect(element._onVariantChange({ currentTarget: control, detail: { value: '' } })).to.equal(undefined);
+      expect(element._selection.variant).to.equal(variant);
+      element._patch('_config', { model: null, modelError: 'Unable to load block model: 403' });
+      expect(element._renderVariantPicker()).to.equal(nothing);
     });
 
     it('does not save a draft after its selector stops identifying the field', async () => {

@@ -957,8 +957,7 @@ export class EwBlockProperties extends LitElement {
     try {
       await loading;
       if (load !== this._load || !this.isConnected) return;
-      // As in UE, a model owns its variant controls through `classes` fields.
-      if (this._config.model || this._config.modelError) this._variantOptions = [];
+      if (this._modelOwnsVariants) this._variantOptions = [];
       else await this._loadVariants(load);
     } catch (error) {
       if (this.isConnected && load === this._load) {
@@ -2163,9 +2162,16 @@ export class EwBlockProperties extends LitElement {
     return switchesByModel.get(model);
   }
 
+  // As in UE, a model owns its variant controls through `classes` fields. A model that failed to
+  // load shows its error instead; only a missing model (404) falls back to library variants.
+  get _modelOwnsVariants() {
+    return Boolean(this._config.model || this._config.modelError);
+  }
+
   // The library picker shows only without a model, so it owns every variant token.
   _onVariantChange(e, context = this._variantContext) {
     e.currentTarget.value = this._legacyVariantValue(this._selection.variant);
+    if (this._modelOwnsVariants) return undefined;
     const value = e.detail?.value;
     if (value !== '' && !this._variantOptions.some((option) => option.value === value)) return undefined;
     return this._writeVariant(value, e.currentTarget, context);
@@ -2266,7 +2272,8 @@ export class EwBlockProperties extends LitElement {
 
   _renderVariantPicker(fields = this._switchFields()) {
     if (this._variantGroups?.length) return this._renderVariantGroups(fields);
-    if (!this._variantOptions?.length) return nothing;
+    // Library options from before a model loaded stay until _reloadLibrary clears them.
+    if (this._modelOwnsVariants || !this._variantOptions?.length) return nothing;
     const { variant } = this._selection;
     const value = this._legacyVariantValue(variant);
     const context = this._variantContext;
