@@ -1,10 +1,13 @@
 import { config as libraryConfig } from './config.js';
 import {
-  normalizeBlockName, normalizeVariant, isMultiBlockConfigured,
+  normalizeBlockName, isMultiBlockConfigured,
   buildBlockFieldDefinitions, resolveBlockFields, blockFieldStructure,
 } from './fields.js';
+import { tokenKeys } from './schema.js';
 
 const libraries = new Map();
+const settingsFiles = new Map();
+const stylesheets = new Map();
 const descriptions = new WeakMap();
 let dependencies;
 
@@ -100,6 +103,57 @@ async function fetchJson(url) {
   return response.json();
 }
 
+export const SETTINGS_PATH = '/tools/block-editor/settings.json';
+
+/**
+ * The settings file at the site's code origin, the DA preview proxy block models are read from (document.js
+ * `codeOrigin`), so both follow the page's ref. aem.live sends no CORS headers, so the browser would block it.
+ * `''` when there is no code origin.
+ */
+export function siteSettingsUrl(codeOrigin) {
+  return (codeOrigin && URL.parse(SETTINGS_PATH, codeOrigin)?.href) || '';
+}
+
+async function fetchSettings(href) {
+  // A site without the file usually sends no CORS headers either, so a blocked request reads like a 404.
+  const response = await fetchLibraryResource(href).catch((error) => {
+    if (error instanceof TypeError) return undefined;
+    throw error;
+  });
+  if (!response || response.status === 404) return undefined;
+  if (!response.ok) throw new Error(`Unable to fetch ${href}: ${response.status}`);
+  return response.json();
+}
+
+/** The settings file, fetched once per href. A 404 or a request the browser blocks is `undefined`. */
+export function loadSiteSettings(href) {
+  if (settingsFiles.has(href)) return settingsFiles.get(href);
+  const json = fetchSettings(href);
+  json.catch(() => {});
+  settingsFiles.set(href, json);
+  return json;
+}
+
+async function fetchStylesheet(href) {
+  const response = await fetchLibraryResource(href);
+  if (!response.ok) throw new Error(`Unable to fetch ${href}: ${response.status}`);
+  // The base keeps url() references relative to the stylesheet rather than to the editor.
+  return new CSSStyleSheet({ baseURL: href }).replace(await response.text());
+}
+
+/**
+ * A stylesheet fetched like the library itself, so DA content gets authentication. Each href loads once,
+ * and a failure is kept too, until the library cache resets.
+ */
+export function loadStylesheet(href) {
+  if (stylesheets.has(href)) return stylesheets.get(href);
+  const sheet = fetchStylesheet(href);
+  // A caller may stop listening before it settles; the failure still reaches every caller that awaits it.
+  sheet.catch(() => {});
+  stylesheets.set(href, sheet);
+  return sheet;
+}
+
 async function getBlockVariants(path) {
   const hosted = ['hlx.page', 'hlx.live', 'aem.page', 'aem.live'].some((suffix) => {
     try { return new URL(path).hostname.endsWith(suffix); } catch { return false; }
@@ -108,6 +162,8 @@ async function getBlockVariants(path) {
   if (!response.ok) throw new Error(`Unable to load block template ${path}: ${response.status}`);
   return parseVariants(await response.text(), path);
 }
+
+const emptyLibrary = () => ({ ext: null, blocks: [], options: [], editor: [] });
 
 async function load(org, site) {
   let sources;
@@ -119,7 +175,7 @@ async function load(org, site) {
     const rows = configs.flatMap((config) => config?.library?.data || []);
     const row = rows.find((entry) => entry.title?.trim().toLowerCase() === 'blocks'
       && (!entry.ref || entry.ref === 'main' || libraryConfig.ref === 'local' || entry.ref === libraryConfig.ref));
-    if (!row) return { ext: null, blocks: [], options: [], editor: [] };
+    if (!row) return emptyLibrary();
     sources = (row.path || '').split(',').map((path) => {
       const value = path.trim();
       if (!value.startsWith('/')) return value;
@@ -152,7 +208,7 @@ async function load(org, site) {
 }
 
 export function loadBlockLibrary(org, site) {
-  if (!org || !site) return Promise.resolve({ ext: null, blocks: [], options: [], editor: [] });
+  if (!org || !site) return Promise.resolve(emptyLibrary());
   const key = `${org}/${site}`;
   if (!libraries.has(key)) {
     libraries.set(key, load(org, site).catch((error) => { libraries.delete(key); throw error; }));
@@ -163,11 +219,24 @@ export const loadBlockOptions = async (org, site) => (await loadBlockLibrary(org
 export const isMultiBlock = async (org, site, name) => (
   isMultiBlockConfigured((await loadBlockLibrary(org, site)).editor, name)
 );
-export const resetBlockLibraryCache = () => libraries.clear();
+export const resetBlockLibraryCache = () => {
+  libraries.clear();
+  settingsFiles.clear();
+  stylesheets.clear();
+};
 export const resetBlockOptionsCache = resetBlockLibraryCache;
 
 const blockTables = (item) => (item.dom.tagName === 'TABLE' ? [item.dom]
   : [...item.dom.children].filter((child) => child.tagName === 'TABLE'));
+
+// fieldFit: 3 fields fit, 2 fields built, 1 fields metadata broken, 0 no fields metadata.
+// Indexed by fieldFit: a fallback example with broken metadata ranks below one without any.
+const FALLBACK_FIT = [1, 0, 2, 3];
+
+function outranks(rank, other) {
+  const index = rank.findIndex((value, i) => value !== other[i]);
+  return index >= 0 && rank[index] > other[index];
+}
 
 function fieldFit(candidate, { block, multi }) {
   if (!('fields' in candidate.item)) return 0;
@@ -196,10 +265,17 @@ export async function getBlockFieldTemplate(blocks, name, variant, actions, sele
       }
       return { ...candidate, template: await cache.get(html) };
     }));
-  return candidates.filter(({ template }) => normalizeBlockName(template.name) === normalizeBlockName(name)
-    && normalizeVariant(template.variant) === normalizeVariant(variant))
-    .map((candidate) => ({ candidate, fit: fieldFit(candidate, selection) }))
-    .reduce((best, entry) => (!best || entry.fit > best.fit ? entry : best), null)?.candidate || null;
+  const wanted = new Set(tokenKeys(variant));
+  const best = candidates.reduce((top, candidate) => {
+    if (normalizeBlockName(candidate.template.name) !== normalizeBlockName(name)) return top;
+    const keys = tokenKeys(candidate.template.variant);
+    if (!keys.every((key) => wanted.has(key))) return top;
+    const fit = fieldFit(candidate, selection);
+    const rank = keys.length === wanted.size ? [1, fit, 0] : [0, FALLBACK_FIT[fit], keys.length];
+    return !top || outranks(rank, top.rank) ? { candidate, rank } : top;
+  }, null);
+  if (!best) return null;
+  return best.rank[0] ? best.candidate : { ...best.candidate, fallback: true };
 }
 
 export async function getBlockVariantOptions(blocks, name) {
