@@ -81,9 +81,22 @@ the block header is excluded. Use `:scope` to anchor structural selectors.
 The model is the complete form: only its fields appear, in model order.
 Unlisted content is preserved. Supported components are `text`, `textarea` and
 `reference` (image replacement only). Optional `valueType` must be `string`.
-`component`, `name`, `label` and `ew.selector` are required. Other field settings
-and rich text are not supported yet: a field that uses one is shown read-only and
-names the unsupported setting, rather than ignoring it.
+`component`, `name`, `label` and `ew.selector` are required. Optional settings
+guide authors and are always shown as plain text:
+
+- `description` is shown under the field and announced as the control's
+  description.
+- `placeholder` is shown in an empty text box.
+- `ew.default` (text, a number or true/false) is shown under the field as
+  `Default: …` for reference. It is not written into the document.
+
+For an image, the notes appear below **Replace image**; `placeholder` does not
+apply. Other field settings and rich text are not supported yet: a field that
+uses one is shown read-only and names the unsupported setting, rather than
+ignoring it.
+
+UE's `value` is deliberately not supported: Universal Editor writes it to the
+content when the field loads, and these defaults must stay display-only.
 
 Multi-item blocks still use the existing block library `editor` configuration
 (`block=<block-name>`, `property=multi`), not a new model setting. For these blocks,
