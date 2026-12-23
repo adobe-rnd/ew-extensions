@@ -290,12 +290,11 @@ lists limit what authors can use; leaving one out allows everything:
 ```json
 { "component": "richtext", "name": "body", "label": "Body",
   "ew": { "selector": ":scope > div:nth-child(2) > div",
-          "marks": ["strong", "em", "link"], "styles": ["body", "h2", "eyebrow"] } }
+          "marks": ["strong", "em", "link"], "styles": ["body", "h2"] } }
 ```
 
 - `ew.marks` lists `strong`, `em`, `link`, `lists` and `buttons`.
-- `ew.styles` lists `body`, `h1` to `h6` and the names of the site's custom
-  styles (see [rich text settings](#rich-text-settings)).
+- `ew.styles` lists `body` and `h1` to `h6`.
 - An unknown value is shown as a configuration error instead of an editor.
 
 The field is read-only until the rich text editor loads.
@@ -306,9 +305,9 @@ relative link on the site). A button is a paragraph holding only a link wrapped
 in `strong` or `em`, or both (author-kit's rule, limited to paragraphs). Marks
 are written the way DA stores them: `em` outside `strong` outside the link.
 
-Without any setup the editor follows author-kit: **Bold** (`strong`) and
-**Italic** (`em`, shown in italic), no custom styles, and three button variants:
-**Primary** (`strong`), **Secondary** (`em`) and **Accent** (`em` and `strong`).
+Without any setup the editor follows author-kit: **Bold** (`strong`), **Italic**
+(`em`, shown in italic) and three button variants: **Primary** (`strong`),
+**Secondary** (`em`) and **Accent** (`em` and `strong`).
 A site whose code renders these differently says so in `richtext` in its
 [settings file](#block-editor-settings-file).
 
@@ -528,7 +527,6 @@ ignored.
 ```json
 {
   "richtext": {
-    "styles": [ { "name": "eyebrow", "label": "Eyebrow", "value": "[[eyebrow|{text}]]" } ],
     "buttons": [
       { "name": "primary", "label": "Primary", "marks": "strong" },
       { "name": "secondary", "label": "Secondary", "marks": "em" },
@@ -540,10 +538,6 @@ ignored.
 }
 ```
 
-- `styles` adds paragraph styles. `value` is how the site's code expects it
-  stored, with `{text}` once and text on both sides of it; the example stores an
-  eyebrow as `<p>[[eyebrow|text]]</p>`. Its `name` can then be listed in
-  `ew.styles`, and `label` is shown in **Text style**.
 - `buttons` replaces the default variants. `marks` is `strong`, `em` or
   `em strong`, and `label` is shown in **Button style** across the sidebar,
   **Link**, **Add button** and **Edit button**. A button whose variant the site
@@ -557,9 +551,9 @@ ignored.
   do not wait for it. `@import` rules in it are ignored. If it cannot be
   fetched, rich text fields show a warning above the editor and go on working
   without the site's styling, and it is not fetched again until the library is
-  reloaded. It can style `p[data-style="<name>"]` for a custom style,
-  `p[data-buttons]` for a row of buttons and `[data-button="<name>"]` for each
-  button's text (empty for a variant the site does not list).
+  reloaded. It can style `p[data-buttons]` for a row of buttons and
+  `[data-button="<name>"]` for each button's text (empty for a variant the site
+  does not list).
 
 `name` is case-insensitive and `label` defaults to `name`. A `richtext` that is
 not an object, a member that is not a list of objects, an entry the editor
@@ -866,3 +860,69 @@ Failed updates are not automatically retried.
 Avoid switching blocks while an image upload is in progress. If the document or
 selection changes, the image replacement is rejected; an already-uploaded file
 may remain unused in the media folder.
+
+## Component state
+
+For developers changing `block-editor.js`. The component's state lives in a
+few owners, each with its own lifetime. Lit re-renders when a reactive owner
+(listed in `static properties`) is replaced.
+
+| Owner | Holds | Reset |
+| --- | --- | --- |
+| `_selection` (reactive) | The last snapshot's selected block: `name`, `variant`, `block`, `editable`, `documentId`, `revision` | Replaced on every snapshot; kept across a reconnection |
+| `_viewKey` (reactive) | Frozen `{ connection, documentId, target }`; `_hasBlock`, `_disabled` and `_itemCount` derive from it and `_selection` | `null` on connect; replaced only when the connection, document or selected block changes, including deselection, never on a content revision |
+| `_config` (reactive) + `_load` | What the block's model and library configure | `_config` is reset on connect (except `richCells`) and patched in stages by `_loadFields`; every reload, and disconnecting, replaces `_load` |
+| `_write` (reactive) | `busy`, `operation`, `queue`, `errorGeneration`, `error` | New on connect; disconnecting drops the operation and queue |
+| `_host` (reactive) | `connection` counter, `org`, `site`, `error`, `actions`, `imagePreviews`, `unsubscribe` | `connection` grows on connect and disconnect; the rest follow the connection |
+| `_ui` (reactive) | Expanded items, drag state, video previews, upload target, refresh state | Per member, see below |
+| `_variantOptions` (reactive), `_variantContext` | Legacy variant choices and the `{ org, site, name, documentId, target }` they were loaded for | Cleared when that context changes, and on disconnect |
+| `_session` (`EditorSession`) | `snapshot`, `drafts`, open link `forms`, `altReminders`, `rich` | New on connect; drafts clear on a document switch |
+| `_view` | `validation` and `projection` for one update | Rebuilt in every `willUpdate` |
+| `_richModules` | DA's rich text modules: `{ pending }`, `{ codec }` or `{ error }` | Kept for the element's life; an error is retried on next use |
+
+`_ui` members reset by their own rule: `expanded`, `generationRequested` and
+`videoPreviews` when the block name, variant, document or selected block
+changes (`expanded` is remapped instead when only the items change or move);
+`drag`/`drop` on any content
+revision, block or document change, when the form is disabled, on every config
+load and on disconnect; `videoPending`,
+`imagePreviewError` and `uploadTarget` on connect; `refreshing` only by the
+**Refresh** action itself.
+The same block change also closes link forms, drops link and rich text drafts,
+and bumps `_richTarget`, so rich text editors start again. `altReminders` are
+keyed by document and survive a document switch.
+
+Rules:
+
+- `_patch(name, changes)` replaces an owner with a shallow copy, synchronously.
+  If every change equals the current value (`Object.is`), it keeps the owner,
+  so Lit does not update, as with assigning an equal value to a property.
+  Never spread an owner you read before an `await`: read it again after.
+- Replace a `Set` or `Map` inside a reactive owner rather than mutating it, or
+  call `requestUpdate()` after mutating it.
+- Reactive owners are not class fields: a class field would hide Lit's accessor.
+- Event handlers read live state (`_fields`, `_readValidation()`); rendering
+  reads `_view`, so one update projects and validates the fields once.
+- `_fields` has no side effects. `_patch('_config', …)` and setting
+  `_richModules` update `session.rich` while a model is configured.
+
+Staleness guards that remain, and why:
+
+- `load === this._load`: a superseded or disconnected config load publishes
+  nothing, including variant choices.
+- `_host.connection`: work from an earlier connection stops.
+- `_viewKey` identity: a left link form applies, and focus moves off a hidden
+  field, only while the author still sees the same block.
+- `_renderedView`: the view key of the last completed update, so focus rescue
+  never acts on a block the author has just switched to.
+- `_sameBlockSelected` compares connection, document and target by value, not
+  `_viewKey` identity: an author who leaves a block and returns before a
+  duplicate or optional-field write settles still gets its expand and focus.
+- The variant context compares document and target by value too, and adds org,
+  site and name, which can change while `_viewKey` does not.
+- `_richTarget` keys rich text editors; `_libraryLoading` lets a duplicate or
+  optional-field write wait for the reload it caused before moving focus.
+- `_focusValidationIssue` compares the selection, revision and rows, so a
+  validation link never focuses a field that has since changed.
+- Revision checks (`session.capture`, `_isFieldTargetCurrent`) and
+  `errorGeneration` guard individual writes.

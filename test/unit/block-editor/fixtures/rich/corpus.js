@@ -11,7 +11,6 @@ export const GOLDEN = [
   ['nested list', '<ul><li>x<ul><li>y</li></ul></li></ul>', '<ul><li><p>x</p><ul><li>y</li></ul></li></ul>'],
   ['two-paragraph list item then paragraph', '<ol><li><p>x</p><p>y</p></li></ol><p>c</p>', '<ol><li><p>x</p><p>y</p></li></ol><p>c</p>'],
   ['headings', '<h1>A</h1><h6>C</h6>', '<h1>A</h1><h6>C</h6>'],
-  ['eyebrow with inline formatting', '<p>[[eyebrow|<em>k</em>]]</p>', '<p>[[eyebrow|<em>k</em>]]</p>'],
   ['nbsp', '<p>a&nbsp;b</p>', '<p>a&nbsp;b</p>'],
   ['collapsed whitespace', '<p>  a  b  </p>\n<p>c</p>', '<p>a b</p><p>c</p>'],
   ['spaces around a break', '<p>a <br> b</p>', '<p>a <br> b</p>'],
@@ -24,10 +23,6 @@ export const GOLDEN = [
   ['escaping', '<p>T &amp; &lt;J&gt; <a href="/?a=1&amp;b=2">q</a></p>', '<p>T &amp; &lt;J&gt; <a href="/?a=1&amp;b=2">q</a></p>'],
   ['other DA marks', '<p><u>u</u><s>s</s><sup>1</sup><sub>2</sub><code>c</code></p>', '<p><u>u</u><s>s</s><sup>1</sup><sub>2</sub><code>c</code></p>'],
   ['blockquote', '<blockquote><p>q</p></blockquote>', '<blockquote><p>q</p></blockquote>'],
-  ['eyebrow followed by a break', '<p>[[eyebrow|a]]<br></p>', '<p>[[eyebrow|a]]<br></p>'],
-  ['break inside an eyebrow', '<p>[[eyebrow|a<br>b]]</p>', '<p>[[eyebrow|a<br>b]]</p>'],
-  ['empty eyebrow', '<p>[[eyebrow|]]</p>', '<p>[[eyebrow|]]</p>'],
-  ['bold eyebrow prefix', '<p><strong>[[eyebrow|</strong>x]]</p>', '<p><strong>[[eyebrow|</strong>x]]</p>'],
   ['whitespace-only mark next to a space', '<p>a <em> </em>b</p>', '<p>a b</p>'],
   ['marked space with no neighbouring space', '<p>a<em> </em>b</p>', '<p>a<em> </em>b</p>'],
   ['leading space of a mark after a space', '<p>a <em> w</em> b</p>', '<p>a <em>w</em> b</p>'],
@@ -99,8 +94,7 @@ export const generateCells = (count, seed = 20261210) => {
     [0.45, () => `<p>${inline()}</p>`],
     [0.6, () => { const h = level(); return `<h${h}>${inline()}</h${h}>`; }],
     [0.75, list],
-    [0.85, () => `<p>${pick([`<strong>${button()}</strong>`, `<em>${button()}</em>`, `<em><strong>${button()}</strong></em>`])}</p>`],
-    [1, () => `<p>[[eyebrow|${words(2)}]]</p>`],
+    [1, () => `<p>${pick([`<strong>${button()}</strong>`, `<em>${button()}</em>`, `<em><strong>${button()}</strong></em>`])}</p>`],
   ];
   const block = () => { const roll = next(); return blocks.find(([limit]) => roll < limit)[1](); };
   return Array.from({ length: count }, () => times(3, block).join(''));

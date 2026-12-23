@@ -62,11 +62,11 @@ export function nodeUse(node) {
   const { name } = node.type;
   switch (name) {
     case 'heading': return { capability: `h${node.attrs.level}`, id: `h${node.attrs.level}` };
-    case 'paragraph': return node.attrs.style ? { capability: node.attrs.style, id: node.attrs.style } : null;
     case 'bullet_list':
     case 'ordered_list':
     case 'list_item': return { capability: 'lists', id: name };
     case 'doc':
+    case 'paragraph':
     case 'hard_break': return null;
     default: return { capability: name, id: `${name} ${JSON.stringify(node.attrs)}` };
   }
@@ -81,7 +81,7 @@ export function usesAt(doc, pos) {
   return use ? [use] : [];
 }
 
-/** The uses of the blocks around pos (heading, custom style, list) that text there belongs to. */
+/** The uses of the blocks around pos (heading, list) that text there belongs to. */
 export function structureAt(doc, pos) {
   const $pos = doc.resolve(pos);
   return Array.from({ length: $pos.depth }, (_, index) => nodeUse($pos.node(index + 1))).filter(Boolean);

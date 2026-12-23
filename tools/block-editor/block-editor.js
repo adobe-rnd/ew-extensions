@@ -17,17 +17,20 @@ import {
   richProjection, richValue, linkPair, readLinkPair,
 } from './fields.js';
 import {
-  previewWarning, richCapabilities, richConfig, richtextSettings, withLinkTypes, withPreview,
+  previewWarning, richCapabilities, richConfig,
 } from './rich-config.js';
 import {
-  configureLibrary, loadBlockLibrary, loadBlockOptions, resetBlockLibraryCache,
-  resetBlockOptionsCache, isMultiBlock, getMultiBlockTemplateRow,
+  configureLibrary, loadBlockLibrary, resetBlockLibraryCache,
+  resetBlockOptionsCache, getMultiBlockTemplateRow,
   getBlockFieldTemplate, getBlockVariantChoices, loadStylesheet,
 } from './library.js';
 import {
   splitTokens, tokenKeys, hasToken, sameTokens, replaceTokens, validateValue, projectModelConditions, groupBy,
 } from './schema.js';
-import { loadSettings, namedOptions } from './settings.js';
+import { namedOptions } from './settings.js';
+import {
+  generateContext, loadConfigSources, modelRichCells, siteRichConfig,
+} from './config-loader.js';
 import { isVideoField, renderVideoPreview } from './video-field.js';
 
 const codeBase = new URL('.', import.meta.url).href.replace(/\/$/, '');
@@ -51,6 +54,14 @@ const ADD_ICON_SRC = `${codeBase}/img/icons/s2-icon-addcircle-20-n.svg`;
 const DELETE_ICON_SRC = `${codeBase}/img/icons/s2-icon-delete-20-n.svg`;
 const DUPLICATE_ICON_SRC = `${codeBase}/img/icons/duplicate-20.svg`;
 const MAX_ITEM_TEXT_LENGTH = 30;
+// The drag key of block items; list fields drag under their field key, which is never "items".
+const ITEMS = 'items';
+const GRIP = html`
+  <svg class="ew-block-item-grip" viewBox="0 0 16 16" aria-hidden="true">
+    <circle cx="5" cy="4" r="1"></circle><circle cx="11" cy="4" r="1"></circle>
+    <circle cx="5" cy="8" r="1"></circle><circle cx="11" cy="8" r="1"></circle>
+    <circle cx="5" cy="12" r="1"></circle><circle cx="11" cy="12" r="1"></circle>
+  </svg>`;
 const OUT_OF_SYNC_ERRORS = new Set(['STALE_REVISION', 'STALE_LIVE', 'WRONG_DOCUMENT', 'WRONG_SELECTION']);
 const ALT_STATE = 'imageAltState';
 const ALT_MISSING = 'Add alt text or mark the image decorative.';
@@ -78,97 +89,110 @@ const hasRules = (settings) => settings.type === 'number' || settings.required =
 // An option list supplies the values, so they are checked as text whatever the field type says.
 const textSettings = (control, schema) => (control.values?.length ? { ...schema, type: 'text' } : schema);
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
-const sameView = (a, b) => !!a && !!b && a.connection === b.connection
-  && a.documentId === b.documentId && sameTarget(a.block, b.block);
+// Cached per model so a group keeps its identity across renders.
+const groupsByModel = new WeakMap();
 
 export class EwBlockProperties extends LitElement {
   _sectionStates = new Map();
 
   static properties = {
-    _name: { state: true },
-    _disabled: { state: true },
-    _hasBlock: { state: true },
-    _variant: { state: true },
+    _selection: { state: true },
+    _viewKey: { state: true },
     _variantOptions: { state: true },
-    _variantGroups: { state: true },
-    _isMulti: { state: true },
-    _multiTemplateRow: { state: true },
-    _itemCount: { state: true },
-    _itemTable: { state: true },
-    _expandedItems: { state: true },
-    _dragIndex: { state: true },
-    _dropIndex: { state: true },
-    _listDrag: { state: true },
-    _listDrop: { state: true },
-    _fieldDefinitions: { state: true },
-    _model: { state: true },
-    _modelError: { state: true },
-    _modelNotice: { state: true },
-    _blockOptions: { state: true },
-    _siteSettings: { state: true },
-    _fieldError: { state: true },
-    _fieldErrorCode: { state: true },
-    _libraryError: { state: true },
-    _generateFieldsContext: { state: true },
-    _fieldsGenerationRequested: { state: true },
-    _refreshingLibrary: { state: true },
-    _hostError: { state: true },
-    _documentBusy: { state: true },
-    _imagePreviewError: { state: true },
+    _config: { state: true },
+    _write: { state: true },
+    _host: { state: true },
+    _ui: { state: true },
   };
+
+  constructor() {
+    super();
+    // The last snapshot's selected block, replaced on every snapshot. It outlives a reconnection, so the
+    // next snapshot is compared with what the author last saw.
+    this._selection = {
+      name: undefined, variant: undefined, block: null, editable: false, documentId: undefined, revision: undefined,
+    };
+  }
 
   connectedCallback() {
     super.connectedCallback();
     this._validationSignature = undefined;
     this._validationCleared = false;
     // A selection belongs to the connection that observed it; wait for this connection's snapshot.
-    this._hasBlock = false;
+    this._viewKey = null;
     this.shadowRoot.adoptedStyleSheets = [formStyle, buttonsStyle, pageStyle, style];
-    this._hashState = undefined;
     this._variantOptions = [];
-    this._variantGroups = [];
     this._variantContext = null;
-    this._isMulti = false;
-    this._multiTemplateRow = null;
-    this._fieldDefinitions = [];
-    this._model = null;
-    this._modelError = '';
-    this._modelNotice = '';
-    this._richConfig = richConfig();
-    this._richWarning = '';
-    this._blockOptions = null;
-    this._siteSettings = null;
-    this._fieldError = '';
-    this._fieldErrorCode = '';
-    this._fieldErrorGeneration = 0;
+    // What the selected block's model and library configure. Rich cells carry over until a model replaces them.
+    this._patch('_config', {
+      multi: false,
+      templateRow: null,
+      definitions: [],
+      model: null,
+      modelError: '',
+      modelNotice: '',
+      richConfig: richConfig(),
+      richWarning: '',
+      blockOptions: null,
+      settings: null,
+      libraryError: '',
+      generate: null,
+    });
     this._richTarget = 0;
-    this._libraryError = '';
-    this._expandedItems = new Set();
-    this._generateFieldsContext = null;
-    this._fieldsGenerationRequested = false;
     this._session = new EditorSession();
-    this._linkDrafts = new Map();
-    // Field key -> hrefs of the video the author opened a preview for; nothing loads before that.
-    // Keys are coordinates, so the hrefs bind the opt-in to that video, and _refresh clears it per block.
-    this._videoPreviews = new Map();
-    this._videoPending = new Map();
-    this._linkView = null;
-    this._documentBusy = false;
-    this._documentOperation = null;
-    this._fieldWriteQueue = Promise.resolve();
-    this._imagePreviewError = '';
-    this._imageUploadTarget = null;
-    // Replaced images whose alt text the author has not reviewed yet, by document and stored source.
-    this._altReminders = new Map();
-    this._disabled = true;
-    this._hostError = 'Connecting to editor…';
+    // errorGeneration only grows within a connection, so a queued write sees any error set after it was queued,
+    // even one that a later action already cleared from view.
+    this._write = {
+      busy: false, operation: null, queue: Promise.resolve(), errorGeneration: 0, error: null,
+    };
+    // Each member keeps its own reset rule: drag state and a running refresh are not reset here.
+    this._patch('_ui', {
+      expanded: new Set(),
+      generationRequested: false,
+      // Field key -> hrefs of the video the author opened a preview for; nothing loads before that.
+      // Keys are coordinates, so the hrefs bind the opt-in to that video, and _refresh clears it per block.
+      videoPreviews: new Map(),
+      videoPending: new Map(),
+      imagePreviewError: '',
+      uploadTarget: null,
+    });
+    // The connection token, actions and image previews carry over until _connect replaces them.
+    this._patch('_host', { org: undefined, site: undefined, error: 'Connecting to editor…' });
     this._connect();
+  }
+
+  get _hasBlock() {
+    return !!this._viewKey && !!this._selection.block;
+  }
+
+  get _disabled() {
+    return !this._hasBlock || !this._selection.editable;
+  }
+
+  get _itemCount() {
+    return this._selection.block?.rows.length ?? 0;
+  }
+
+  // Replaces a state owner so Lit renders. Read and replaced in one step: never spread an owner held across an await.
+  // Changes that match the current values are a no-op, as assigning an equal value to a Lit property is.
+  _patch(name, changes) {
+    const owner = this[name];
+    if (owner && Object.entries(changes).every(([key, value]) => Object.is(owner[key], value))) return;
+    this[name] = { ...owner, ...changes };
+    if (name === '_config') this._syncRich();
+  }
+
+  // The session compares rich cells as the model's codec reads them, so it follows the model, its rich cells,
+  // the site's styles and the codec whenever one changes. Only while a model is configured: `_loadFields`
+  // clears it when a load drops the model.
+  _syncRich() {
+    if (this._session && this._config.model) this._session.rich = this._richContext();
   }
 
   _announceValidation() {
     // Quiet before the first selection and after the one clear state that follows a deselection.
     if (!this._hasBlock && (this._validationSignature === undefined || this._validationCleared)) return;
-    const detail = this.validation;
+    const detail = this._validationDetail(this._view.validation);
     const signature = JSON.stringify(detail);
     if (signature === this._validationSignature) return;
     this._validationSignature = signature;
@@ -181,8 +205,8 @@ export class EwBlockProperties extends LitElement {
   // Structural errors and the commit guard's field definitions stay independent of this projection.
   // Drafts are not reactive, so reads outside rendering compute a fresh copy; rendering uses the one
   // `willUpdate` stores, so one render validates once.
-  _readValidation() {
-    const fields = this._hasBlock ? this._validatedFields() : [];
+  _readValidation(project = () => this._projectFields()) {
+    const fields = this._hasBlock ? this._validatedFields(project()) : [];
     return {
       fields,
       byKey: new Map(fields.map((field) => [field.key, field])),
@@ -191,8 +215,8 @@ export class EwBlockProperties extends LitElement {
   }
 
   // A field hidden by its rule is not checked: the author cannot see or fix it.
-  _validatedFields() {
-    return this._projectFields().fields.flatMap((field) => {
+  _validatedFields({ fields }) {
+    return fields.flatMap((field) => {
       if (field.hidden || !field.target || field.readOnly || field.error) return [];
       const schema = field.schema ?? {};
       if (this._isModelAlt(field)) return [this._modelAltValidation(field, schema)];
@@ -257,7 +281,7 @@ export class EwBlockProperties extends LitElement {
   // Copies of a duplicated source have only their position and alt as identity, so a review covers only
   // its own copy, and only while no copy moves and its alt is the one reviewed.
   _reviewPending(field) {
-    const reminder = this._altReminders.get(this._reminderKey(field.value));
+    const reminder = this._session.altReminders.get(this._reminderKey(field.value));
     return !!reminder && !(reminder.reviewed.get(targetKey(field.target)) === field[ALT_STATE]
       && reminder.locations === locations(imagesWith(this._session.snapshot.blocks, field.value)));
   }
@@ -267,7 +291,7 @@ export class EwBlockProperties extends LitElement {
   _trackReminders() {
     const { documentId, blocks } = this._session.snapshot ?? {};
     if (!blocks) return;
-    this._altReminders.forEach((reminder, key) => {
+    this._session.altReminders.forEach((reminder, key) => {
       const [id, src] = JSON.parse(key);
       const current = id === documentId && locations(imagesWith(blocks, src));
       if (current && reminder.locations !== current) {
@@ -283,31 +307,35 @@ export class EwBlockProperties extends LitElement {
     const reviewed = targetKey(target);
     reminder.reviewed.set(reviewed, images.find((image) => targetKey(image.target) === reviewed)?.[ALT_STATE]);
     if (images.every((image) => reminder.reviewed.get(targetKey(image.target)) === image[ALT_STATE])) {
-      this._altReminders.delete(key);
+      this._session.altReminders.delete(key);
     }
   }
 
   _captureReview(token) {
     const key = this._reminderKey(JSON.parse(token)[0]);
-    const reminder = this._altReminders.get(key);
+    const reminder = this._session.altReminders.get(key);
     return reminder && { key, reminder };
   }
 
   get validation() {
-    const issues = this._readValidation().issues.map(({ key: _key, ...issue }) => issue);
+    return this._validationDetail(this._readValidation());
+  }
+
+  _validationDetail(validation) {
+    const issues = validation.issues.map(({ key: _key, ...issue }) => issue);
     return {
-      block: this._hasBlock ? this._name : '',
-      variant: this._hasBlock ? this._variant : '',
+      block: this._hasBlock ? this._selection.name : '',
+      variant: this._hasBlock ? this._selection.variant : '',
       documentId: this._session?.snapshot?.documentId ?? null,
-      target: this._hasBlock && this._itemTable?.target
-        ? structuredClone(this._itemTable.target) : null,
+      target: this._hasBlock && this._selection.block?.target
+        ? structuredClone(this._selection.block.target) : null,
       valid: !issues.some(({ severity }) => severity === 'error'),
       issues,
     };
   }
 
   _fieldValidation(key, describedBy = '') {
-    const entry = this._validation?.byKey.get(key);
+    const entry = this._view?.validation.byKey.get(key);
     const issues = entry?.issues ?? [];
     const id = `ew-block-field-${key}-issues`;
     return {
@@ -339,7 +367,7 @@ export class EwBlockProperties extends LitElement {
   }
 
   _renderValidationSummary() {
-    const { fields, issues } = this._validation;
+    const { fields, issues } = this._view.validation;
     return html`
       ${fields.length ? html`
         <p class="ew-block-validation-status" role="status" aria-live="polite">
@@ -363,8 +391,8 @@ export class EwBlockProperties extends LitElement {
 
   async _focusValidationIssue(issue) {
     const context = () => JSON.stringify([
-      this._session?.snapshot?.documentId, this._name, this._variant,
-      this._itemTable?.target, this._session?.snapshot?.revision, this._itemTable?.rows,
+      this._session?.snapshot?.documentId, this._selection.name, this._selection.variant,
+      this._selection.block?.target, this._session?.snapshot?.revision, this._selection.block?.rows,
     ]);
     const signature = context();
     const wanted = JSON.stringify(issue);
@@ -372,7 +400,7 @@ export class EwBlockProperties extends LitElement {
       && this._readValidation().issues.some((entry) => JSON.stringify(entry) === wanted);
     if (!current()) return;
     if (issue.itemIndex !== undefined) {
-      this._expandedItems = new Set([...this._expandedItems, issue.itemIndex]);
+      this._patch('_ui', { expanded: new Set([...this._ui.expanded, issue.itemIndex]) });
     }
     await this.updateComplete;
     if (!current()) return;
@@ -390,80 +418,74 @@ export class EwBlockProperties extends LitElement {
   }
 
   async _connect() {
-    const connection = (this._connection ?? 0) + 1;
-    this._connection = connection;
+    const connection = (this._host.connection ?? 0) + 1;
+    this._patch('_host', { connection });
     try {
       const sdk = await DA_SDK;
-      if (!this.isConnected || this._connection !== connection) return;
+      if (!this.isConnected || this._host.connection !== connection) return;
       if (sdk.capabilities?.liveDocument !== 1
         || sdk.capabilities?.sendHTMLReplace !== 1
         || typeof sdk.actions?.subscribeLiveDocument !== 'function'
         || typeof sdk.actions?.sendHTML !== 'function'
         || typeof sdk.actions?.daFetch !== 'function') {
-        this._hostError = 'This host does not support live document subscriptions, HTML replacement and authenticated fetching. Update the canvas host and SDK.';
+        this._patch('_host', { error: 'This host does not support live document subscriptions, HTML replacement and authenticated fetching. Update the canvas host and SDK.' });
         return;
       }
-      this._actions = createDocumentActions(sdk, {
+      const actions = createDocumentActions(sdk, {
         admin: config.admin,
         onSnapshot: (snapshot) => {
-          if (!this.isConnected || this._connection !== connection) return;
+          if (!this.isConnected || this._host.connection !== connection) return;
           this._session.receive(snapshot);
           this._refresh();
         },
       });
-      configureLibrary(this._actions);
-      this._imagePreviews = createImagePreviews(sdk, {
+      this._patch('_host', { actions });
+      configureLibrary(actions);
+      const imagePreviews = createImagePreviews(sdk, {
         onChange: (error) => {
-          if (!this.isConnected || this._connection !== connection) return;
-          if (error) this._imagePreviewError = error;
+          if (!this.isConnected || this._host.connection !== connection) return;
+          if (error) this._patch('_ui', { imagePreviewError: error });
           this.requestUpdate();
         },
       });
+      this._patch('_host', { imagePreviews });
       const context = sdk.context || {};
       const project = sdk.project || {};
       const org = context.org || project.org;
       const site = context.site || context.repo || project.site || project.repo;
-      this._hashState = { org, site };
-      this._hostError = '';
+      this._patch('_host', { org, site, error: '' });
       const unsubscribe = sdk.actions.subscribeLiveDocument((value) => {
-        if (!this.isConnected || this._connection !== connection) return;
+        if (!this.isConnected || this._host.connection !== connection) return;
         try {
-          this._actions.receiveLiveDocument(value);
-          this._hostError = '';
+          this._host.actions.receiveLiveDocument(value);
+          this._patch('_host', { error: '' });
         } catch (error) {
-          this._hostError = `Live document unavailable: ${error.message}`;
+          this._patch('_host', { error: `Live document unavailable: ${error.message}` });
         }
       });
-      if (!this.isConnected || this._connection !== connection) unsubscribe();
-      else this._unsubscribeLiveDocument = unsubscribe;
+      if (!this.isConnected || this._host.connection !== connection) unsubscribe();
+      else this._patch('_host', { unsubscribe });
     } catch (error) {
-      if (this.isConnected && this._connection === connection) this._hostError = `Unable to connect: ${error.message}`;
+      if (this.isConnected && this._host.connection === connection) {
+        this._patch('_host', { error: `Unable to connect: ${error.message}` });
+      }
     }
   }
 
   _discardDrafts() {
-    this._session.drafts.clear();
-    this._linkDrafts.clear();
-    this._fieldError = '';
-    this._fieldErrorCode = '';
+    this._session.discard();
+    this._patch('_write', { error: null });
     this._refresh();
   }
 
   _dropLinkDrafts(alsoDrop = () => false) {
-    this._linkDrafts.clear();
-    this._session.drafts.forEach((draft, key) => {
-      if (draft.property === 'linkValue' || alsoDrop(draft)) this._session.drafts.delete(key);
-    });
+    this._session.discard((draft) => draft.property === 'linkValue' || alsoDrop(draft));
   }
 
+  // No view check: `_refresh` closes forms whenever the view key changes, and a connection starts a new session.
   _linkState(field) {
-    const view = this._viewContext();
-    if (!sameView(this._linkView, view)) {
-      this._dropLinkDrafts();
-      this._linkView = view;
-    }
     const types = this._linkTypes(field);
-    let state = this._linkDrafts.get(field.key);
+    let state = this._session.forms.get(field.key);
     if (!state || (!state.edited && (state.pair !== field.linkValue || state.types !== types))) {
       const base = { ...parseLink(field.href, types), style: field.buttonStyle ?? null };
       // A model's ew.linkTypes limits the offered types; the link's current type stays so it is never changed silently.
@@ -472,14 +494,14 @@ export class EwBlockProperties extends LitElement {
       state = {
         base, value: { ...base }, pair: field.linkValue, types, offered, version: 0, edited: false, error: null,
       };
-      this._linkDrafts.set(field.key, state);
+      this._session.forms.set(field.key, state);
     }
     return state;
   }
 
   // A video is a plain URL: the site's link types describe its own destinations, not video files.
   _linkTypes(field) {
-    return isVideoField(field) ? [] : this._richConfig.linkTypes;
+    return isVideoField(field) ? [] : this._config.richConfig.linkTypes;
   }
 
   _linkResult(field, state) {
@@ -487,7 +509,7 @@ export class EwBlockProperties extends LitElement {
   }
 
   _changeLink(field, state, property, value) {
-    if (this._linkDrafts.get(field.key) !== state || this._disabled || field.readOnly
+    if (this._session.forms.get(field.key) !== state || this._disabled || field.readOnly
       || state.value[property] === value) return;
     if (!state.edited) this._session.draft(field, 'linkValue', field.linkValue);
     state.edited = true;
@@ -500,7 +522,7 @@ export class EwBlockProperties extends LitElement {
   }
 
   async _applyLink(field, owner, state) {
-    if (!state.edited || this._linkDrafts.get(field.key) !== state
+    if (!state.edited || this._session.forms.get(field.key) !== state
       || this._isHiddenKey(owner.key)) return null;
     const result = this._linkResult(field, state);
     state.error = result.ok ? null : result;
@@ -511,17 +533,17 @@ export class EwBlockProperties extends LitElement {
     const { version } = state;
     // The author's own edit keeps their open preview: every href still being written counts, as the refresh
     // can land first, then only the one the write settled on. A preview opened mid-write counts them too.
-    const inFlight = this._videoPending.get(field.key) ?? [];
-    this._videoPending.set(field.key, [...inFlight, result.href]);
-    if (this._isVideoPreviewOpen(field)) this._videoPreviews.get(field.key).add(result.href);
+    const { videoPending, videoPreviews } = this._ui;
+    videoPending.set(field.key, [...(videoPending.get(field.key) ?? []), result.href]);
+    if (this._isVideoPreviewOpen(field)) videoPreviews.get(field.key).add(result.href);
     const pending = { pair, promise: this._commitValue(field, 'linkValue', pair, 'setLink', owner) };
     state.pending = pending;
     let written = null;
     try {
       written = await pending.promise;
-      if (this._linkDrafts.get(field.key) === state && state.version === version
+      if (this._session.forms.get(field.key) === state && state.version === version
         && !this._session.drafts.has(`${targetKey(field.target)}:linkValue`)) {
-        if (written || pair === state.pair) this._linkDrafts.delete(field.key);
+        if (written || pair === state.pair) this._session.forms.delete(field.key);
       }
       return written;
     } finally {
@@ -534,10 +556,10 @@ export class EwBlockProperties extends LitElement {
   _leaveLink(field, owner, state, event) {
     const group = event.currentTarget;
     if (event.relatedTarget && group.contains(event.relatedTarget)) return;
-    const view = this._viewContext();
+    const view = this._viewKey;
     const { version } = state;
     queueMicrotask(() => {
-      if (!this.isConnected || !sameView(view, this._viewContext()) || state.version !== version
+      if (!this.isConnected || !view?.target || view !== this._viewKey || state.version !== version
         || this.shadowRoot.activeElement?.closest('.ew-block-link-group')?.id === group.id) return;
       this._applyLink(field, owner, state);
     });
@@ -552,7 +574,7 @@ export class EwBlockProperties extends LitElement {
   _renderLinkField(field, owner, disabled) {
     const state = this._linkState(field);
     const video = isVideoField(field);
-    const { linkTypes: types, linkTypesError } = this._richConfig;
+    const { linkTypes: types, linkTypesError } = this._config.richConfig;
     const unknown = (field.linkTypes ?? []).filter((name) => !types.some((type) => type.name === name));
     return html`<div class="ew-block-link-group" id="ew-block-field-${field.key}-link-group"
       @focusout=${(event) => this._leaveLink(field, owner, state, event)}
@@ -561,7 +583,7 @@ export class EwBlockProperties extends LitElement {
         id: `ew-block-field-${field.key}`,
         value: state.value,
         // Sidebar linked fields have no marks capability, so offer every declared variant. A video keeps its style.
-        buttons: field.buttonStyle === undefined || video ? undefined : this._richConfig.buttons,
+        buttons: field.buttonStyle === undefined || video ? undefined : this._config.richConfig.buttons,
         linkTypes: state.offered,
         linkTypesError: video ? '' : [linkTypesError, unknown.length ? `Unknown link types: ${unknown.join(', ')}.` : '']
           .filter(Boolean).join(' '),
@@ -596,23 +618,25 @@ export class EwBlockProperties extends LitElement {
   }
 
   _isVideoPreviewOpen(field) {
-    return this._videoPreviews.get(field.key)?.has(field.href) ?? false;
+    return this._ui.videoPreviews.get(field.key)?.has(field.href) ?? false;
   }
 
   _settleVideoPreview(key, href, written) {
-    const rest = [...(this._videoPending.get(key) ?? [])];
+    const { videoPending, videoPreviews } = this._ui;
+    const rest = [...(videoPending.get(key) ?? [])];
     if (rest.includes(href)) rest.splice(rest.indexOf(href), 1);
-    if (rest.length) this._videoPending.set(key, rest);
-    else this._videoPending.delete(key);
-    const accepted = this._videoPreviews.get(key);
+    if (rest.length) videoPending.set(key, rest);
+    else videoPending.delete(key);
+    const accepted = videoPreviews.get(key);
     if (!accepted) return;
-    if (written) this._videoPreviews.set(key, new Set([href, ...rest]));
+    if (written) videoPreviews.set(key, new Set([href, ...rest]));
     else if (!rest.includes(href)) accepted.delete(href);
   }
 
   _toggleVideoPreview(field) {
-    if (this._isVideoPreviewOpen(field)) this._videoPreviews.delete(field.key);
-    else this._videoPreviews.set(field.key, new Set([field.href, ...(this._videoPending.get(field.key) ?? [])]));
+    const { videoPending, videoPreviews } = this._ui;
+    if (this._isVideoPreviewOpen(field)) videoPreviews.delete(field.key);
+    else videoPreviews.set(field.key, new Set([field.href, ...(videoPending.get(field.key) ?? [])]));
     this.requestUpdate();
   }
 
@@ -637,7 +661,7 @@ export class EwBlockProperties extends LitElement {
   _chooseImage(field, event) {
     const request = this._captureField(field);
     if (!request) return;
-    this._imageUploadTarget = request;
+    this._patch('_ui', { uploadTarget: request });
     const input = event.currentTarget.closest('.ew-block-field').querySelector('input[type="file"]');
     input.value = '';
     input.click();
@@ -646,49 +670,45 @@ export class EwBlockProperties extends LitElement {
   async _uploadImage(event) {
     const file = event.target.files?.[0];
     event.target.value = '';
-    const request = this._imageUploadTarget;
-    this._imageUploadTarget = null;
+    const request = this._ui.uploadTarget;
+    this._patch('_ui', { uploadTarget: null });
     if (!file) return;
     if (!request || !this._isFieldTargetCurrent(request)) {
-      this._fieldErrorCode = 'WRONG_SELECTION';
-      this._fieldError = 'The selected image changed. Choose the intended image again.';
+      this._showError('WRONG_SELECTION', 'The selected image changed. Choose the intended image again.');
       return;
     }
-    if (this._documentBusy) {
-      this._fieldErrorCode = 'BUSY';
-      this._fieldError = 'Wait for the current document operation.';
+    if (this._write.busy) {
+      this._showError('BUSY', 'Wait for the current document operation.');
       return;
     }
-    const connection = this._connection;
-    this._documentBusy = true;
+    const { connection } = this._host;
+    this._patch('_write', { busy: true });
     const operation = (async () => {
       const uploaded = await this._run('uploadImage', request, file);
-      if (!uploaded || !this.isConnected || this._connection !== connection) return;
+      if (!uploaded || !this.isConnected || this._host.connection !== connection) return;
       if (!this._isFieldTargetCurrent(request)) {
-        this._fieldErrorCode = 'WRONG_SELECTION';
-        this._fieldError = 'The document or selected image changed during upload. Choose the intended image again.';
+        this._showError('WRONG_SELECTION', 'The document or selected image changed during upload. Choose the intended image again.');
         return;
       }
       const result = await this._run('applyChanges', {
         ...request, changes: [{ type: 'setImage', target: request.target, src: uploaded.src }],
       });
-      if (!result || !this.isConnected || this._connection !== connection) return;
+      if (!result || !this.isConnected || this._host.connection !== connection) return;
       // The host may store the upload under another URL, so the reminder follows the source in the reply.
       const image = replyField(result.reply, request.target);
       if (image?.type !== 'image' || result.reply.documentId !== request.documentId) {
         this._setFieldError({ code: 'INVALID_RESPONSE', message: 'The page did not return the replaced image. Check its alt text.' });
         return;
       }
-      this._altReminders.set(JSON.stringify([request.documentId, image.value]), { reviewed: new Map() });
+      this._session.altReminders.set(JSON.stringify([request.documentId, image.value]), { reviewed: new Map() });
       this.requestUpdate();
     })();
-    this._documentOperation = operation;
+    this._patch('_write', { operation });
     try {
       await operation;
     } finally {
-      if (this._connection === connection && this._documentOperation === operation) {
-        this._documentBusy = false;
-        this._documentOperation = null;
+      if (this._host.connection === connection && this._write.operation === operation) {
+        this._patch('_write', { busy: false, operation: null });
       }
     }
   }
@@ -817,56 +837,20 @@ export class EwBlockProperties extends LitElement {
           </button>
         </div>
         ${validation.notes}
-        <ol class="ew-block-item-list">
-          ${Array.from({ length: field.items.length + 1 }, (_, index) => html`
-            <li class="ew-block-drop-zone" role="presentation" aria-hidden="true"
-              ?data-drop-active=${this._listDrop?.key === field.key && this._listDrop.index === index}
-              @dragover=${(e) => {
-                if (disabled || this._listDrag?.key !== field.key) return;
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'move';
-                this._listDrop = { key: field.key, index };
-              }}
-              @dragleave=${() => {
-                if (this._listDrop?.key === field.key && this._listDrop.index === index) {
-                  this._listDrop = null;
-                }
-              }}
-              @drop=${(e) => {
-                e.preventDefault();
-                const drag = this._listDrag;
-                this._clearListDragState();
-                if (drag?.key === field.key && drag.target
-                  && this._isFieldTargetCurrent(drag.target)) {
-                  this._changeList(field, drag.index, index > drag.index ? index - 1 : index);
-                }
-              }}></li>
-            ${index < field.items.length ? html`
-            <li class="ew-block-item ${this._listDrag?.key === field.key && this._listDrag.index === index ? 'is-dragging' : ''}"
+        ${this._renderDropList(field.key, field.items.length, () => !disabled, (drag, to) => this._changeList(field, drag.index, to), (index) => html`
+            <li class="ew-block-item ${this._isDragging(field.key, index) ? 'is-dragging' : ''}"
               draggable=${!disabled}
               tabindex=${disabled ? -1 : 0} aria-label=${field.items[index].label}
               aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
               title="Drag to reorder, or press Alt+ArrowUp / Alt+ArrowDown"
-              @dragstart=${(e) => {
-                if (disabled || e.target.closest('input, button')) {
-                  e.preventDefault();
-                  return;
-                }
-                this._listDrag = { target: this._captureField(field), key: field.key, index };
-                e.dataTransfer.effectAllowed = 'move';
-                e.dataTransfer.setData('text/plain', field.items[index].key);
-              }}
-              @dragend=${this._clearListDragState}
+              @dragstart=${(e) => this._dragStart(e, field.key, index, !disabled && this._captureField(field), ['text/plain', field.items[index].key])}
+              @dragend=${this._clearDragState}
               @keydown=${(e) => {
                 if (disabled || !e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
                 e.preventDefault();
                 this._changeList(field, index, index + (e.key === 'ArrowUp' ? -1 : 1));
               }}>
-              <svg class="ew-block-item-grip" viewBox="0 0 16 16" aria-hidden="true">
-                <circle cx="5" cy="4" r="1"></circle><circle cx="11" cy="4" r="1"></circle>
-                <circle cx="5" cy="8" r="1"></circle><circle cx="11" cy="8" r="1"></circle>
-                <circle cx="5" cy="12" r="1"></circle><circle cx="11" cy="12" r="1"></circle>
-              </svg>
+              ${GRIP}
               <div class="nx-form-field ew-block-list-item ${field.items[index].href !== undefined ? 'ew-block-field-group' : ''}"
                 aria-disabled=${(usesRadios(field.items[index]) || field.items[index].href !== undefined
                   ? locked || !field.items[index].target : disabled)
@@ -885,60 +869,55 @@ export class EwBlockProperties extends LitElement {
                 @click=${() => this._changeList(field, index, null)}>
                 <svg aria-hidden="true" viewBox="0 0 20 20"><use href="${DELETE_ICON_SRC}#icon"></use></svg>
               </button>
-            </li>` : nothing}`)}
-        </ol>
+            </li>`)}
         ${notes}
       </section>`;
-  }
-
-  _clearListDragState() {
-    this._listDrag = null;
-    this._listDrop = null;
   }
 
   disconnectedCallback() {
     this._dropLinkDrafts();
     super.disconnectedCallback();
-    this._connection = (this._connection ?? 0) + 1;
-    this._unsubscribeLiveDocument?.();
-    this._unsubscribeLiveDocument = null;
-    this._actions?.dispose?.();
-    this._actions = null;
-    this._imagePreviews?.dispose();
-    this._imagePreviews = null;
-    this._imageUploadTarget = null;
-    this._documentOperation = null;
-    this._fieldWriteQueue = Promise.resolve();
-    this._variantLoadId = (this._variantLoadId ?? 0) + 1;
+    this._patch('_host', { connection: (this._host.connection ?? 0) + 1 });
+    this._host.unsubscribe?.();
+    this._host.actions?.dispose?.();
+    this._host.imagePreviews?.dispose();
+    this._patch('_host', { unsubscribe: null, actions: null, imagePreviews: null });
+    this._patch('_ui', { uploadTarget: null });
+    this._patch('_write', { operation: null, queue: Promise.resolve() });
     this._variantContext = null;
-    this._variantGroups = [];
     this._variantOptions = [];
-    this._fieldLoadId = (this._fieldLoadId ?? 0) + 1;
+    this._load = {};
     this._clearDragState();
-    this._clearListDragState();
   }
 
   _refresh() {
     const { snapshot } = this._session;
     this._trackReminders();
     const block = snapshot?.blocks.find((entry) => sameTarget(entry.target, snapshot.selectedBlock));
-    const prevName = this._name;
-    const prevVariant = this._variant;
-    const previous = this._itemTable;
-    const fingerprint = { multi: this._isMulti, rich: this._session.rich };
+    const {
+      name: prevName, variant: prevVariant, block: previous, documentId: prevDocumentId, revision: prevRevision,
+    } = this._selection;
+    const fingerprint = { multi: this._config.multi, rich: this._session.rich };
     const structureChanged = blockFieldStructure(block, fingerprint)
       !== blockFieldStructure(previous, fingerprint);
-    this._name = block?.name || '';
-    this._variant = block?.variant || '';
-    this._hasBlock = !!block;
-    this._disabled = !block || snapshot.editable === false;
-    const documentChanged = this._documentId !== snapshot.documentId;
-    if (this._name !== prevName || this._variant !== prevVariant
+    this._selection = {
+      name: block?.name || '',
+      variant: block?.variant || '',
+      block: block || null,
+      editable: snapshot.editable !== false,
+      documentId: snapshot.documentId,
+      revision: snapshot.revision,
+    };
+    this._updateViewKey();
+    const documentChanged = prevDocumentId !== snapshot.documentId;
+    if (this._selection.name !== prevName || this._selection.variant !== prevVariant
       || documentChanged || !sameTarget(block?.target, previous?.target)) {
-      this._fieldsGenerationRequested = false;
-      // A lone item (e.g. one row of touts) opens so its fields show without an extra click.
-      this._expandedItems = new Set(block?.rows.length === 1 ? [0] : []);
-      this._videoPreviews = new Map();
+      this._patch('_ui', {
+        generationRequested: false,
+        // A lone item (e.g. one row of touts) opens so its fields show without an extra click.
+        expanded: new Set(block?.rows.length === 1 ? [0] : []),
+        videoPreviews: new Map(),
+      });
       // Rich text drafts and editors are per target; they do not follow the author to another block.
       this._richTarget += 1;
       this._dropLinkDrafts((draft) => draft.rich);
@@ -947,61 +926,72 @@ export class EwBlockProperties extends LitElement {
       const nextKeys = block.rows.map((row) => row.key);
       const reordered = nextKeys.some((key, index) => key !== undefined
         && previousKeys.includes(key) && previousKeys.indexOf(key) !== index);
-      this._expandedItems = new Set([...this._expandedItems].flatMap((index) => {
-        const next = previousKeys[index] === undefined ? -1 : nextKeys.indexOf(previousKeys[index]);
-        if (next >= 0) return [next];
-        return !reordered && previous.rows.length === block.rows.length ? [index] : [];
-      }));
+      this._patch('_ui', {
+        expanded: new Set([...this._ui.expanded].flatMap((index) => {
+          const next = previousKeys[index] === undefined ? -1 : nextKeys.indexOf(previousKeys[index]);
+          if (next >= 0) return [next];
+          return !reordered && previous.rows.length === block.rows.length ? [index] : [];
+        })),
+      });
     }
-    if (this._revision !== snapshot.revision || this._disabled
+    if (prevRevision !== snapshot.revision || this._disabled
       || !sameTarget(block?.target, previous?.target) || documentChanged) {
       this._clearDragState();
-      this._clearListDragState();
     }
-    this._documentId = snapshot.documentId;
-    this._revision = snapshot.revision;
-    this._itemTable = block || null;
-    this._itemCount = block?.rows.length || 0;
     const context = this._captureVariantContext();
     const libraryChanged = context?.org !== this._variantContext?.org || context?.site !== this._variantContext?.site;
-    if (this._name !== prevName || this._variant !== prevVariant || documentChanged
+    if (this._selection.name !== prevName || this._selection.variant !== prevVariant || documentChanged
       || libraryChanged) {
-      this._fieldError = '';
-      this._fieldErrorCode = '';
+      this._patch('_write', { error: null });
       this._reloadLibrary();
     } else if (block && (!sameTarget(block.target, previous?.target) || structureChanged)) {
-      this._fieldsGenerationRequested = false;
+      this._patch('_ui', { generationRequested: false });
       this._reloadLibrary({ keep: true });
     }
     this.requestUpdate();
   }
 
+  // A new key only when the connection, document or selected block changes, so a content revision keeps it and
+  // anything holding the key can tell, by identity, that the author still sees the same block.
+  _updateViewKey() {
+    const { connection } = this._host;
+    const { documentId, block } = this._selection;
+    const target = block?.target ?? null;
+    const key = this._viewKey;
+    if (key && key.connection === connection && key.documentId === documentId
+      && (key.target === target || sameTarget(key.target, target))) return;
+    this._viewKey = Object.freeze({ connection, documentId, target });
+  }
+
+  // Every reload, kept or not, replaces `_load` first, so an earlier load's results are never published.
   async _reloadLibrary({ keep = false } = {}) {
+    const load = {};
+    this._load = load;
     this._resetVariantContext();
-    const loading = this._loadFields({ keep });
+    const loading = this._loadFields(load, { keep });
     this._libraryLoading = loading;
-    const loadId = this._fieldLoadId;
     try {
       await loading;
-      if (loadId !== this._fieldLoadId || !this.isConnected) return;
-      await this._loadVariants().catch((error) => {
-        if (!this._model && !this._modelError) throw error;
+      if (load !== this._load || !this.isConnected) return;
+      await this._loadVariants(load).catch((error) => {
+        if (!this._config.model && !this._config.modelError) throw error;
       });
     } catch (error) {
-      if (this.isConnected && loadId === this._fieldLoadId) {
-        this._libraryError = `Unable to load block library: ${error.message}`;
+      if (this.isConnected && load === this._load) {
+        this._patch('_config', { libraryError: `Unable to load block library: ${error.message}` });
       }
     }
   }
 
   _getItemView({ editable = true } = {}) {
-    if (!this._isMulti || !this._itemTable || (editable && (this._disabled || this._documentBusy))) return null;
-    return this._session.capture(this._itemTable.target);
+    const { block } = this._selection;
+    if (!this._config.multi || !block || (editable && (this._disabled || this._write.busy))) return null;
+    return this._session.capture(block.target);
   }
 
   _scrollToItem(index) {
-    if (this._dragSource || !this._getItemView({ editable: false })) return;
-    this._expandedItems = new Set([...this._expandedItems, index]);
+    if (this._ui.drag?.key === ITEMS || !this._getItemView({ editable: false })) return;
+    this._patch('_ui', { expanded: new Set([...this._ui.expanded, index]) });
   }
 
   _onItemClick(e, index) {
@@ -1011,8 +1001,8 @@ export class EwBlockProperties extends LitElement {
 
   _onAddItem() {
     const view = this._getItemView();
-    if (!view || !this._multiTemplateRow) return;
-    this._apply(view, { type: 'appendBlockRow', target: view.target, html: this._multiTemplateRow.outerHTML });
+    if (!view || !this._config.templateRow) return;
+    this._apply(view, { type: 'appendBlockRow', target: view.target, html: this._config.templateRow.outerHTML });
   }
 
   _onDeleteItem(index) {
@@ -1044,15 +1034,15 @@ export class EwBlockProperties extends LitElement {
     // The rest hold no changes, only the stored value of the item they were opened on.
     shifted.filter(([, { target }]) => target.rowIndex > index)
       .forEach(([key]) => this._session.drafts.delete(key));
-    const expanded = [...this._expandedItems].map((entry) => (entry > index ? entry + 1 : entry));
-    const context = { connection: this._connection, request: view };
+    const expanded = [...this._ui.expanded].map((entry) => (entry > index ? entry + 1 : entry));
+    const context = { connection: this._host.connection, request: view };
     await this._keepFocus(async () => {
       const result = await this._apply(view, { type: 'duplicateBlockRow', target: view.target, rowIndex: index });
       // Drafts above the copy kept their rows; they stay saveable once the reply proves nothing else changed.
-      if (result?.reply && this._connection === context.connection) {
+      if (result?.reply && this._host.connection === context.connection) {
         this._session.rebaseInserted(result.reply, view.target, index + 1);
       }
-      if (result && this._sameBlockSelected(context)) this._expandedItems = new Set([...expanded, index + 1]);
+      if (result && this._sameBlockSelected(context)) this._patch('_ui', { expanded: new Set([...expanded, index + 1]) });
       // The new item changes the block's structure, which reloads its fields; focus waits for that render.
       await this._libraryLoading?.catch(() => {});
       return result;
@@ -1061,46 +1051,59 @@ export class EwBlockProperties extends LitElement {
   }
 
   _clearDragState() {
-    this._dragSource = null;
-    this._dragIndex = undefined;
-    this._dropIndex = undefined;
+    this._patch('_ui', { drag: null, drop: null });
   }
 
-  _onItemDragStart(e, index) {
-    const view = this._getItemView();
-    if (!view || e.target.closest('button, input, nx-picker')) {
+  _isDragging(key, index) {
+    return this._ui.drag?.key === key && this._ui.drag.index === index;
+  }
+
+  _isDropAt(key, index) {
+    return this._ui.drop?.key === key && this._ui.drop.index === index;
+  }
+
+  /** Starts dragging item `index` of list `key`; `source` is the captured target, or falsy to refuse. */
+  _dragStart(e, key, index, source, data) {
+    if (!source || e.target.closest('button, input, nx-picker')) {
       e.preventDefault();
       return;
     }
-    this._dragSource = { ...view, index };
-    this._dragIndex = index;
+    this._patch('_ui', { drag: { key, index, source } });
     e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('application/x-da-block-item', String(index));
+    e.dataTransfer.setData(...data);
   }
 
-  _onItemDragOver(e, index) {
-    if (this._documentBusy || !this._dragSource || !this._getItemView()) return;
+  // Drop zones sit before each item and after the last, so zone `index` moves an item to just before item `index`.
+  _renderDropList(key, count, canDrop, move, renderItem) {
+    return html`
+      <ol class="ew-block-item-list">
+        ${Array.from({ length: count + 1 }, (_, index) => html`
+          <li class="ew-block-drop-zone" role="presentation" aria-hidden="true"
+            ?data-drop-active=${this._isDropAt(key, index)}
+            @dragover=${(e) => this._dragOver(e, key, index, canDrop)}
+            @dragleave=${() => this._isDropAt(key, index) && this._patch('_ui', { drop: null })}
+            @drop=${(e) => this._drop(e, key, index, move)}></li>
+          ${index < count ? renderItem(index) : nothing}`)}
+      </ol>`;
+  }
+
+  _dragOver(e, key, index, canDrop) {
+    if (this._ui.drag?.key !== key || !canDrop()) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = 'move';
-    this._dropIndex = index;
+    if (!this._isDropAt(key, index)) this._patch('_ui', { drop: { key, index } });
   }
 
-  _onItemDragLeave(index) {
-    if (this._dropIndex === index) this._dropIndex = undefined;
-  }
-
-  _onItemDrop(e, index) {
+  _drop(e, key, index, move) {
     e.preventDefault();
     e.stopPropagation();
-    const source = this._dragSource;
-    const targetIndex = this._dropIndex;
-    const view = this._getItemView();
+    const { drag } = this._ui;
+    const dropped = this._isDropAt(key, index);
     this._clearDragState();
-    if (!view || !source || !this._isFieldTargetCurrent(source) || targetIndex !== index) return;
-    const destination = index - (source.index < index ? 1 : 0);
-    if (destination === source.index) return;
-    this._moveItem(source, source.index, destination);
+    if (!dropped || drag?.key !== key || !this._isFieldTargetCurrent(drag.source)) return;
+    const to = index > drag.index ? index - 1 : index;
+    if (to !== drag.index) move(drag, to);
   }
 
   _onItemKeydown(e, index) {
@@ -1110,7 +1113,7 @@ export class EwBlockProperties extends LitElement {
       this._scrollToItem(index);
       return;
     }
-    if (this._documentBusy || !e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    if (this._write.busy || !e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
     const view = this._getItemView();
     if (!view) return;
     e.preventDefault();
@@ -1127,12 +1130,14 @@ export class EwBlockProperties extends LitElement {
   async _moveItem(request, from, to) {
     const result = await this._apply(request, { type: 'moveBlockRow', target: request.target, from, to });
     if (!result) return;
-    this._expandedItems = new Set([...this._expandedItems].map((index) => {
-      if (index === from) return to;
-      if (from < to && index > from && index <= to) return index - 1;
-      if (from > to && index >= to && index < from) return index + 1;
-      return index;
-    }));
+    this._patch('_ui', {
+      expanded: new Set([...this._ui.expanded].map((index) => {
+        if (index === from) return to;
+        if (from < to && index > from && index <= to) return index - 1;
+        if (from > to && index >= to && index < from) return index + 1;
+        return index;
+      })),
+    });
   }
 
   _renderItemPreview(index) {
@@ -1145,11 +1150,11 @@ export class EwBlockProperties extends LitElement {
     };
     const addImage = (field) => {
       if (field.value) {
-        content.push(html`<img class="ew-block-item-thumbnail" src=${this._imagePreviews?.get(field.previewSrc || field.value) ?? nothing}
+        content.push(html`<img class="ew-block-item-thumbnail" src=${this._host.imagePreviews?.get(field.previewSrc || field.value) ?? nothing}
           alt=${field.alt || ''} loading="lazy" decoding="async" draggable="false">`);
       }
     };
-    this._itemTable.rows[index].cells.flatMap((cell) => cell.fields).forEach((field) => {
+    this._selection.block.rows[index].cells.flatMap((cell) => cell.fields).forEach((field) => {
       if (field.type === 'image') addImage(field);
       else if (field.type === 'list') field.items.forEach((item) => addText(item.value));
       else addText(field.value);
@@ -1161,52 +1166,43 @@ export class EwBlockProperties extends LitElement {
   }
 
   _renderItems() {
-    if (!this._isMulti) return nothing;
-    const { fields, configured } = this._projectFields();
-    const busy = this._documentBusy;
+    if (!this._config.multi) return nothing;
+    const { fields, configured } = this._renderProjection();
+    const { busy } = this._write;
+    const canDrop = () => !this._write.busy && !!this._getItemView();
+    const move = (drag, to) => this._getItemView() && this._moveItem(drag.source, drag.index, to);
     return html`
       <section class="ew-block-items" aria-labelledby="block-items-heading">
         <div class="ew-block-items-header" ?inert=${busy}>
           <h4 id="block-items-heading" class="nx-form-field">Items</h4>
           <button type="button" class="nx-action-btn-icon nx-btn-sm"
             aria-label="Add item" title="Add item"
-            ?disabled=${this._disabled || !this._multiTemplateRow} @click=${this._onAddItem}>
+            ?disabled=${this._disabled || !this._config.templateRow} @click=${this._onAddItem}>
             <svg aria-hidden="true" viewBox="0 0 20 20"><use href="${ADD_ICON_SRC}#icon"></use></svg>
           </button>
         </div>
-        <ol class="ew-block-item-list">
-          ${Array.from({ length: this._itemCount + 1 }, (_, index) => html`
-            <li class="ew-block-drop-zone" role="presentation" aria-hidden="true"
-              ?data-drop-active=${this._dropIndex === index}
-              @dragover=${(e) => this._onItemDragOver(e, index)}
-              @dragleave=${() => this._onItemDragLeave(index)}
-              @drop=${(e) => this._onItemDrop(e, index)}></li>
-            ${index < this._itemCount ? html`
-            <li class="ew-block-item ew-block-multi-item ${this._dragIndex === index ? 'is-dragging' : ''}"
-              draggable=${!this._disabled && !busy && !this._expandedItems.has(index)}
+        ${this._renderDropList(ITEMS, this._itemCount, canDrop, move, (index) => html`
+            <li class="ew-block-item ew-block-multi-item ${this._isDragging(ITEMS, index) ? 'is-dragging' : ''}"
+              draggable=${!this._disabled && !busy && !this._ui.expanded.has(index)}
               tabindex=${this._disabled || busy ? -1 : 0}
               aria-label=${`Item ${index + 1}`} aria-keyshortcuts="Enter Space Alt+ArrowUp Alt+ArrowDown"
               title="Click to scroll to item. Drag to reorder, or press Alt+ArrowUp / Alt+ArrowDown"
               @click=${(e) => this._onItemClick(e, index)}
-              @dragstart=${(e) => this._onItemDragStart(e, index)}
+              @dragstart=${(e) => this._dragStart(e, ITEMS, index, this._getItemView(), ['application/x-da-block-item', String(index)])}
               @dragend=${this._clearDragState}
               @keydown=${(e) => this._onItemKeydown(e, index)}>
               <div class="ew-block-item-header" draggable=${!this._disabled} ?inert=${busy}>
-              <svg class="ew-block-item-grip" viewBox="0 0 16 16" aria-hidden="true">
-                <circle cx="5" cy="4" r="1"></circle><circle cx="11" cy="4" r="1"></circle>
-                <circle cx="5" cy="8" r="1"></circle><circle cx="11" cy="8" r="1"></circle>
-                <circle cx="5" cy="12" r="1"></circle><circle cx="11" cy="12" r="1"></circle>
-              </svg>
-              ${this._model?.fields.length || this._fieldDefinitions.length ? html`
+              ${GRIP}
+              ${this._config.model?.fields.length || this._config.definitions.length ? html`
               <button type="button" class="nx-action-btn-icon nx-btn-sm ew-block-item-toggle"
                 draggable="false" aria-label=${`Edit item ${index + 1} fields`}
-                aria-expanded=${this._expandedItems.has(index)}
+                aria-expanded=${this._ui.expanded.has(index)}
                 aria-controls=${`ew-block-item-fields-${index}`}
                 @click=${() => {
-                  const expanded = new Set(this._expandedItems);
+                  const expanded = new Set(this._ui.expanded);
                   if (expanded.has(index)) expanded.delete(index);
                   else expanded.add(index);
-                  this._expandedItems = expanded;
+                  this._patch('_ui', { expanded });
                 }}>
                 <svg viewBox="0 0 16 16" aria-hidden="true">
                   <path d="m6 4 4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5"></path>
@@ -1225,7 +1221,7 @@ export class EwBlockProperties extends LitElement {
                 <svg aria-hidden="true" viewBox="0 0 20 20"><use href="${DELETE_ICON_SRC}#icon"></use></svg>
               </button>
               </div>
-              ${this._expandedItems.has(index) ? html`
+              ${this._ui.expanded.has(index) ? html`
                 <div class="ew-block-item-fields" id=${`ew-block-item-fields-${index}`}
                   @click=${(e) => e.stopPropagation()}
                   @keydown=${(e) => e.stopPropagation()}
@@ -1234,121 +1230,107 @@ export class EwBlockProperties extends LitElement {
                   ${this._renderFieldList(fields.filter((field) => field.itemIndex === index), configured)}
                 </div>
               ` : nothing}
-            </li>` : nothing}`)}
-        </ol>
+            </li>`)}
       </section>`;
   }
 
-  async _loadFields({ keep = false } = {}) {
-    const loadId = (this._fieldLoadId ?? 0) + 1;
-    this._fieldLoadId = loadId;
-    this._multiTemplateRow = null;
-    this._libraryError = '';
+  // Publishes in stages, each only while `load` is the current load: start, model, template, error.
+  async _loadFields(load, { keep = false } = {}) {
+    const current = () => load === this._load && this.isConnected;
+    this._patch('_config', keep ? { templateRow: null, libraryError: '' } : {
+      templateRow: null,
+      libraryError: '',
+      multi: false,
+      definitions: [],
+      blockOptions: null,
+      settings: null,
+      generate: null,
+      model: null,
+      modelError: '',
+      modelNotice: '',
+    });
     this._clearDragState();
-    if (!keep) {
-      this._isMulti = false;
-      this._fieldDefinitions = [];
-      this._session.rich = null;
-      this._blockOptions = null;
-      this._siteSettings = null;
-      this._generateFieldsContext = null;
-      this._model = null;
-      this._modelError = '';
-      this._modelNotice = '';
-    }
-    const { org, site } = this._hashState ?? {};
-    const name = this._name;
-    const variant = this._variant;
-    if (!org || !site || !name || !this._actions) return;
+    if (!keep) this._session.rich = null;
+    const { org, site } = this._host;
+    const { name, variant } = this._selection;
+    if (!org || !site || !name || !this._host.actions) return;
     try {
       let loaded;
       try {
-        loaded = await loadBlockModel(this._actions.codeOrigin, name, variant);
+        loaded = await loadBlockModel(this._host.actions.codeOrigin, name, variant);
       } catch (error) {
-        if (loadId !== this._fieldLoadId || !this.isConnected) return;
-        this._model = null;
-        this._modelNotice = '';
-        this._modelError = `Unable to load block model: ${error.message}`;
-        this._fieldDefinitions = [];
-        this._generateFieldsContext = null;
+        if (!current()) return;
+        this._patch('_config', {
+          model: null,
+          modelNotice: '',
+          modelError: `Unable to load block model: ${error.message}`,
+          definitions: [],
+          generate: null,
+        });
         return;
       }
-      if (loadId !== this._fieldLoadId || !this.isConnected) return;
+      if (!current()) return;
       const model = loaded?.model ?? null;
       // The site's settings file holds the option lists of model fields and every link field's link types.
-      const [multi, { ext, blocks, warnings = [] }, options, settings] = await Promise.all([
-        isMultiBlock(org, site, name), loadBlockLibrary(org, site), loadBlockOptions(org, site),
-        loadSettings(this._actions.codeOrigin),
-      ]);
-      if (loadId !== this._fieldLoadId || !this.isConnected) return;
-      this._model = model;
-      this._modelError = '';
-      this._modelNotice = loaded?.notice ?? '';
-      this._isMulti = multi;
-      this._siteSettings = settings;
-      const siteRich = withLinkTypes(richtextSettings(settings), settings);
-      const richSettings = model ? withPreview(siteRich, loadStylesheet) : siteRich;
+      const [multi, { ext, blocks, warnings = [] }, options, settings] = await loadConfigSources({
+        org, site, name, codeOrigin: this._host.actions.codeOrigin,
+      });
+      if (!current()) return;
+      this._patch('_config', {
+        model, modelError: '', modelNotice: loaded?.notice ?? '', multi, settings,
+      });
+      const richSettings = siteRichConfig(settings, model, loadStylesheet);
       if (model) {
-        this._fieldDefinitions = [];
-        this._generateFieldsContext = null;
-        this._blockOptions = null;
-        // Rich cells compare as one field, so saving rich text is not a structure change.
-        this._modelRichCells = resolveModelFields(this._session.snapshot, model, { multi })
-          .filter((field) => field.type === 'richtext' && field.target)
-          .map(({ target }) => ({
-            type: 'richtext', rowIndex: target.rowIndex, cellIndex: target.cellIndex, multi,
-          }));
-        this._richConfig = richSettings;
+        this._patch('_config', { definitions: [], generate: null, blockOptions: null });
+        this._patch('_config', {
+          richCells: modelRichCells(this._session.snapshot, model, multi), richConfig: richSettings,
+        });
         this._watchPreview(richSettings);
-        this._session.rich = this._richContext();
         if (this._session.rich) await this._loadRich();
-        if (loadId !== this._fieldLoadId || !this.isConnected) return;
+        if (!current()) return;
       }
-      const match = model && !multi ? null : await getBlockFieldTemplate(blocks, name, variant, this._actions, {
-        block: this._itemTable, multi,
+      const match = model && !multi ? null : await getBlockFieldTemplate(blocks, name, variant, this._host.actions, {
+        block: this._selection.block, multi,
       });
       const row = multi
         ? match?.item.dom.rows[1] ?? await getMultiBlockTemplateRow(org, site, name) : null;
-      if (loadId !== this._fieldLoadId || !this.isConnected) return;
-      this._multiTemplateRow = row;
-      if (model) return;
-      this._blockOptions = processBlockOptions(options);
+      if (!current()) return;
+      if (model) {
+        this._patch('_config', { templateRow: row });
+        return;
+      }
+      this._patch('_config', { templateRow: row, blockOptions: processBlockOptions(options) });
       if (!match && warnings.some((warning) => (
         normalizeBlockName(warning.name) === normalizeBlockName(name)
       ))) throw new Error(`The template for ${name} is unavailable. Retry loading the library.`);
-      // A fallback example only has some of the selected tokens, so it is never a Repair target and
-      // its broken metadata just means no fields.
-      const { fallback } = match ?? {};
-      this._generateFieldsContext = {
-        org,
-        site,
-        name,
-        variant,
-        multi,
-        templateRowCount: match && !fallback ? match.template.rows.length : null,
-        librarySources: ext?.sources ?? [],
-        blockPath: fallback ? undefined : match?.path,
-      };
-      const definitions = fallback ? tryFieldDefinitions(match, multi) : buildBlockFieldDefinitions(match, { multi });
-      this._fieldDefinitions = definitions ?? [];
-      this._richConfig = richSettings;
+      // Published before the definitions are read, so invalid metadata becomes this template's Repair target.
+      this._patch('_config', {
+        generate: generateContext({
+          org, site, name, variant, multi, match, ext,
+        }),
+      });
+      // A fallback example's broken metadata just means no fields.
+      const definitions = match?.fallback
+        ? tryFieldDefinitions(match, multi) : buildBlockFieldDefinitions(match, { multi });
+      this._patch('_config', {
+        definitions: definitions ?? [],
+        richConfig: richSettings,
+        ...(!definitions || (match && 'fields' in match.item) ? { generate: null } : {}),
+      });
       this._session.rich = null;
-      if (!definitions || (match && 'fields' in match.item)) this._generateFieldsContext = null;
     } catch (error) {
-      if (loadId !== this._fieldLoadId || !this.isConnected) return;
-      this._libraryError = `Unable to load block fields: ${error.message}`;
-      if (this._generateFieldsContext) {
-        this._generateFieldsContext = {
-          ...this._generateFieldsContext,
-          validationError: error.message,
-        };
-      }
+      if (!current()) return;
+      const { generate } = this._config;
+      this._patch('_config', {
+        libraryError: `Unable to load block fields: ${error.message}`,
+        ...(generate ? { generate: { ...generate, validationError: error.message } } : {}),
+      });
     }
   }
 
   _onGenerateFields() {
-    const context = this._generateFieldsContext;
-    const block = this._itemTable;
+    const context = this._config.generate;
+    const { block } = this._selection;
     if (!context || !block || block.name !== context.name
       || block.variant !== context.variant) return;
     const library = context.librarySources.length
@@ -1429,50 +1411,49 @@ ${context.multi ? `Illustrative HTML ONLY: a repeating Cards block with THREE sa
 </div>
 `}
 Adapt the rows, cells, and labels to the actual selected library variant; do not blindly copy this example. Add the generated fields table to that variant's existing library metadata, or create associated library metadata if absent. Fill an empty fields entry if one exists. Preserve description, search tags, other metadata, all template content, and all other variants. Do not replace the block or edit the current page to add this schema. ${context.validationError ? 'Repair the existing invalid fields entry identified above; do not overwrite valid fields in other variants.' : 'If nonempty fields already exist in the source, report them rather than overwriting them.'} Show the generated table and identify the exact library document and variant to which it belongs.`;
-    this._fieldsGenerationRequested = true;
+    this._patch('_ui', { generationRequested: true });
     this._run('setPrompt', text, { autoSend: true });
   }
 
   async _onRefreshLibrary() {
-    const { org, site } = this._hashState ?? {};
-    const block = this._itemTable;
-    if (this._refreshingLibrary || !org || !site
-      || !block || block.name !== this._name
-      || block.variant !== this._variant) return;
-    this._refreshingLibrary = true;
+    const { org, site } = this._host;
+    const { block } = this._selection;
+    if (this._ui.refreshing || !org || !site
+      || !block || block.name !== this._selection.name
+      || block.variant !== this._selection.variant) return;
+    this._patch('_ui', { refreshing: true });
     resetBlockLibraryCache();
     resetBlockOptionsCache();
     resetBlockModelCache();
     const loading = this._reloadLibrary();
-    const loadId = this._fieldLoadId;
+    const load = this._load;
     try {
       await loading;
     } catch (error) {
-      if (loadId === this._fieldLoadId && this.isConnected) {
-        this._libraryError = `Unable to refresh block library: ${error.message}`;
+      if (load === this._load && this.isConnected) {
+        this._patch('_config', { libraryError: `Unable to refresh block library: ${error.message}` });
       }
     } finally {
-      this._refreshingLibrary = false;
+      this._patch('_ui', { refreshing: false });
     }
   }
 
   get _fields() {
-    if (this._model) {
+    if (this._config.model) {
       const rich = this._richContext();
-      this._session.rich = rich;
-      return resolveModelFields(this._session.snapshot, this._model, { multi: this._isMulti })
+      return resolveModelFields(this._session.snapshot, this._config.model, { multi: this._config.multi })
         .map((field) => (field.type === 'richtext' && field.target
           ? { ...field, ...richValue(field, rich) } : field))
         .map((field) => {
           if (!field.optionsKey || field.readOnly) return field;
-          const { values, error } = namedOptions(this._siteSettings, field.optionsKey);
+          const { values, error } = namedOptions(this._config.settings, field.optionsKey);
           return values ? { ...field, values } : { ...field, readOnly: true, error };
         });
     }
-    const options = this._blockOptions?.get(this._name);
-    const block = this._itemTable;
-    const definitions = this._fieldDefinitions ?? [];
-    const fields = this._isMulti
+    const options = this._config.blockOptions?.get(this._selection.name);
+    const { block } = this._selection;
+    const definitions = this._config.definitions ?? [];
+    const fields = this._config.multi
       ? Array.from({ length: block?.rows.length || 0 }, (_, itemIndex) => (
         resolveBlockFields(block, definitions, { itemIndex })
       )).flat()
@@ -1486,7 +1467,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   /** `_fields` with model conditions applied; `_fields` itself stays complete for the write path. */
   _projectFields() {
-    if (!this._model) return { fields: this._fields, controllers: new Set(), configured: false };
+    if (!this._config.model) return { fields: this._fields, controllers: new Set(), configured: false };
     return projectModelConditions(this._fields, (field) => this._conditionValue(field));
   }
 
@@ -1501,8 +1482,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     return this._session.value(field, field.property || 'value');
   }
 
-  _isHiddenKey(key) {
-    return this._projectFields().fields.some((field) => field.key === key && field.hidden);
+  _isHiddenKey(key, { fields } = this._projectFields()) {
+    return fields.some((field) => field.key === key && field.hidden);
   }
 
   // A control removed by its rule blurs; that blur must not save. The draft is kept for when it shows again.
@@ -1523,23 +1504,25 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     if (this._projectFields().controllers.has(field.key)) this.requestUpdate();
   }
 
-  _viewContext() {
-    return {
-      connection: this._connection,
-      documentId: this._session?.snapshot?.documentId,
-      block: this._itemTable?.target,
-    };
+  // What one update renders, computed at most once from the state it starts with. Only this update's
+  // willUpdate, render and updated read it; handlers run between updates and project live state.
+  _renderProjection() {
+    this._view.projection ??= this._projectFields();
+    return this._view.projection;
   }
 
   willUpdate(changed) {
     super.willUpdate?.(changed);
-    this._validation = this._readValidation();
+    this._view = {};
+    this._view.validation = this._readValidation(() => this._renderProjection());
     this._captureSections();
     this._focusIntent = null;
-    const view = this._viewContext();
+    const view = this._viewKey;
     const control = this.shadowRoot?.activeElement;
     const key = control?.closest?.('[data-field-key]')?.dataset.fieldKey;
-    if (key && sameView(this._renderedView, view) && this._isHiddenKey(key)) this._focusIntent = { ...view, control };
+    if (key && view?.target && view === this._renderedView && this._isHiddenKey(key, this._renderProjection())) {
+      this._focusIntent = { view, control };
+    }
   }
 
   // When the hidden control took focus with it (focus is nowhere else), focus the Block button.
@@ -1548,8 +1531,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     this._reconcileSections();
     this._announceValidation();
     const intent = this._focusIntent;
-    this._renderedView = this._viewContext();
-    if (!intent || !this.isConnected || !sameView(intent, this._renderedView)
+    this._renderedView = this._viewKey;
+    if (!intent || !this.isConnected || intent.view !== this._renderedView
       || this.shadowRoot.contains(intent.control) || this.shadowRoot.activeElement) return;
     const outer = this.getRootNode().activeElement;
     if (outer && outer !== document.body && outer !== document.documentElement) return;
@@ -1558,7 +1541,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   _captureField(field) {
-    if (this._disabled || this._documentBusy || !this._itemTable || !field.target || field.readOnly
+    if (this._disabled || this._write.busy || !this._selection.block || !field.target || field.readOnly
       || !this._fields.flatMap((current) => [current, ...(current.items ?? [])])
         .some((current) => current.key === field.key && !current.readOnly)) return null;
     return this._session.capture(field.target);
@@ -1568,7 +1551,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const { snapshot } = this._session;
     return this.isConnected && !this._disabled && snapshot?.documentId === target.documentId
       && snapshot.liveBlockSignature === target.liveBlockSignature
-      && snapshot.revision === target.revision && sameTarget(target.target, this._itemTable?.target);
+      && snapshot.revision === target.revision && sameTarget(target.target, this._selection.block?.target);
   }
 
   _commitText(field, value) {
@@ -1595,21 +1578,21 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   async _commitValue(field, property, value, type, owner = field) {
     if (this._disabled || !field.target || field.readOnly) return null;
     const session = this._session;
-    const connection = this._connection;
-    const errorGeneration = this._fieldErrorGeneration;
+    const { connection } = this._host;
+    const { errorGeneration } = this._write;
     const key = session.draft(field, property, value);
     const draft = session.drafts.get(key);
     const image = property === ALT_STATE;
     const review = image && this._captureReview(value);
-    const pending = this._fieldWriteQueue.then(async () => {
-      while (this.isConnected && this._connection === connection && this._documentOperation) {
+    const pending = this._write.queue.then(async () => {
+      while (this.isConnected && this._host.connection === connection && this._write.operation) {
         // eslint-disable-next-line no-await-in-loop
-        await this._documentOperation;
+        await this._write.operation;
       }
-      if (!this.isConnected || this._connection !== connection
+      if (!this.isConnected || this._host.connection !== connection
         || this._session !== session || session.drafts.get(key) !== draft
-        || this._fieldErrorGeneration !== errorGeneration
-        || OUT_OF_SYNC_ERRORS.has(this._fieldErrorCode)) return null;
+        || this._write.errorGeneration !== errorGeneration
+        || OUT_OF_SYNC_ERRORS.has(this._write.error?.code)) return null;
       if (property === 'linkValue' && this._isHiddenKey(owner.key)) return null;
       // Alt text and Decorative share one draft: only the latest of their queued intents is written.
       if (image && (draft.value !== value || this._isHiddenKey(field.key))) return null;
@@ -1634,7 +1617,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         ? { href: link.href, ...(buttonStyle !== null && buttonStyle !== current.buttonStyle ? { buttonStyle } : {}) }
         : { [property === 'href' ? 'href' : 'value']: image ? JSON.parse(value)[1] : value };
       const result = await this._apply(edit.request, { type, target: edit.request.target, ...payload });
-      const answered = result && this.isConnected && this._connection === connection
+      const answered = result && this.isConnected && this._host.connection === connection
         && session.drafts.get(key) === draft;
       const acknowledged = answered && (session.acknowledge(edit, property, value, result.reply)
         || (image && this._acknowledgeStoredAlt(edit, value, result.reply)));
@@ -1643,7 +1626,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
       this.requestUpdate();
       return result;
     });
-    this._fieldWriteQueue = pending;
+    this._patch('_write', { queue: pending });
     return pending;
   }
 
@@ -1663,7 +1646,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const [, alt] = JSON.parse(replyField(reply, target)[ALT_STATE]);
     if ((alt === null) !== (intended === null) || (alt === '') !== (intended === '')) {
       this._setFieldError({ code: 'ALT_NOT_STORED', message: 'The page did not keep this alt text as entered. The sidebar shows what it kept.' });
-    } else if (review && this._altReminders.get(review.key) === review.reminder) {
+    } else if (review && this._session.altReminders.get(review.key) === review.reminder) {
       this._review(review, target, reply.blocks);
     }
   }
@@ -1711,27 +1694,27 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   _confirmAlt(field, token, draft) {
     const session = this._session;
-    const connection = this._connection;
-    const errorGeneration = this._fieldErrorGeneration;
+    const { connection } = this._host;
+    const { errorGeneration } = this._write;
     const request = draft ? session.capture(draft.target, draft.snapshot) : session.capture(field.target);
     const review = this._captureReview(token);
-    if (!review) return this._fieldWriteQueue;
-    const pending = this._fieldWriteQueue.then(async () => {
-      while (this.isConnected && this._connection === connection && this._documentOperation) {
+    if (!review) return this._write.queue;
+    const pending = this._write.queue.then(async () => {
+      while (this.isConnected && this._host.connection === connection && this._write.operation) {
         // eslint-disable-next-line no-await-in-loop
-        await this._documentOperation;
+        await this._write.operation;
       }
       const current = this._fields.find((entry) => entry.key === field.key && !entry.readOnly);
-      if (!this.isConnected || this._connection !== connection || this._session !== session
-        || this._fieldErrorGeneration !== errorGeneration || OUT_OF_SYNC_ERRORS.has(this._fieldErrorCode)
+      if (!this.isConnected || this._host.connection !== connection || this._session !== session
+        || this._write.errorGeneration !== errorGeneration || OUT_OF_SYNC_ERRORS.has(this._write.error?.code)
         || this._isHiddenKey(field.key) || !this._isFieldTargetCurrent(request)
         || current?.[ALT_STATE] !== token || session.value(current, ALT_STATE) !== token
-        || this._altReminders.get(review.key) !== review.reminder) return null;
+        || this._session.altReminders.get(review.key) !== review.reminder) return null;
       this._review(review, request.target, session.snapshot.blocks);
       this.requestUpdate();
       return null;
     });
-    this._fieldWriteQueue = pending;
+    this._patch('_write', { queue: pending });
     return pending;
   }
 
@@ -1763,20 +1746,28 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   // The preview stylesheet only styles the editing surface, so fields are published before it arrives, and
   // its failure is a warning beside an editor that keeps working, with its draft.
   _watchPreview(settings) {
-    this._richWarning = '';
+    this._patch('_config', { richWarning: '' });
     settings.sheet?.catch(() => {
-      if (this._richConfig !== settings) return;
-      this._richWarning = previewWarning(settings);
-      this.requestUpdate();
+      if (this._config.richConfig !== settings) return;
+      this._patch('_config', { richWarning: previewWarning(settings) });
     });
   }
 
-  // The codec for the site's custom styles, once DA's modules have loaded.
-  get _richCodec() { return this._richCodecs?.(this._richConfig.styles); }
+  // DA's rich text modules: `{ pending }` while loading, then `{ codec }`, or `{ error }`, which the next load
+  // retries. The codec reads rich cells, so the session's rich projection follows it.
+  get _richModules() { return this._richLoad; }
+
+  set _richModules(modules) {
+    this._richLoad = modules;
+    this._syncRich();
+  }
+
+  // The rich cell codec, once DA's modules have loaded.
+  get _richCodec() { return this._richModules?.codec; }
 
   // The selected block's rich cells and, once loaded, the codec that reads them.
   _richContext() {
-    const definitions = (this._model && this._modelRichCells) || [];
+    const definitions = (this._config.model && this._config.richCells) || [];
     const inspectCell = this._richCodec?.inspectCell;
     const projection = richProjection(definitions);
     return projection && (inspectCell ? { ...projection, inspectCell } : projection);
@@ -1784,19 +1775,18 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   // Loaded on first use, so blocks without rich text never load DA's parser.
   _loadRich() {
-    if (this._richReady || this._richLoading) return this._richLoading;
-    this._richError = '';
-    const codecs = import('./rich/codec.js').then((module) => module.loadRichCodecs());
-    this._richLoading = Promise.all([codecs, import('./rich-text.js')]).then(([loaded]) => {
-      this._richCodecs = loaded;
-      this._richReady = true;
-    }, (error) => {
-      this._richError = `The rich text editor is unavailable: ${error.message}`;
-    }).finally(() => {
-      this._richLoading = null;
+    if (this._richModules?.codec) return null;
+    if (this._richModules?.pending) return this._richModules.pending;
+    const codec = import('./rich/codec.js').then((module) => module.loadRichCodec());
+    const pending = Promise.all([codec, import('./rich-text.js')]).then(
+      ([loaded]) => ({ codec: loaded }),
+      (error) => ({ error: `The rich text editor is unavailable: ${error.message}` }),
+    ).then((result) => {
+      this._richModules = result;
       this.requestUpdate();
     });
-    return this._richLoading;
+    this._richModules = { pending };
+    return pending;
   }
 
   // The session keys drafts by target, which is not the field key for model fields.
@@ -1827,22 +1817,22 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   /** Saves the latest rich text draft for the field, superseding saves still waiting in the queue. */
   _saveRich(key) {
     const session = this._session;
-    const connection = this._connection;
-    const errorGeneration = this._fieldErrorGeneration;
+    const { connection } = this._host;
+    const { errorGeneration } = this._write;
     const draftKey = this._richDraftKey(key);
     const draft = session.drafts.get(draftKey);
-    if (!draft) return this._fieldWriteQueue;
+    if (!draft) return this._write.queue;
     draft.saveGeneration = (draft.saveGeneration ?? 0) + 1;
     const generation = draft.saveGeneration;
-    const pending = this._fieldWriteQueue.then(async () => {
-      while (this.isConnected && this._connection === connection && this._documentOperation) {
+    const pending = this._write.queue.then(async () => {
+      while (this.isConnected && this._host.connection === connection && this._write.operation) {
         // eslint-disable-next-line no-await-in-loop
-        await this._documentOperation;
+        await this._write.operation;
       }
-      if (!this.isConnected || this._connection !== connection
+      if (!this.isConnected || this._host.connection !== connection
         || session.drafts.get(draftKey) !== draft
-        || draft.saveGeneration !== generation || this._fieldErrorGeneration !== errorGeneration
-        || (OUT_OF_SYNC_ERRORS.has(this._fieldErrorCode) && this._fieldErrorCode !== 'STALE_LIVE')
+        || draft.saveGeneration !== generation || this._write.errorGeneration !== errorGeneration
+        || (OUT_OF_SYNC_ERRORS.has(this._write.error?.code) && this._write.error?.code !== 'STALE_LIVE')
         // An unconfirmed write may have landed: only a newer live document can show what is there.
         || (draft.unconfirmed !== undefined && draft.unconfirmed === session.snapshot?.revision)) return null;
       const field = this._fields.find((entry) => entry.key === key && !entry.readOnly);
@@ -1857,12 +1847,11 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         this._setFieldError({ code: 'STALE_LIVE' });
         return null;
       }
-      const result = await this._apply(edit.request, {
-        type: 'setCellHtml', target: edit.request.target, value, styles: this._richConfig.styles,
-      });
-      const current = this.isConnected && this._connection === connection && session.drafts.get(draftKey) === draft;
+      const result = await this._apply(edit.request, { type: 'setCellHtml', target: edit.request.target, value });
+      const current = this.isConnected && this._host.connection === connection
+        && session.drafts.get(draftKey) === draft;
       // A write that certainly did not happen can be retried at once.
-      const unwritten = !result && (this._fieldErrorCode === 'BUSY' || this._fieldErrorUnsent);
+      const unwritten = !result && (this._write.error?.code === 'BUSY' || this._write.error?.unsent);
       if (current && !unwritten && !(result && session.acknowledgeRich(edit, result))) {
         draft.unconfirmed = session.snapshot?.revision;
         if (result) {
@@ -1875,7 +1864,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
       this.requestUpdate();
       return result;
     });
-    this._fieldWriteQueue = pending;
+    this._patch('_write', { queue: pending });
     return pending;
   }
 
@@ -1907,9 +1896,10 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const discard = html`<button type="button" class="nx-form-btn-secondary"
       @click=${() => this._discardRich(field.key)}>Discard changes</button>`;
     // Loading and dependency state come first: until the codec runs, no cell is known to be lossy.
-    if (this._richError) return html`<p class="nx-input-error-msg" role="alert">${this._richError}</p>`;
-    if (!this._richReady) return html`<p>Loading editor…</p>`;
-    const policy = richCapabilities(field.schema, this._richConfig);
+    const { codec, error } = this._richModules ?? {};
+    if (error) return html`<p class="nx-input-error-msg" role="alert">${error}</p>`;
+    if (!codec) return html`<p>Loading editor…</p>`;
+    const policy = richCapabilities(field.schema, this._config.richConfig);
     if (policy.error) return html`<p class="nx-input-error-msg" role="alert">${policy.error}</p>`;
     if (field.readOnly) {
       return html`<p>${field.reason || "This content is read-only: the rich text editor can't edit it here."}</p>
@@ -1921,46 +1911,53 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const target = `${this._richTarget}:${field.key}`;
     const description = [help, value && `Default: ${value}`].filter(Boolean);
     const editorConfig = {
-      codec: this._richCodec,
+      codec,
       target,
       policy,
       label: field.label,
       description,
-      site: this._richConfig,
+      site: this._config.richConfig,
     };
     return html`
-      ${this._richWarning ? html`<p class="ew-block-field-warning" role="status">${this._richWarning}</p>` : nothing}
+      ${this._config.richWarning ? html`<p class="ew-block-field-warning" role="status">${this._config.richWarning}</p>` : nothing}
       <ew-rich-text .value=${this._session.value(field, 'value')}
         .config=${editorConfig}
-        .disabled=${this._disabled || this._documentBusy}
+        .disabled=${this._disabled || this._write.busy}
         @ew-rich-text-change=${(event) => this._richChange(field.key, event.detail, event.target.pendingBase)}></ew-rich-text>
       <div>
         <button type="button" class="nx-form-btn-primary"
-          ?disabled=${!dirty || this._disabled || this._documentBusy}
+          ?disabled=${!dirty || this._disabled || this._write.busy}
           @click=${(event) => this._saveRichFromButton(field.key, event.currentTarget)}>Save changes</button>
-        ${dirty && !this._fieldError ? discard : nothing}
+        ${dirty && !this._write.error?.message ? discard : nothing}
       </div>`;
   }
 
   _setFieldError(error, action) {
-    this._fieldErrorGeneration += 1;
-    this._fieldErrorCode = error.code || '';
-    this._fieldErrorUnsent = error.unsent === true;
-    this._fieldError = OUT_OF_SYNC_ERRORS.has(error.code)
-      ? `${error.code}: The document or selection changed. Discard changes to use the current values.`
-      : `${error.code || action}: ${error.message}`;
+    this._patch('_write', {
+      errorGeneration: this._write.errorGeneration + 1,
+      error: {
+        code: error.code || '',
+        unsent: error.unsent === true,
+        message: OUT_OF_SYNC_ERRORS.has(error.code)
+          ? `${error.code}: The document or selection changed. Discard changes to use the current values.`
+          : `${error.code || action}: ${error.message}`,
+      },
+    });
+  }
+
+  // Unlike _setFieldError, keeps errorGeneration: only an out-of-sync code stops the writes already queued.
+  _showError(code, message) {
+    this._patch('_write', { error: { code, message, unsent: false } });
   }
 
   async _run(action, ...args) {
-    const connection = this._connection;
-    this._fieldError = '';
-    this._fieldErrorCode = '';
-    this._fieldErrorUnsent = false;
+    const { connection } = this._host;
+    this._patch('_write', { error: null });
     try {
-      if (!this._actions?.[action]) throw new Error('This feature is unavailable with the standard SDK.');
-      return await this._actions[action](...args);
+      if (!this._host.actions?.[action]) throw new Error('This feature is unavailable with the standard SDK.');
+      return await this._host.actions[action](...args);
     } catch (error) {
-      if (this.isConnected && this._connection === connection) {
+      if (this.isConnected && this._host.connection === connection) {
         this._setFieldError(error, action);
       }
       return null;
@@ -1968,31 +1965,27 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   async _apply(request, change) {
-    if (this._documentBusy) {
-      this._fieldErrorCode = 'BUSY';
-      this._fieldError = 'Wait for the current document operation.';
+    if (this._write.busy) {
+      this._showError('BUSY', 'Wait for the current document operation.');
       return null;
     }
-    this._documentBusy = true;
+    this._patch('_write', { busy: true });
     const operation = this._run('applyChanges', {
       ...request, changes: Array.isArray(change) ? change : [change],
     });
-    this._documentOperation = operation;
+    this._patch('_write', { operation });
     try {
       return await operation;
     } finally {
-      if (this._documentOperation === operation) {
-        this._documentBusy = false;
-        this._documentOperation = null;
-      }
+      if (this._write.operation === operation) this._patch('_write', { busy: false, operation: null });
     }
   }
 
   // The write changes the revision, so only the connection, document and selected block are compared.
   _sameBlockSelected({ connection, request }) {
-    return this.isConnected && !this._disabled && connection === this._connection
+    return this.isConnected && !this._disabled && connection === this._host.connection
       && this._session.snapshot?.documentId === request.documentId
-      && sameTarget(request.target, this._itemTable?.target);
+      && sameTarget(request.target, this._selection.block?.target);
   }
 
   _renderModelOptional(field) {
@@ -2002,7 +1995,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     return html`
       <button type="button" class="nx-form-btn-secondary ew-block-row-action"
         data-model-field=${field.name} data-row-action=${action}
-        ?disabled=${this._disabled || this._documentBusy || !!reason}
+        ?disabled=${this._disabled || this._write.busy || !!reason}
         aria-describedby=${reason ? reasonId : nothing}
         @click=${() => this._onModelOptional(field, action)}>
         ${`${field.missing ? 'Add' : 'Remove'} ${field.label}`}
@@ -2011,9 +2004,11 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   async _onModelOptional(field, action) {
-    const context = { connection: this._connection, request: this._session.capture(this._itemTable?.target) };
+    const context = {
+      connection: this._host.connection, request: this._session.capture(this._selection.block?.target),
+    };
     const changes = field.optional?.changes;
-    if (!changes || !context.request || this._disabled || this._documentBusy) return;
+    if (!changes || !context.request || this._disabled || this._write.busy) return;
     const { target } = context.request;
     const batch = changes.map(({
       rowIndex, cellIndex, fieldIndex, ...change
@@ -2044,7 +2039,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         </div>`;
     }
     const locked = this._disabled || !field.target || field.readOnly;
-    const disabled = locked || this._documentBusy;
+    const disabled = locked || this._write.busy;
     const queued = usesRadios(field) || field.href !== undefined
       || field.items?.some((item) => item.href !== undefined);
     const image = field.type === 'image' ? this._renderFieldNotes(field) : null;
@@ -2061,13 +2056,13 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     if (field.type === 'richtext') control = this._renderRichField(field);
     return html`
           <div class="nx-form-field ew-block-field ${field.type === 'list' || field.href !== undefined ? 'ew-block-field-group' : ''}"
-            data-field=${field.label} data-field-key=${keyed ? field.key : nothing} ?inert=${this._documentBusy && !queued}
+            data-field=${field.label} data-field-key=${keyed ? field.key : nothing} ?inert=${this._write.busy && !queued}
             data-template-row=${field.rowStatus ? field.rowIndex : nothing}
             aria-disabled=${(queued ? locked : disabled) || field.readOnly}>
             ${field.type === 'image' && (!field.modelField || field.property === 'value') ? html`
               <label>${field.label}</label>
               ${field.value ? html`<img class="ew-block-field-image"
-                src=${this._imagePreviews?.get(field.previewSrc || field.value) ?? nothing}
+                src=${this._host.imagePreviews?.get(field.previewSrc || field.value) ?? nothing}
                 alt=${field.alt || ''}>` : nothing}
               <input type="file" hidden accept=${Object.values(IMAGE_FILE_TYPES).join(',')}
                 ?disabled=${disabled} @change=${this._uploadImage}>
@@ -2130,7 +2125,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         return html`
           <fieldset class="ew-block-field-container"><legend>${section.label}</legend>${help}${content}</fieldset>`;
       }
-      const key = JSON.stringify([normalizeBlockName(this._name), tokenKeys(this._variant).sort(), section.id]);
+      const { name, variant } = this._selection;
+      const key = JSON.stringify([normalizeBlockName(name), tokenKeys(variant).sort(), section.id]);
       return html`
         <details class="ew-block-field-section" data-section-key=${key} open @toggle=${this._onSectionToggle}>
           <summary>${section.label}</summary>
@@ -2140,51 +2136,51 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   _renderEditError(inert = false) {
-    if (!this._fieldError) return nothing;
+    if (!this._write.error?.message) return nothing;
     return html`
-      <p class="nx-input-error-msg" role="alert">${this._fieldError}</p>
-      ${this._session.drafts.size || OUT_OF_SYNC_ERRORS.has(this._fieldErrorCode) ? html`
+      <p class="nx-input-error-msg" role="alert">${this._write.error?.message}</p>
+      ${this._session.drafts.size || OUT_OF_SYNC_ERRORS.has(this._write.error?.code) ? html`
         <button type="button" class="nx-form-btn-secondary" ?inert=${inert}
           @click=${this._discardDrafts}>Discard changes</button>` : nothing}`;
   }
 
   _renderFields() {
-    const { fields, configured } = this._isMulti ? {} : this._projectFields();
+    const { fields, configured } = this._config.multi ? {} : this._renderProjection();
     return html`
-      ${this._model || this._modelError || this._modelNotice ? html`
+      ${this._config.model || this._config.modelError || this._config.modelNotice ? html`
         <button type="button" class="nx-form-btn-secondary"
-          ?disabled=${this._refreshingLibrary}
-          @click=${this._onRefreshLibrary}>${this._refreshingLibrary ? 'Refreshing...' : 'Refresh model'}</button>
+          ?disabled=${this._ui.refreshing}
+          @click=${this._onRefreshLibrary}>${this._ui.refreshing ? 'Refreshing...' : 'Refresh model'}</button>
       ` : nothing}
-      ${this._generateFieldsContext ? html`
+      ${this._config.generate ? html`
         <button type="button" class="nx-form-btn-secondary ew-block-generate-fields"
-          ?inert=${this._documentBusy} ?disabled=${this._refreshingLibrary}
+          ?inert=${this._write.busy} ?disabled=${this._ui.refreshing}
           @click=${this._onGenerateFields}>
-          ${this._generateFieldsContext.validationError ? 'Repair fields' : 'Generate fields'}
+          ${this._config.generate.validationError ? 'Repair fields' : 'Generate fields'}
         </button>
       ` : nothing}
-      ${this._fieldsGenerationRequested && !this._fieldDefinitions.length ? html`
+      ${this._ui.generationRequested && !this._config.definitions.length ? html`
         <button type="button" class="nx-form-btn-secondary ew-block-refresh-library"
-          ?inert=${this._documentBusy} ?disabled=${this._refreshingLibrary} @click=${this._onRefreshLibrary}>
-          ${this._refreshingLibrary ? 'Refreshing...' : 'Refresh'}
+          ?inert=${this._write.busy} ?disabled=${this._ui.refreshing} @click=${this._onRefreshLibrary}>
+          ${this._ui.refreshing ? 'Refreshing...' : 'Refresh'}
         </button>
       ` : nothing}
-      ${this._isMulti ? nothing : this._renderFieldList(fields, configured)}
-      ${this._libraryError ? html`<p class="nx-input-error-msg" role="alert">${this._libraryError}</p>` : nothing}
-      ${this._modelError ? html`<p class="nx-input-error-msg" role="alert">${this._modelError}</p>` : nothing}
-      ${this._modelNotice ? html`<p class="ew-block-model-notice" role="status">${this._modelNotice}</p>` : nothing}
-      ${this._renderEditError(this._documentBusy)}`;
+      ${this._config.multi ? nothing : this._renderFieldList(fields, configured)}
+      ${this._config.libraryError ? html`<p class="nx-input-error-msg" role="alert">${this._config.libraryError}</p>` : nothing}
+      ${this._config.modelError ? html`<p class="nx-input-error-msg" role="alert">${this._config.modelError}</p>` : nothing}
+      ${this._config.modelNotice ? html`<p class="ew-block-model-notice" role="status">${this._config.modelNotice}</p>` : nothing}
+      ${this._renderEditError(this._write.busy)}`;
   }
 
   _captureVariantContext() {
-    const { org, site } = this._hashState ?? {};
-    if (!this._hasBlock || !this._itemTable || !org || !site) return null;
+    const { org, site } = this._host;
+    if (!this._hasBlock || !org || !site) return null;
     return {
       org,
       site,
-      name: normalizeBlockName(this._name),
+      name: normalizeBlockName(this._selection.name),
       documentId: this._session.snapshot?.documentId,
-      target: this._itemTable.target,
+      target: this._selection.block.target,
     };
   }
 
@@ -2200,27 +2196,30 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   // Runs synchronously on reload so a different document or block never shows stale choices.
   _resetVariantContext() {
-    const loadId = (this._variantLoadId ?? 0) + 1;
-    this._variantLoadId = loadId;
     const next = this._captureVariantContext();
     if (!this._sameVariantContext(this._variantContext, next)) {
       this._variantContext = next;
       this._variantOptions = [];
-      this._variantGroups = [];
     }
-    return loadId;
   }
 
-  async _loadVariants() {
-    const loadId = this._resetVariantContext();
+  // Groups come only from model classes fields, and still apply if the library fails.
+  get _variantGroups() {
+    const model = this._variantContext && this._config.model;
+    if (!model) return [];
+    if (!groupsByModel.has(model)) groupsByModel.set(model, modelVariantGroups(model));
+    return groupsByModel.get(model);
+  }
+
+  // Choices publish only from the newest load, kept or not, so an older load that resolves last never wins.
+  async _loadVariants(load) {
+    this._resetVariantContext();
     const context = this._variantContext;
     if (!context) return;
     const { org, site, name } = context;
-    // Groups come only from model classes fields, and still apply if the library fails.
-    this._variantGroups = this._model ? modelVariantGroups(this._model) : [];
     const { blocks } = await loadBlockLibrary(org, site);
     const options = await getBlockVariantChoices(blocks, name);
-    if (loadId !== this._variantLoadId || !this._isVariantContextCurrent(context)) return;
+    if (load !== this._load || !this._isVariantContextCurrent(context)) return;
     this._variantOptions = options;
   }
 
@@ -2232,7 +2231,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   _legacyVariant(fields) {
     const independent = this._independentTokens(fields);
-    return independent.length ? replaceTokens(this._variant, independent) : this._variant;
+    return independent.length ? replaceTokens(this._selection.variant, independent) : this._selection.variant;
   }
 
   _legacyVariantValue(variant) {
@@ -2240,7 +2239,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   _oneGroupState(group) {
-    const selected = group.options.filter((option) => hasToken(this._variant, option.value));
+    const selected = group.options.filter((option) => hasToken(this._selection.variant, option.value));
     const conflict = selected.length > 1;
     const value = selected.length ? `${group.options.indexOf(selected[0])}` : 'none';
     return {
@@ -2251,9 +2250,9 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   async _writeVariant(value, control, context) {
-    if (!this._isVariantContextCurrent(context) || this._disabled || this._documentBusy
-      || sameTokens(value, this._variant)) return;
-    const request = this._session.capture(this._itemTable.target);
+    if (!this._isVariantContextCurrent(context) || this._disabled || this._write.busy
+      || sameTokens(value, this._selection.variant)) return;
+    const request = this._session.capture(this._selection.block.target);
     await this._keepFocus(
       () => this._apply(request, { type: 'setBlockVariant', target: request.target, value }),
       () => control,
@@ -2272,7 +2271,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   // Switches come only from a model's boolean classes fields.
   _switchFields() {
-    return this._model ? modelTokenFields(this._model) : [];
+    return this._config.model ? modelTokenFields(this._config.model) : [];
   }
 
   _onVariantChange(e, context = this._variantContext) {
@@ -2281,32 +2280,32 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const value = e.detail?.value;
     if (value !== '' && !this._variantOptions.some((option) => option.value === value)) return undefined;
     const independent = new Set(this._independentTokens(fields).map(normalizeBlockName));
-    const kept = splitTokens(this._variant).filter((token) => independent.has(normalizeBlockName(token)));
+    const kept = splitTokens(this._selection.variant).filter((token) => independent.has(normalizeBlockName(token)));
     return this._writeVariant(kept.length ? replaceTokens(value, [], kept) : value, e.currentTarget, context);
   }
 
   _onTokenToggle(event, entry, context, model) {
     const control = event.currentTarget;
     const { checked } = control;
-    control.checked = hasToken(this._variant, entry.token);
-    if (!model || model !== this._model) return undefined;
+    control.checked = hasToken(this._selection.variant, entry.token);
+    if (!model || model !== this._config.model) return undefined;
     const current = this._switchFields().some((field) => hasToken(field.token, entry.token)
       && field.label === entry.label);
     if (!current) return undefined;
-    const value = replaceTokens(this._variant, [entry.token], checked ? [entry.token] : []);
+    const value = replaceTokens(this._selection.variant, [entry.token], checked ? [entry.token] : []);
     return this._writeVariant(value, control, context);
   }
 
   _renderTokenFields(fields) {
     const context = this._variantContext;
-    const model = this._model;
-    const disabled = this._disabled || this._documentBusy;
+    const { model } = this._config;
+    const disabled = this._disabled || this._write.busy;
     return fields.map((entry, index) => {
       const { describedBy, notes } = this._renderFieldNotes({ key: `switch-${index}`, schema: entry });
       return html`
         <div class="nx-form-field ew-block-switch-field">
           <label class="ew-block-switch">
-            <input type="checkbox" role="switch" .checked=${hasToken(this._variant, entry.token)}
+            <input type="checkbox" role="switch" .checked=${hasToken(this._selection.variant, entry.token)}
               ?disabled=${disabled} aria-describedby=${describedBy || nothing}
               @change=${(event) => this._onTokenToggle(event, entry, context, model)}>
             <span class="ew-block-switch-track" aria-hidden="true"></span>
@@ -2323,18 +2322,18 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const { checked } = control;
     const choice = event.detail?.value;
     // Controls only ever show the document's variant; a successful write re-renders them.
-    if (many) control.checked = hasToken(this._variant, option.value);
+    if (many) control.checked = hasToken(this._selection.variant, option.value);
     else control.value = this._oneGroupState(group).value;
     if (!this._variantGroups.includes(group)) return undefined;
     const picked = many ? option : group.options.find((entry, index) => `${index}` === choice);
     if (!picked && choice !== 'none') return undefined;
     const remove = many ? [option.value] : group.options.map((entry) => entry.value);
     const add = picked && (checked || !many) ? [picked.value] : [];
-    return this._writeVariant(replaceTokens(this._variant, remove, add), control, context);
+    return this._writeVariant(replaceTokens(this._selection.variant, remove, add), control, context);
   }
 
   _renderVariantGroup(group, index, context) {
-    const disabled = this._disabled || this._documentBusy;
+    const disabled = this._disabled || this._write.busy;
     const state = this._oneGroupState(group);
     const helpId = `ew-variant-${index}-help`;
     return html`
@@ -2344,7 +2343,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
             <legend>${group.name}</legend>
             ${group.options.map((option) => html`
               <label>
-                <input type="checkbox" .checked=${hasToken(this._variant, option.value)}
+                <input type="checkbox" .checked=${hasToken(this._selection.variant, option.value)}
                   @change=${(event) => this._onGroupChange(event, group, context, option)}>
                 <span>${option.label}</span>
               </label>`)}
@@ -2375,7 +2374,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
       ...this._variantGroups.flatMap((group) => group.options.map((option) => normalizeBlockName(option.value))),
       ...fields.map((entry) => normalizeBlockName(entry.token)),
     ]);
-    const unknown = splitTokens(this._variant).filter((token) => !known.has(normalizeBlockName(token)));
+    const unknown = splitTokens(this._selection.variant).filter((token) => !known.has(normalizeBlockName(token)));
     return html`
       ${this._variantGroups.map((group, index) => this._renderVariantGroup(group, index, context))}
       ${unknown.length ? html`<p class="ew-block-variant-note">Other tokens (kept): ${unknown.join(', ')}</p>` : nothing}`;
@@ -2389,7 +2388,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     const context = this._variantContext;
     return html`
       <div class="nx-form-field ew-pm-control ew-block-variant"
-        ?inert=${this._disabled || this._documentBusy} aria-disabled=${this._disabled || this._documentBusy}>
+        ?inert=${this._disabled || this._write.busy} aria-disabled=${this._disabled || this._write.busy}>
         <span>Variant</span>
         <nx-picker size="m" variant="field" placement="below-start"
           aria-label="Block variant"
@@ -2404,7 +2403,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   _openBlockLibrary() {
-    if (!this._itemTable || this._documentBusy) return null;
+    if (!this._selection.block || this._write.busy) return null;
     return this._run('showPanel', 'blocks');
   }
 
@@ -2414,7 +2413,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
       <label class="nx-form-field ew-admin-selector">
         <span>Admin environment</span>
         <select class="nx-input"
-          ?disabled=${this._documentBusy}
+          ?disabled=${this._write.busy}
           @change=${(event) => setAdminEnvironment(event.target.value)}>
           ${!Object.values(ADMIN_URLS).includes(config.admin)
     ? html`<option value=${config.admin} selected disabled>Custom (${config.admin})</option>` : nothing}
@@ -2427,34 +2426,34 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   render() {
     return html`${this._renderAdminSelector()}
-      ${this._imagePreviewError ? html`<p class="nx-input-error-msg" role="alert">${this._imagePreviewError}</p>` : nothing}
+      ${this._ui.imagePreviewError ? html`<p class="nx-input-error-msg" role="alert">${this._ui.imagePreviewError}</p>` : nothing}
       ${this._renderEditor()}`;
   }
 
   _renderEditor() {
     const switchIcon = html`<svg aria-hidden="true" viewBox="0 0 20 20"><use href="${codeBase}/img/icons/s2-icon-switch-20-n.svg#icon"></use></svg>`;
-    if (this._hostError) return html`<p class="ew-block-empty" role="status">${this._hostError}</p>`;
+    if (this._host.error) return html`<p class="ew-block-empty" role="status">${this._host.error}</p>`;
     if (!this._session?.snapshot) return html`<p class="ew-block-empty" role="status">Waiting for a live canvas document…</p>`;
     const tokenFields = this._switchFields();
     return html`
       ${!this._hasBlock ? this._renderEditError() : nothing}
-      <div class="ew-page-metadata" aria-busy=${!!this._documentBusy}>
+      <div class="ew-page-metadata" aria-busy=${!!this._write.busy}>
         <div class="ew-pm-fields">
-          ${this._hasBlock ? html`<div class="nx-form-field ew-pm-control" ?inert=${this._documentBusy}>
+          ${this._hasBlock ? html`<div class="nx-form-field ew-pm-control" ?inert=${this._write.busy}>
             <span>Block</span>
             <button type="button" class="ew-block-name"
-              aria-label=${`Open block library for ${this._name}`}
+              aria-label=${`Open block library for ${this._selection.name}`}
               aria-haspopup="dialog"
-              ?disabled=${this._documentBusy}
+              ?disabled=${this._write.busy}
               title="Open block library to replace the selected canvas block"
               @click=${this._openBlockLibrary}
-              >${html`<span>${this._name}</span>`}${switchIcon}</button>
+              >${html`<span>${this._selection.name}</span>`}${switchIcon}</button>
           </div>${this._renderValidationSummary()}${this._renderVariantPicker(tokenFields)}${this._renderTokenFields(tokenFields)}
             ${this._renderFields()}${this._renderItems()}
-            ${this._libraryError && !OUT_OF_SYNC_ERRORS.has(this._fieldErrorCode) ? html`
-              <button type="button" class="nx-form-btn-secondary" ?inert=${this._documentBusy}
-                ?disabled=${this._refreshingLibrary} @click=${this._onRefreshLibrary}>
-                ${this._refreshingLibrary ? 'Loading library…' : 'Retry loading library'}
+            ${this._config.libraryError && !OUT_OF_SYNC_ERRORS.has(this._write.error?.code) ? html`
+              <button type="button" class="nx-form-btn-secondary" ?inert=${this._write.busy}
+                ?disabled=${this._ui.refreshing} @click=${this._onRefreshLibrary}>
+                ${this._ui.refreshing ? 'Loading library…' : 'Retry loading library'}
               </button>` : nothing}
           ` : html`<div class="ew-block-empty-state">
             <svg aria-hidden="true" width="48" height="48" viewBox="0 0 48 48">

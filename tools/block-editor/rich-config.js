@@ -5,7 +5,6 @@ import { DECORATORS } from './rich/annotations.js';
 const MARKS = ['strong', 'em', 'link', 'lists', 'buttons'];
 const BUILT_IN_STYLES = ['body', ...HEADINGS];
 const NAME = /^[a-z][a-z0-9-]*$/;
-const PLACEHOLDER = '{text}';
 // Author-kit's button variants and names.
 const DEFAULT_BUTTONS = [
   { name: 'primary', label: 'Primary', marks: 'strong' },
@@ -15,16 +14,6 @@ const DEFAULT_BUTTONS = [
 const DEFAULT_LABELS = { strong: 'Bold', em: 'Italic' };
 
 const cell = (value) => `${value ?? ''}`.trim();
-
-// A style name is also a `styles` token and a capability, so it cannot reuse a built-in one.
-function readStyle({ name, value }) {
-  const [prefix, suffix, ...extra] = value.split(PLACEHOLDER);
-  if (!NAME.test(name) || [...BUILT_IN_STYLES, ...MARKS].includes(name)) return { problem: `"${name}" cannot be a style name` };
-  if (suffix === undefined || extra.length) return { problem: `style "${name}" needs ${PLACEHOLDER} exactly once` };
-  // Without text on both sides, a stored paragraph could not be told apart from body text.
-  if (!prefix || !suffix) return { problem: `style "${name}" needs text before and after ${PLACEHOLDER}` };
-  return { keys: [`style ${name}`], prefix, suffix };
-}
 
 function readButton({ name, value }) {
   const tokens = value.split(/\s+/);
@@ -48,7 +37,7 @@ function readPreview({ value }, source) {
   return { keys: ['preview'], href: url.href };
 }
 
-const READERS = new Map([['style', readStyle], ['button', readButton], ['mark', readMark], ['preview', readPreview]]);
+const READERS = new Map([['button', readButton], ['mark', readMark], ['preview', readPreview]]);
 
 function readRow(row) {
   const kind = cell(row.kind).toLowerCase();
@@ -86,11 +75,6 @@ export function richConfig(rows = [], title = 'Rich text configuration') {
   const of = (kind) => kept.filter((entry) => entry.kind === kind && !entry.problem);
   const buttons = of('button').map(({ name, label, marks }) => ({ name, label, marks }));
   return {
-    styles: of('style').map(({
-      name, label, prefix, suffix,
-    }) => ({
-      name, label, prefix, suffix,
-    })),
     buttons: buttons.length ? buttons : DEFAULT_BUTTONS,
     labels: { ...DEFAULT_LABELS, ...Object.fromEntries(of('mark').map(({ name, label }) => [name, label])) },
     preview: of('preview')[0]?.href ?? '',
@@ -174,20 +158,18 @@ export const previewWarning = (config) => `The preview stylesheet ${config.previ
  */
 export function richCapabilities(settings, config) {
   const { marks = [], styles = [] } = settings ?? {};
-  const known = [...BUILT_IN_STYLES, ...config.styles.map(({ name }) => name)];
-  const unknown = [
-    ...marks.filter((token) => !MARKS.includes(token)), ...styles.filter((token) => !known.includes(token)),
-  ];
+  const known = (token) => BUILT_IN_STYLES.includes(token);
+  const unknown = [...marks.filter((token) => !MARKS.includes(token)), ...styles.filter((token) => !known(token))];
   const granted = marks.length ? marks.filter((token) => MARKS.includes(token)) : MARKS;
   const variants = granted.includes('buttons') ? config.buttons.map((button) => `buttons ${button.marks}`) : [];
   const allowed = new Set([
-    ...granted, ...variants, ...(styles.length ? styles.filter((token) => known.includes(token)) : known), 'body',
+    ...granted, ...variants, ...(styles.length ? styles.filter(known) : BUILT_IN_STYLES), 'body',
   ]);
   const errors = [config.error, unknown.length ? `Unknown rich text settings: ${unknown.join(', ')}` : ''];
   return { allowed, error: errors.filter(Boolean).join(' ') };
 }
 
-const RICH_LISTS = [['styles', 'style', 'value'], ['buttons', 'button', 'marks'], ['marks', 'mark', null]];
+const RICH_LISTS = [['buttons', 'button', 'marks'], ['marks', 'mark', null]];
 
 function readRichtext(at, settings) {
   if (settings.failed) return { error: `${at} could not be loaded.` };
@@ -219,7 +201,7 @@ function richtextRows(settings) {
 }
 
 /**
- * The site's rich text settings from `richtext` in the settings file: `styles`, `buttons`, `marks` and a
+ * The site's rich text settings from `richtext` in the settings file: `buttons`, `marks` and a
  * `preview` stylesheet resolved against the file. Without them, rich text uses the built-in defaults.
  */
 export function richtextSettings(settings) {

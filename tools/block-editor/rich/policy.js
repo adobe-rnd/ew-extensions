@@ -41,7 +41,7 @@ function keeps(origin, node, pos, denied) {
 
 function provenance(tr, oldDoc, policy) {
   const origin = { invert: tr.mapping.invert(), oldDoc, claimed: new Set() };
-  // Inline content carries the denied structure it sits in, so new text cannot extend a legacy heading or style.
+  // Inline content carries the denied structure it sits in, so new text cannot extend a legacy heading.
   const denied = (node, pos) => (node.isInline ? deniedContentAt : deniedAt)(tr.doc, pos, policy);
   return nodesWithin(tr.doc).every(({ node, pos }) => keeps(origin, node, pos, denied(node, pos)));
 }
@@ -81,11 +81,10 @@ function settle(block, allowed) {
   return next.eq(block) ? block : settle(next, allowed);
 }
 
-// A text block the policy allows: a disallowed heading or style becomes a paragraph, read from its final content.
+// A text block the policy allows: a disallowed heading becomes a paragraph, read from its final content.
 function textblock(node, allowed, schema) {
   if (node.type === schema.nodes.heading && allowed.has(`h${node.attrs.level}`)) return settle(node, allowed);
-  const style = allowed.has(node.attrs.style) ? node.attrs.style : null;
-  return settle(schema.nodes.paragraph.create({ style }, node.content), allowed);
+  return settle(schema.nodes.paragraph.create(null, node.content), allowed);
 }
 
 // Lists stay when allowed; otherwise their items flatten into paragraphs.

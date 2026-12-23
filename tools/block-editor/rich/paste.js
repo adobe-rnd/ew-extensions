@@ -83,7 +83,7 @@ function fromText(text, root) {
   });
 }
 
-const openDepth = (node) => (node.isTextblock && !node.attrs.style ? 1 : 0);
+const openDepth = (node) => (node.isTextblock ? 1 : 0);
 
 /**
  * Reads clipboard HTML or text into a slice the field's policy allows. `relativeLinks` is true when

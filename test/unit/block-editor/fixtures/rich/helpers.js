@@ -3,12 +3,9 @@ import { loadDaDeps } from '../../../../../tools/block-editor/rich/da-deps.js';
 import { createRichCodec } from '../../../../../tools/block-editor/rich/codec.js';
 import { richCapabilities, richConfig } from '../../../../../tools/block-editor/rich-config.js';
 
-// A site with one custom style, as Frame.io configures its eyebrow.
-export const SITE = richConfig([{
-  kind: 'style', name: 'eyebrow', label: 'Eyebrow', value: '[[eyebrow|{text}]]',
-}]);
+export const SITE = richConfig();
 export const deps = await loadDaDeps();
-export const codec = createRichCodec(deps, SITE.styles);
+export const codec = createRichCodec(deps);
 export const doc = (html) => codec.inspectCell(html).doc;
 export const schema = doc('<p>x</p>').type.schema;
 export const context = (settings = {}) => ({

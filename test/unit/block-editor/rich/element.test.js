@@ -42,7 +42,7 @@ const remote = (el, value) => { el.value = value; };
 
 const mount = async (value, { settings = {}, target = 'cell-1', site = boot.site } = {}) => {
   const el = frame.contentDocument.createElement('ew-rich-text');
-  const codec = boot.codecFor(site.styles);
+  const { codec } = boot;
   const key = codec.inspectCell(value).key ?? value;
   el.config = {
     codec, target, policy: boot.capabilities(settings, site), label: 'Body', description: [], site,
@@ -165,14 +165,6 @@ describe('ew-rich-text v2: editing', () => {
     expect(el.events.at(-1)).to.equal('<p>New</p>');
   });
 
-  it('shows an eyebrow without its markup and keeps the stored form', async () => {
-    const el = await mount('<h2>T</h2><p>[[eyebrow|Kick]]</p>');
-    expect(surface(el).textContent).to.equal('TKick');
-    await caretAfter(el, 'Kick');
-    await sendKeys({ type: 'er' });
-    expect(el.events.at(-1)).to.equal('<h2>T</h2><p>[[eyebrow|Kicker]]</p>');
-  });
-
   [
     ['<p>ab</p>', 'a', 'Shift+Enter', '', '<p>a<br>b</p>'],
     ['<p>ab</p>', 'a', 'Enter', '', '<p>a</p><p>b</p>'],
@@ -293,11 +285,11 @@ describe('ew-rich-text v2: toolbar', () => {
     expect(['Bulleted list', 'Numbered list', 'Add button'].filter((label) => !unavailable(el, label))).to.deep.equal([]);
   });
 
-  it('sets heading, eyebrow and body styles and toggles both lists', async () => {
+  it('sets heading and body styles and toggles both lists', async () => {
     const el = await mount('<p>Hello</p>');
     await caretAfter(el, 'Hel');
     const style = el.shadowRoot.querySelector('select[aria-label="Text style"]');
-    for (const [value, expected] of [['h2', '<h2>Hello</h2>'], ['eyebrow', '<p>[[eyebrow|Hello]]</p>'], ['body', '<p>Hello</p>']]) {
+    for (const [value, expected] of [['h2', '<h2>Hello</h2>'], ['body', '<p>Hello</p>']]) {
       style.value = value;
       style.dispatchEvent(new Event('change', { bubbles: true }));
       await el.updateComplete;
@@ -371,21 +363,19 @@ describe('ew-rich-text v2: links and buttons', () => {
     expect(named).to.deep.equal([['A', 'primary'], ['B', 'secondary']]);
   });
 
-  it('follows the site settings for labels, button variants, style hooks and its preview stylesheet', async () => {
+  it('follows the site settings for labels, button variants, button hooks and its preview stylesheet', async () => {
     const preview = new frame.contentWindow.CSSStyleSheet();
     const site = {
       ...boot.richConfig([
-        { kind: 'style', name: 'kicker', label: 'Kicker', value: '<<{text}>>' },
         { kind: 'mark', name: 'em', label: 'Accent' },
         { kind: 'button', name: 'glass', label: 'Glass', value: 'strong em' },
       ]),
       sheet: Promise.resolve(preview),
     };
-    const el = await mount('<p>&lt;&lt;Kick&gt;&gt;</p><p><em><strong><a href="/g">G</a></strong></em></p>'
+    const el = await mount('<p>Kick</p><p><em><strong><a href="/g">G</a></strong></em></p>'
       + '<p><strong><a href="/h">H</a></strong></p>', { site });
     const runs = [...el.shadowRoot.querySelectorAll('[data-button]')].map((run) => run.dataset.button);
-    expect([surface(el).querySelector('p').dataset.style, runs, !tool(el, 'Italic'), !!tool(el, 'Accent')])
-      .to.deep.equal(['kicker', ['glass', ''], true, true]);
+    expect([runs, !tool(el, 'Italic'), !!tool(el, 'Accent')]).to.deep.equal([['glass', ''], true, true]);
     await until(() => el.shadowRoot.adoptedStyleSheets.length === 2, 'the preview stylesheet');
     expect(el.shadowRoot.adoptedStyleSheets.at(-1)).to.equal(preview);
     const variants = async (needle, opener) => {
@@ -629,7 +619,7 @@ describe('ew-rich-text v2: lifecycle, remote values and history', () => {
     const el = frame.contentDocument.createElement('ew-rich-text');
     const { site } = boot;
     el.config = {
-      codec: boot.codecFor(site.styles), target: 'cell-1', policy: boot.capabilities({}, site), label: 'Body', description: [], site,
+      codec: boot.codec, target: 'cell-1', policy: boot.capabilities({}, site), label: 'Body', description: [], site,
     };
     el.value = '<p style="color: red">x</p>';
     frame.contentDocument.body.append(el);
@@ -732,29 +722,6 @@ describe('ew-rich-text v2: clipboard and drop', () => {
     (await until(() => button(el, 'Paste without links'), 'the paste choice')).click();
     await el.updateComplete;
     expect(el.events).to.deep.equal(['<p>aSee thisb</p>']);
-  });
-
-  it('keeps an eyebrow pasted into an empty paragraph', async () => {
-    const el = await mount('<p>a</p>');
-    await caretAfter(el, 'a');
-    await sendKeys({ press: 'Enter' });
-    paste(el, '<p>[[eyebrow|K]]</p>', '[[eyebrow|K]]');
-    await el.updateComplete;
-    expect(el.events.at(-1)).to.equal('<p>a</p><p>[[eyebrow|K]]</p>');
-  });
-
-  it('copies a custom-style paragraph in storage form, so pasting it keeps the style', async () => {
-    const el = await mount('<p>[[eyebrow|Kick]]</p><p>a</p>');
-    await select(el, 'Kick');
-    const data = new DataTransfer();
-    surface(el).dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
-    expect(data.getData('text/html')).to.include('[[eyebrow|Kick]]');
-    const target = await mount('<p>a</p>');
-    await caretAfter(target, 'a');
-    await sendKeys({ press: 'Enter' });
-    surface(target).dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-    await target.updateComplete;
-    expect(target.events.at(-1)).to.equal('<p>a</p><p>[[eyebrow|Kick]]</p>');
   });
 
   it('drops only safe links and granted text, runs nothing and loads nothing', async () => {
