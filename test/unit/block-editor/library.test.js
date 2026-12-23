@@ -1,8 +1,8 @@
 import { expect } from '@esm-bundle/chai';
 import {
   parseVariants, getBlockTableHtml, getBlockFieldTemplate, getBlockVariantOptions,
-  getBlockVariantChoices, configureLibrary, loadBlockLibrary, resetBlockLibraryCache,
-  getMultiBlockTemplateRow,
+  getBlockVariantChoices, configureLibrary, loadBlockLibrary, loadSiteSettings, resetBlockLibraryCache,
+  siteSettingsUrl, getMultiBlockTemplateRow,
 } from '../../../tools/block-editor/library.js';
 import {
   getConfig, validateBase, isLocalHost, setAdminEnvironment, ADMIN_URLS,
@@ -395,5 +395,60 @@ describe('block editor configuration', () => {
     expect(getConfig('?library=http%3A%2F%2Flocalhost%3A3001%2Flibrary.json', 'localhost').library)
       .to.equal('http://localhost:3001/library.json');
     expect(() => getConfig('?library=javascript%3Aalert(1)', 'localhost')).to.throw();
+  });
+});
+
+describe('block editor settings file', () => {
+  let originalFetch;
+  beforeEach(() => {
+    originalFetch = window.fetch;
+    resetBlockLibraryCache();
+  });
+  afterEach(() => {
+    window.fetch = originalFetch;
+    configureLibrary(undefined);
+    resetBlockLibraryCache();
+  });
+
+  it('finds the settings file at the code origin models are read from, so both follow the page\'s ref', () => {
+    const path = '/tools/block-editor/settings.json';
+    expect(siteSettingsUrl('https://feature-1--site--org.preview.da.live'))
+      .to.equal(`https://feature-1--site--org.preview.da.live${path}`);
+    [undefined, '', 'not a url'].forEach((origin) => expect(siteSettingsUrl(origin), String(origin)).to.equal(''));
+  });
+
+  it('fetches once per URL, with DA authentication on DA content, and keeps a failure until reset', async () => {
+    const href = 'https://content.da.live/org/site/tools/block-editor/settings.json';
+    const calls = [];
+    let status = 500;
+    configureLibrary({
+      daFetch: async (url, options) => {
+        calls.push([url, options]);
+        return status === 200 ? Response.json({ options: {} }) : new Response('', { status });
+      },
+    });
+    window.fetch = async () => { throw new Error('DA content must use daFetch.'); };
+    const failed = await Promise.all([loadSiteSettings(href), loadSiteSettings(href)].map((load) => load
+      .then(() => '', (error) => error.message)));
+    expect(failed).to.deep.equal(Array(2).fill(`Unable to fetch ${href}: 500`));
+    status = 200;
+    expect(await loadSiteSettings(href).catch(() => 'kept')).to.equal('kept');
+    resetBlockLibraryCache();
+    const [first, second] = await Promise.all([loadSiteSettings(href), loadSiteSettings(href)]);
+    expect([first === second, first]).to.deep.equal([true, { options: {} }]);
+    expect(calls).to.deep.equal([[href, { noRedirect: true }], [href, { noRedirect: true }]]);
+  });
+
+  it('reads a 404 or a settings request the browser blocks as no file, but keeps other errors', async () => {
+    const href = 'https://content.da.live/org/site/tools/block-editor/settings.json';
+    configureLibrary({ daFetch: async () => new Response('', { status: 404 }) });
+    expect(await loadSiteSettings(href)).to.equal(undefined);
+    resetBlockLibraryCache();
+    let error = new TypeError('Failed to fetch');
+    configureLibrary({ daFetch: async () => { throw error; } });
+    expect(await loadSiteSettings(href)).to.equal(undefined);
+    resetBlockLibraryCache();
+    error = new Error('Signed out');
+    expect(await loadSiteSettings(href).then(() => '', (failed) => failed.message)).to.equal('Signed out');
   });
 });

@@ -414,3 +414,19 @@ describe('revision-bound draft lifecycle', () => {
     expect(session.capture(target).documentId).to.equal('other');
   });
 });
+
+describe('options sheet parsing', () => {
+  const choice = (title, value = title) => ({ title, value });
+
+  it('parses choices, skipping empty ones and rows with none so they never mask a usable list', () => {
+    const options = processBlockOptions([
+      { blocks: 'all', key: 'Size', values: 'S=s' },
+      { blocks: ' cards ', key: ' Color ', values: '  Red = r | | =xl |  Only= | = | Ratio=16=9' },
+      { blocks: 'cards', key: 'Size', values: ' | = |' },
+      { blocks: 'cards', key: 'Color', values: ' | ' },
+      null,
+    ]).get('cards');
+    expect(options.get('color')).to.deep.equal([choice('Red', 'r'), choice('xl'), choice('Only'), choice('Ratio', '16=9')]);
+    expect(options.get('size')).to.deep.equal([choice('S', 's')]);
+  });
+});

@@ -5,6 +5,7 @@ import {
 } from './fields.js';
 
 const libraries = new Map();
+const settingsFiles = new Map();
 const descriptions = new WeakMap();
 let dependencies;
 
@@ -100,6 +101,37 @@ async function fetchJson(url) {
   return response.json();
 }
 
+export const SETTINGS_PATH = '/tools/block-editor/settings.json';
+
+/**
+ * The settings file at the site's code origin, the DA preview proxy block models are read from (document.js
+ * `codeOrigin`), so both follow the page's ref. aem.live sends no CORS headers, so the browser would block it.
+ * `''` when there is no code origin.
+ */
+export function siteSettingsUrl(codeOrigin) {
+  return (codeOrigin && URL.parse(SETTINGS_PATH, codeOrigin)?.href) || '';
+}
+
+async function fetchSettings(href) {
+  // A site without the file usually sends no CORS headers either, so a blocked request reads like a 404.
+  const response = await fetchLibraryResource(href).catch((error) => {
+    if (error instanceof TypeError) return undefined;
+    throw error;
+  });
+  if (!response || response.status === 404) return undefined;
+  if (!response.ok) throw new Error(`Unable to fetch ${href}: ${response.status}`);
+  return response.json();
+}
+
+/** The settings file, fetched once per href. A 404 or a request the browser blocks is `undefined`. */
+export function loadSiteSettings(href) {
+  if (settingsFiles.has(href)) return settingsFiles.get(href);
+  const json = fetchSettings(href);
+  json.catch(() => {});
+  settingsFiles.set(href, json);
+  return json;
+}
+
 async function getBlockVariants(path) {
   const hosted = ['hlx.page', 'hlx.live', 'aem.page', 'aem.live'].some((suffix) => {
     try { return new URL(path).hostname.endsWith(suffix); } catch { return false; }
@@ -163,7 +195,10 @@ export const loadBlockOptions = async (org, site) => (await loadBlockLibrary(org
 export const isMultiBlock = async (org, site, name) => (
   isMultiBlockConfigured((await loadBlockLibrary(org, site)).editor, name)
 );
-export const resetBlockLibraryCache = () => libraries.clear();
+export const resetBlockLibraryCache = () => {
+  libraries.clear();
+  settingsFiles.clear();
+};
 export const resetBlockOptionsCache = resetBlockLibraryCache;
 
 const blockTables = (item) => (item.dom.tagName === 'TABLE' ? [item.dom]

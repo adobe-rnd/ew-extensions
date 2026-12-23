@@ -16,6 +16,7 @@ import {
   resetBlockOptionsCache, isMultiBlock, getMultiBlockTemplateRow,
   getBlockFieldTemplate, getBlockVariantChoices,
 } from './library.js';
+import { loadSettings, namedOptions } from './settings.js';
 
 const codeBase = new URL('.', import.meta.url).href.replace(/\/$/, '');
 await setConfig({ codeBase });
@@ -39,6 +40,11 @@ const DELETE_ICON_SRC = `${codeBase}/img/icons/s2-icon-delete-20-n.svg`;
 const MAX_ITEM_TEXT_LENGTH = 30;
 const OUT_OF_SYNC_ERRORS = new Set(['STALE_REVISION', 'STALE_LIVE', 'WRONG_DOCUMENT', 'WRONG_SELECTION']);
 
+const inList = (values, value) => values.some((choice) => choice.value === value);
+// A running document operation does not lock radios: the write queue serializes the choice.
+const usesRadios = (field) => (field.type === 'list'
+  ? field.items.some(usesRadios) : field.optionDisplay === 'radio');
+
 export class EwBlockProperties extends LitElement {
   static properties = {
     _name: { state: true },
@@ -58,7 +64,9 @@ export class EwBlockProperties extends LitElement {
     _fieldDefinitions: { state: true },
     _model: { state: true },
     _modelError: { state: true },
+    _modelNotice: { state: true },
     _blockOptions: { state: true },
+    _siteSettings: { state: true },
     _fieldError: { state: true },
     _fieldErrorCode: { state: true },
     _libraryError: { state: true },
@@ -80,7 +88,9 @@ export class EwBlockProperties extends LitElement {
     this._fieldDefinitions = [];
     this._model = null;
     this._modelError = '';
+    this._modelNotice = '';
     this._blockOptions = null;
+    this._siteSettings = null;
     this._fieldError = '';
     this._fieldErrorCode = '';
     this._fieldErrorGeneration = 0;
@@ -218,33 +228,90 @@ export class EwBlockProperties extends LitElement {
     if (from !== null && (from < 0 || from >= field.items.length)) return;
     if (from !== null && to === null && field.items.length <= 1) return;
     if (from !== null && to !== null && (from === to || to < 0 || to >= field.items.length)) return;
-    this._apply(target, { type: 'changeList', target: field.target, from, to: to ?? null });
+    // A closed option list must not gain an off-list item, so a new item starts at the first option.
+    const value = from === null ? field.items.find((item) => item.values?.length)?.values[0].value : undefined;
+    this._apply(target, {
+      type: 'changeList', target: field.target, from, to: to ?? null, ...(value ? { value } : {}),
+    });
   }
 
-  _renderTextField(field, disabled) {
+  _renderFieldNotes(field) {
     const id = `ew-block-field-${field.key}`;
+    const { help = '', default: value = '' } = field.schema ?? {};
+    const ids = [help && `${id}-help`, value && `${id}-default`].filter(Boolean);
+    return {
+      describedBy: ids.join(' '),
+      notes: ids.length ? html`
+        ${help ? html`<p id="${id}-help" class="ew-block-field-help">${help}</p>` : nothing}
+        ${value ? html`<p id="${id}-default" class="ew-block-field-help">Default: ${value}</p>` : nothing}`
+        : nothing,
+    };
+  }
+
+  _renderTextField(field, disabled, shared, locked) {
+    const id = `ew-block-field-${field.key}`;
+    const { describedBy, notes, placeholder } = shared
+      ?? { ...this._renderFieldNotes(field), placeholder: field.schema?.placeholder };
     const property = field.property || 'value';
+    const current = this._session.value(field, property);
+    const values = field.values?.length ? field.values : null;
+    // A stored value that is not in the list is kept, with a warning, until an option replaces it.
+    const offList = !!values && !!current && !inList(values, current);
+    const description = [describedBy, offList && `${id}-warning`].filter(Boolean).join(' ');
+    const warning = offList ? html`
+      <p id="${id}-warning" class="ew-block-field-warning">Warning: “${current}” is not one of the listed options. It is kept until you choose one.</p>`
+      : nothing;
+    const radios = field.optionDisplay === 'radio';
+    const url = field.href !== undefined && !field.modelField ? html`
+        <label for="${id}-url">URL</label>
+        <input id="${id}-url" class="nx-input" type="url" .value=${this._session.value(field, 'href')}
+          ?readonly=${disabled || field.readOnly} ?inert=${radios && disabled}
+          @focus=${() => this._session.draft(field, 'href', this._session.value(field, 'href'))}
+          @input=${(e) => this._session.draft(field, 'href', e.target.value)}
+          @blur=${(e) => this._commitLink(field, e.target.value)}>
+      ` : nothing;
+    if (radios) {
+      return html`
+        <span id="${id}-label" class="ew-block-field-label">${field.label}</span>
+        <div id="${id}-group" class="ew-block-radios" role="radiogroup" aria-labelledby="${id}-label"
+          aria-describedby=${description || nothing}>
+          ${values.map(({ title, value }, index) => html`
+            <label class="ew-block-choice">
+              <input type="radio" id=${index ? `${id}-option-${index}` : id} name="${id}-choice"
+                .value=${value} .checked=${value === current} ?disabled=${locked || field.readOnly}
+                @change=${(e) => this._chooseOption(field, value, current, e)}>
+              ${title || value}
+            </label>`)}
+        </div>
+        ${warning}
+        ${notes}
+        ${url}`;
+    }
     let control;
-    if (field.values?.length) {
+    if (values) {
+      // The picker host carries the description; nx-picker does not forward it to its inner trigger.
       control = html`
         <nx-picker id=${id} size="m" variant="field" placement="below-start"
-          aria-label=${field.label} placeholder="Please Select"
+          aria-label=${field.label} placeholder=${placeholder || 'Please Select'}
+          aria-describedby=${description || nothing}
           ?inert=${disabled || field.readOnly}
           aria-disabled=${disabled || field.readOnly}
-          .items=${field.values.map(({ title, value }) => ({ label: title, value }))}
-          .value=${this._session.value(field, 'value')}
-          .labelOverride=${field.values.some(({ value }) => value === field.value) ? '' : field.value}
+          .items=${values.map(({ title, value }) => ({ label: title, value }))}
+          .value=${current}
+          .labelOverride=${offList ? current : ''}
           @focusin=${() => this._session.draft(field, 'value', this._session.value(field, 'value'))}
           @change=${(e) => this._commitText(field, e.detail.value)}></nx-picker>`;
     } else if (field.multiline) {
       control = html`
-        <textarea id=${id} class="nx-input ew-block-textarea" rows="4" .value=${this._session.value(field, property)}
+        <textarea id=${id} class="nx-input ew-block-textarea" rows="4" .value=${current}
+          placeholder=${placeholder || nothing} aria-describedby=${describedBy || nothing}
           ?readonly=${disabled || field.readOnly}
           @focus=${() => this._session.draft(field, property, this._session.value(field, property))}
           @input=${(e) => this._session.draft(field, property, e.target.value)}
           @blur=${(e) => this._commitText(field, e.target.value)}></textarea>`;
     } else {
-      control = html`<input id=${id} class="nx-input" type="text" .value=${this._session.value(field, property)}
+      control = html`<input id=${id} class="nx-input" type="text" .value=${current}
+        placeholder=${placeholder || nothing} aria-describedby=${describedBy || nothing}
         ?readonly=${disabled || field.readOnly}
         @focus=${() => this._session.draft(field, property, this._session.value(field, property))}
         @input=${(e) => this._session.draft(field, property, e.target.value)}
@@ -253,17 +320,14 @@ export class EwBlockProperties extends LitElement {
     return html`
       <label for=${id}>${field.label}</label>
       ${control}
-      ${field.href !== undefined && !field.modelField ? html`
-        <label for="${id}-url">URL</label>
-        <input id="${id}-url" class="nx-input" type="url" .value=${this._session.value(field, 'href')}
-          ?readonly=${disabled || field.readOnly}
-          @focus=${() => this._session.draft(field, 'href', this._session.value(field, 'href'))}
-          @input=${(e) => this._session.draft(field, 'href', e.target.value)}
-          @blur=${(e) => this._commitLink(field, e.target.value)}>
-      ` : nothing}`;
+      ${warning}
+      ${notes}
+      ${url}`;
   }
 
-  _renderListField(field, disabled) {
+  _renderListField(field, disabled, locked) {
+    const { describedBy, notes } = this._renderFieldNotes(field);
+    const shared = { describedBy, notes: nothing, placeholder: field.schema?.placeholder };
     return html`
       <section class="ew-block-items" aria-label=${field.label}>
         <div class="ew-block-items-header">
@@ -315,7 +379,7 @@ export class EwBlockProperties extends LitElement {
               }}
               @dragend=${this._clearListDragState}
               @keydown=${(e) => {
-                if (!e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+                if (disabled || !e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
                 e.preventDefault();
                 this._changeList(field, index, index + (e.key === 'ArrowUp' ? -1 : 1));
               }}>
@@ -325,8 +389,14 @@ export class EwBlockProperties extends LitElement {
                 <circle cx="5" cy="12" r="1"></circle><circle cx="11" cy="12" r="1"></circle>
               </svg>
               <div class="nx-form-field ew-block-list-item ${field.items[index].href !== undefined ? 'ew-block-field-group' : ''}"
-                aria-disabled=${disabled || field.items[index].readOnly}>
-                ${this._renderTextField(field.items[index], disabled || !field.items[index].target)}
+                aria-disabled=${(usesRadios(field.items[index]) ? locked || !field.items[index].target : disabled)
+                  || field.items[index].readOnly}>
+                ${this._renderTextField(
+                  field.items[index],
+                  disabled || !field.items[index].target,
+                  shared,
+                  locked || !field.items[index].target,
+                )}
               </div>
               <button type="button" class="nx-action-btn-icon nx-btn-sm ew-block-list-delete"
                 draggable="false" aria-label=${`Delete item ${index + 1} from ${field.label}`}
@@ -337,6 +407,7 @@ export class EwBlockProperties extends LitElement {
               </button>
             </li>` : nothing}`)}
         </ol>
+        ${notes}
       </section>`;
   }
 
@@ -419,8 +490,9 @@ export class EwBlockProperties extends LitElement {
     try {
       await loading;
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
-      if (this._model || this._modelError) this._variantOptions = [];
-      else await this._loadVariants({ keep });
+      await this._loadVariants({ keep }).catch((error) => {
+        if (!this._model && !this._modelError) throw error;
+      });
     } catch (error) {
       if (this.isConnected && loadId === this._fieldLoadId) {
         this._libraryError = `Unable to load block library: ${error.message}`;
@@ -474,7 +546,7 @@ export class EwBlockProperties extends LitElement {
   }
 
   _onItemDragOver(e, index) {
-    if (!this._dragSource || !this._getItemView()) return;
+    if (this._documentBusy || !this._dragSource || !this._getItemView()) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = 'move';
@@ -505,7 +577,7 @@ export class EwBlockProperties extends LitElement {
       this._scrollToItem(index);
       return;
     }
-    if (!e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    if (this._documentBusy || !e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
     const view = this._getItemView();
     if (!view) return;
     e.preventDefault();
@@ -558,9 +630,10 @@ export class EwBlockProperties extends LitElement {
   _renderItems() {
     if (!this._isMulti) return nothing;
     const fields = this._fields;
+    const busy = this._documentBusy;
     return html`
       <section class="ew-block-items" aria-labelledby="block-items-heading">
-        <div class="ew-block-items-header">
+        <div class="ew-block-items-header" ?inert=${busy}>
           <h4 id="block-items-heading" class="nx-form-field">Items</h4>
           <button type="button" class="nx-action-btn-icon nx-btn-sm"
             aria-label="Add item" title="Add item"
@@ -577,15 +650,15 @@ export class EwBlockProperties extends LitElement {
               @drop=${(e) => this._onItemDrop(e, index)}></li>
             ${index < this._itemCount ? html`
             <li class="ew-block-item ew-block-multi-item ${this._dragIndex === index ? 'is-dragging' : ''}"
-              draggable=${!this._disabled && !this._expandedItems.has(index)}
-              tabindex=${this._disabled ? -1 : 0}
+              draggable=${!this._disabled && !busy && !this._expandedItems.has(index)}
+              tabindex=${this._disabled || busy ? -1 : 0}
               aria-label=${`Item ${index + 1}`} aria-keyshortcuts="Enter Space Alt+ArrowUp Alt+ArrowDown"
               title="Click to scroll to item. Drag to reorder, or press Alt+ArrowUp / Alt+ArrowDown"
               @click=${(e) => this._onItemClick(e, index)}
               @dragstart=${(e) => this._onItemDragStart(e, index)}
               @dragend=${this._clearDragState}
               @keydown=${(e) => this._onItemKeydown(e, index)}>
-              <div class="ew-block-item-header" draggable=${!this._disabled}>
+              <div class="ew-block-item-header" draggable=${!this._disabled} ?inert=${busy}>
               <svg class="ew-block-item-grip" viewBox="0 0 16 16" aria-hidden="true">
                 <circle cx="5" cy="4" r="1"></circle><circle cx="11" cy="4" r="1"></circle>
                 <circle cx="5" cy="8" r="1"></circle><circle cx="11" cy="8" r="1"></circle>
@@ -639,34 +712,42 @@ export class EwBlockProperties extends LitElement {
       this._isMulti = false;
       this._fieldDefinitions = [];
       this._blockOptions = null;
+      this._siteSettings = null;
       this._generateFieldsContext = null;
       this._model = null;
       this._modelError = '';
+      this._modelNotice = '';
     }
     const { org, site } = this._hashState ?? {};
     const name = this._name;
     const variant = this._variant;
     if (!org || !site || !name || !this._actions) return;
     try {
-      let model;
+      let loaded;
       try {
-        model = await loadBlockModel(this._actions.codeOrigin, name, variant);
+        loaded = await loadBlockModel(this._actions.codeOrigin, name, variant);
       } catch (error) {
         if (loadId !== this._fieldLoadId || !this.isConnected) return;
         this._model = null;
+        this._modelNotice = '';
         this._modelError = `Unable to load block model: ${error.message}`;
         this._fieldDefinitions = [];
         this._generateFieldsContext = null;
         return;
       }
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
-      const [multi, { ext, blocks, warnings = [] }, options] = await Promise.all([
+      const model = loaded?.model ?? null;
+      // Only model fields name option lists in the site's settings file.
+      const [multi, { ext, blocks, warnings = [] }, options, settings] = await Promise.all([
         isMultiBlock(org, site, name), loadBlockLibrary(org, site), loadBlockOptions(org, site),
+        model ? loadSettings(this._actions.codeOrigin) : null,
       ]);
       if (loadId !== this._fieldLoadId || !this.isConnected) return;
       this._model = model;
       this._modelError = '';
+      this._modelNotice = loaded?.notice ?? '';
       this._isMulti = multi;
+      this._siteSettings = settings;
       if (model) {
         this._fieldDefinitions = [];
         this._generateFieldsContext = null;
@@ -821,7 +902,12 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   get _fields() {
     if (this._model) {
-      return resolveModelFields(this._session.snapshot, this._model, { multi: this._isMulti });
+      return resolveModelFields(this._session.snapshot, this._model, { multi: this._isMulti })
+        .map((field) => {
+          if (!field.optionsKey || field.readOnly) return field;
+          const { values, error } = namedOptions(this._siteSettings, field.optionsKey);
+          return values ? { ...field, values } : { ...field, readOnly: true, error };
+        });
     }
     const options = this._blockOptions?.get(this._name);
     const block = this._itemTable;
@@ -854,8 +940,23 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
 
   _commitText(field, value) {
     const property = field.property || 'value';
+    if (property === 'value' && field.values?.length && !inList(field.values, value)) {
+      this.requestUpdate();
+      return Promise.resolve(null);
+    }
     const type = { alt: 'setImageAlt', href: 'setLink' }[property] || 'setText';
     return this._commitValue(field, property, value, type);
+  }
+
+  // Lit does not reset a `.checked` it thinks is unchanged, so undo the browser's check and let the
+  // next render show the queued draft, or the kept value if the choice is rejected.
+  _chooseOption(field, value, rendered, event) {
+    for (const radio of event.currentTarget.closest('[role="radiogroup"]').querySelectorAll('input')) {
+      radio.checked = radio.value === rendered;
+    }
+    const pending = this._commitText(field, value);
+    this.requestUpdate();
+    return pending;
   }
 
   async _commitValue(field, property, value, type) {
@@ -880,6 +981,13 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
         .find((entry) => entry.key === field.key && !entry.readOnly);
       if (edit.conflict || !current || this._disabled) {
         this._setFieldError({ code: 'STALE_LIVE' });
+        return null;
+      }
+      // The option list may have changed while this write waited.
+      if (property === 'value' && (field.values?.length || current.values?.length)
+        && !inList(current.values ?? [], value)) {
+        if (session.drafts.get(key) === draft && draft.value === value) session.drafts.delete(key);
+        this.requestUpdate();
         return null;
       }
       const result = await this._apply(edit.request, {
@@ -939,16 +1047,18 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
   }
 
   _renderField(field) {
-    const disabled = this._disabled || this._documentBusy || !field.target || field.readOnly;
+    const locked = this._disabled || !field.target || field.readOnly;
+    const disabled = locked || this._documentBusy;
+    const image = field.type === 'image' ? this._renderFieldNotes(field) : null;
     let control = nothing;
     if (field.type === 'text' || (field.modelField && field.property !== 'value')) {
-      control = this._renderTextField(field, disabled);
+      control = this._renderTextField(field, disabled, undefined, locked);
     }
-    if (field.type === 'list') control = this._renderListField(field, disabled);
+    if (field.type === 'list') control = this._renderListField(field, disabled, locked);
     return html`
           <div class="nx-form-field ew-block-field ${field.type === 'list' || field.href !== undefined ? 'ew-block-field-group' : ''}"
-            data-field=${field.label}
-            aria-disabled=${disabled || field.readOnly}>
+            data-field=${field.label} ?inert=${this._documentBusy && !usesRadios(field)}
+            aria-disabled=${(usesRadios(field) ? locked : disabled) || field.readOnly}>
             ${field.type === 'image' && (!field.modelField || field.property === 'value') ? html`
               <label>${field.label}</label>
               ${field.value ? html`<img class="ew-block-field-image"
@@ -958,47 +1068,50 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
                 ?disabled=${disabled} @change=${this._uploadImage}>
               <button type="button" class="nx-form-btn-secondary"
                 aria-label=${`Replace ${field.label || 'image'}`}
+                aria-describedby=${image.describedBy || nothing}
                 ?disabled=${disabled} @click=${(event) => this._chooseImage(field, event)}>
                 Replace image
               </button>
+              ${image.notes}
             ` : control}
             ${field.error ? html`<span class="nx-input-error-msg" role="alert">${field.error}</span>` : nothing}
           </div>`;
   }
 
-  _renderEditError() {
+  _renderEditError(inert = false) {
     if (!this._fieldError) return nothing;
     return html`
       <p class="nx-input-error-msg" role="alert">${this._fieldError}</p>
       ${this._session.drafts.size || OUT_OF_SYNC_ERRORS.has(this._fieldErrorCode) ? html`
-        <button type="button" class="nx-form-btn-secondary"
+        <button type="button" class="nx-form-btn-secondary" ?inert=${inert}
           @click=${this._discardDrafts}>Discard changes</button>` : nothing}`;
   }
 
   _renderFields() {
     return html`
-      ${this._model || this._modelError ? html`
+      ${this._model || this._modelError || this._modelNotice ? html`
         <button type="button" class="nx-form-btn-secondary"
           ?disabled=${this._refreshingLibrary}
           @click=${this._onRefreshLibrary}>${this._refreshingLibrary ? 'Refreshing...' : 'Refresh model'}</button>
       ` : nothing}
       ${this._generateFieldsContext ? html`
         <button type="button" class="nx-form-btn-secondary ew-block-generate-fields"
-          ?disabled=${this._refreshingLibrary}
+          ?inert=${this._documentBusy} ?disabled=${this._refreshingLibrary}
           @click=${this._onGenerateFields}>
           ${this._generateFieldsContext.validationError ? 'Repair fields' : 'Generate fields'}
         </button>
       ` : nothing}
       ${this._fieldsGenerationRequested && !this._fieldDefinitions.length ? html`
         <button type="button" class="nx-form-btn-secondary ew-block-refresh-library"
-          ?disabled=${this._refreshingLibrary} @click=${this._onRefreshLibrary}>
+          ?inert=${this._documentBusy} ?disabled=${this._refreshingLibrary} @click=${this._onRefreshLibrary}>
           ${this._refreshingLibrary ? 'Refreshing...' : 'Refresh'}
         </button>
       ` : nothing}
       ${this._isMulti ? nothing : this._fields.map((field) => this._renderField(field))}
       ${this._libraryError ? html`<p class="nx-input-error-msg" role="alert">${this._libraryError}</p>` : nothing}
       ${this._modelError ? html`<p class="nx-input-error-msg" role="alert">${this._modelError}</p>` : nothing}
-      ${this._renderEditError()}`;
+      ${this._modelNotice ? html`<p class="ew-block-model-notice" role="status">${this._modelNotice}</p>` : nothing}
+      ${this._renderEditError(this._documentBusy)}`;
   }
 
   async _loadVariants({ keep = false } = {}) {
@@ -1075,8 +1188,8 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
     return html`
       ${!this._hasBlock ? this._renderEditError() : nothing}
       <div class="ew-page-metadata" aria-busy=${!!this._documentBusy}>
-        <div class="ew-pm-fields" ?inert=${this._documentBusy}>
-          ${this._hasBlock ? html`<div class="nx-form-field ew-pm-control">
+        <div class="ew-pm-fields">
+          ${this._hasBlock ? html`<div class="nx-form-field ew-pm-control" ?inert=${this._documentBusy}>
             <span>Block</span>
             <button type="button" class="ew-block-name"
               aria-label=${`Open block library for ${this._name}`}
@@ -1087,7 +1200,7 @@ Adapt the rows, cells, and labels to the actual selected library variant; do not
               >${html`<span>${this._name}</span>`}${switchIcon}</button>
           </div>${this._renderVariantPicker()}${this._renderFields()}${this._renderItems()}
             ${this._libraryError && !OUT_OF_SYNC_ERRORS.has(this._fieldErrorCode) ? html`
-              <button type="button" class="nx-form-btn-secondary"
+              <button type="button" class="nx-form-btn-secondary" ?inert=${this._documentBusy}
                 ?disabled=${this._refreshingLibrary} @click=${this._onRefreshLibrary}>
                 ${this._refreshingLibrary ? 'Loading library…' : 'Retry loading library'}
               </button>` : nothing}
