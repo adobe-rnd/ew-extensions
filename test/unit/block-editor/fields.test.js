@@ -1,8 +1,9 @@
 import { expect } from '@esm-bundle/chai';
 import {
   buildBlockFieldDefinitions, resolveBlockFields, matchFieldCount, isMultiBlockConfigured,
-  processBlockOptions, EditorSession, sameTarget, blockFieldStructure,
+  processBlockOptions, EditorSession, linkPair, sameTarget, blockFieldStructure, richProjection, richValue,
 } from '../../../tools/block-editor/fields.js';
+import { describeBlock } from '../../../tools/block-editor/document.js';
 
 const blockTarget = { attribute: 'data-block-index', index: 10 };
 const target = { ...blockTarget, rowIndex: 0, cellIndex: 0, fieldIndex: 0 };
@@ -18,6 +19,11 @@ const match = (rows, html) => ({
   item: { fields: metadata(html) },
 });
 const schema = '<tr><td>Fields</td></tr><tr><td><p>Title</p></td></tr>';
+async function richCodec() {
+  const { loadDaDeps } = await import('../../../tools/block-editor/rich/da-deps.js');
+  const { createRichCodec } = await import('../../../tools/block-editor/rich/codec.js');
+  return createRichCodec(await loadDaDeps());
+}
 
 describe('block editor metadata and source-faithful sidecars', () => {
   it('maps metadata labels and opaque targets without calculating offsets', () => {
@@ -88,9 +94,9 @@ describe('block editor metadata and source-faithful sidecars', () => {
       { blocks: 'cards, hero', key: 'Size', values: 'Large=lg' },
       { blocks: 'cards', key: 'Color', values: 'Green=green' },
     ]);
-    expect(options.get('Cards').get('color')).to.deep.equal([{ title: 'Green', value: 'green' }]);
-    expect(options.get('hero').get('color')).to.have.length(2);
-    expect(options.get('unknown').get('color')).to.have.length(2);
+    expect(options('Cards').get('color')).to.deep.equal([{ title: 'Green', value: 'green' }]);
+    expect(options('hero').get('color')).to.have.length(2);
+    expect(options('unknown').get('color')).to.have.length(2);
   });
   it('matches selected blocks only by existing attribute and index', () => {
     expect(sameTarget(blockTarget, { ...blockTarget })).to.equal(true);
@@ -291,21 +297,30 @@ describe('revision-bound draft lifecycle', () => {
       const edit = session.edit(field, 'value', 'Typing');
       session.draft(field, 'value', 'More typing');
       session.receive(state(2, [['Typing', 'Caption']]));
-      expect(session.acknowledge(edit, 'value', 'Typing')).to.equal(true);
+      expect(session.acknowledge(edit, 'value', 'Typing', session.snapshot)).to.equal(true);
       expect(session.value(at(session.snapshot), 'value')).to.equal('More typing');
       const next = session.edit(field, 'value', 'More typing');
       expect(next.conflict).to.equal(false);
       expect(next.request.revision).to.equal(2);
       session.receive(state(3, [['More typing', 'Caption']]));
-      session.acknowledge(next, 'value', 'More typing');
+      session.acknowledge(next, 'value', 'More typing', session.snapshot);
       expect(session.drafts.size).to.equal(0);
+    });
+
+    it('acknowledges a write against its exact reply, so a newer collaborator value is a conflict', () => {
+      const edit = session.edit(field, 'value', 'Blue');
+      session.draft(field, 'value', 'Green');
+      const reply = state(2, [['Blue', 'Caption']]);
+      session.receive(state(3, [['Yellow', 'Caption']]));
+      expect(session.acknowledge(edit, 'value', 'Blue', reply)).to.equal(true);
+      expect(session.edit(field, 'value', 'Green').conflict).to.equal(true);
     });
 
     it('can restore the original value after an acknowledged intermediate edit', () => {
       const edit = session.edit(field, 'value', 'Typing');
       session.draft(field, 'value', 'Title');
       session.receive(state(2, [['Typing', 'Caption']]));
-      session.acknowledge(edit, 'value', 'Typing');
+      session.acknowledge(edit, 'value', 'Typing', session.snapshot);
       expect(session.edit(field, 'value', 'Title').request.revision).to.equal(2);
     });
 
@@ -321,11 +336,11 @@ describe('revision-bound draft lifecycle', () => {
       const captionKey = session.draft(caption, 'value', 'Typing caption');
       session.draft(secondTitle, 'value', 'New second title');
       session.receive(state(2, [['New title', 'Caption'], ['Second title', 'Second caption']]));
-      session.acknowledge(first, 'value', 'New title');
+      session.acknowledge(first, 'value', 'New title', session.snapshot);
       expect(session.drafts.get(captionKey).revision).to.equal(2);
       const second = session.edit(secondTitle, 'value', 'New second title');
       session.receive(state(3, [['New title', 'Caption'], ['New second title', 'Second caption']]));
-      session.acknowledge(second, 'value', 'New second title');
+      session.acknowledge(second, 'value', 'New second title', session.snapshot);
       expect(session.drafts.get(captionKey).revision).to.equal(3);
       expect(session.edit(caption, 'value', 'Typing caption').conflict).to.equal(false);
     });
@@ -344,7 +359,7 @@ describe('revision-bound draft lifecycle', () => {
       at(next).href = '/same';
       at(next, 0, 1).href = '/same';
       session.receive(next);
-      expect(session.acknowledge(edit, 'value', 'Second')).to.equal(true);
+      expect(session.acknowledge(edit, 'value', 'Second', session.snapshot)).to.equal(true);
       const link = session.edit(field, 'href', '/new');
       expect(link.conflict).to.equal(false);
       expect(link.request.revision).to.equal(2);
@@ -366,11 +381,11 @@ describe('revision-bound draft lifecycle', () => {
       expect(session.edit(field, 'value', 'Typing').conflict).to.equal(false);
     });
 
-    it('does not mistake a newer conflicting snapshot for its own acknowledgement', () => {
-      const edit = session.edit(field, 'value', 'Typing');
+    it('treats a plain-text value stored differently from what was sent as a conflict', () => {
+      const edit = session.edit(field, 'value', 'Typing ');
       session.draft(field, 'value', 'More typing');
-      session.receive(state(2, [['Remote title', 'Caption']]));
-      expect(session.acknowledge(edit, 'value', 'Typing')).to.equal(false);
+      session.receive(state(2, [['Typing', 'Caption']]));
+      expect(session.acknowledge(edit, 'value', 'Typing ', session.snapshot)).to.equal(false);
       expect(session.edit(field, 'value', 'More typing').conflict).to.equal(true);
       expect(session.value(field, 'value')).to.equal('More typing');
     });
@@ -412,5 +427,190 @@ describe('revision-bound draft lifecycle', () => {
     session.receive({ documentId: 'other', revision: 1 });
     expect(session.drafts.size).to.equal(0);
     expect(session.capture(target).documentId).to.equal('other');
+  });
+});
+
+describe('options sheet parsing', () => {
+  const choice = (title, value = title) => ({ title, value });
+
+  it('parses choices, skipping empty ones and rows with none so they never mask a usable list', () => {
+    const options = processBlockOptions([
+      { blocks: 'all', key: 'Size', values: 'S=s' },
+      { blocks: ' cards ', key: ' Color ', values: '  Red = r | | =xl |  Only= | = | Ratio=16=9' },
+      { blocks: 'cards', key: 'Size', values: ' | = |' },
+      { blocks: 'cards', key: 'Color', values: ' | ' },
+      null,
+    ])('cards');
+    expect(options.get('color')).to.deep.equal([choice('Red', 'r'), choice('xl'), choice('Only'), choice('Ratio', '16=9')]);
+    expect(options.get('size')).to.deep.equal([choice('S', 's')]);
+  });
+});
+
+describe('rich text fields (v2)', () => {
+  const tableHtml = (rows) => `<table><tr><td>Hero</td></tr>${rows.map((cell) => `<tr><td>${cell}</td></tr>`).join('')}</table>`;
+  const block = (...cells) => describeBlock({ html: tableHtml(cells), index: 0 });
+  // A model richtext field on the first cell, as block-editor.js projects it.
+  const definitionsFor = () => [{ type: 'richtext', rowIndex: 0, cellIndex: 0, multi: false }];
+  const sent = '<p><strong>xy</strong></p>';
+  const typed = '<p><strong>xyz</strong></p>';
+  let codec;
+  const richFor = (definitions) => ({ ...richProjection(definitions), inspectCell: codec.inspectCell });
+  const body = (definitions, current, rich) => {
+    const cell = current.rows[0].cells[0];
+    return { key: 'body', type: 'richtext', target: cell.richTarget, ...richValue(cell, rich) };
+  };
+
+  before(async () => { codec = await richCodec(); });
+
+  [
+    ['an unparsed field read-only, hiding raw HTML', '<p><b>Raw</b></p>', false, { readOnly: true, value: '' }],
+    ['a ready field to its canonical key', '<p><strong><em>Long</em></strong> <b>story</b></p>', true,
+      { readOnly: false, value: '<p><em><strong>Long</strong></em> <strong>story</strong></p>' }],
+    ['a cell it cannot preserve read-only with a reason', '<p><span class="SECRET">a</span></p>', true, { readOnly: true }],
+  ].forEach(([name, html, parsed, expected]) => {
+    it(`resolves ${name}`, () => {
+      const definitions = definitionsFor();
+      const field = body(definitions, block(html, '<p>n</p>'), parsed && richFor(definitions));
+      expect(field).to.include(expected);
+      expect(field.target).to.include({ rowIndex: 0, cellIndex: 0 });
+      if (!parsed) expect(field.value).to.not.equal(html);
+      if (expected.readOnly && parsed) expect(field.reason).to.be.a('string').and.not.equal('').and.not.include('SECRET');
+    });
+  });
+
+  describe('drafts and acknowledgement', () => {
+    let definitions;
+    let session;
+    let field;
+    let edit;
+    const snapshot = (revision, html, documentId = 'doc') => {
+      const current = block(html, '<p>n</p>');
+      return {
+        documentId, revision, liveBlockSignature: `sig-${revision}`, editable: true, selectedBlock: current.target, blocks: [current],
+      };
+    };
+    const ack = (html) => ({
+      reply: snapshot(2, html),
+      richAck: { sentKey: sent, received: codec.inspectCell(html, { source: 'live' }) },
+    });
+    const drafts = () => [...session.drafts.values()].map(({ value, base }) => ({ value, base }));
+
+    beforeEach(() => {
+      definitions = definitionsFor();
+      session = new EditorSession();
+      session.rich = richFor(definitions);
+      const first = snapshot(1, '<p><strong>x</strong></p>');
+      session.receive(first);
+      field = body(definitions, first.blocks[0], session.rich);
+      session.draft(field, 'value', sent);
+    });
+
+    [
+      ['an equivalent remote update', '<p data-prose-index="1"><b>x</b></p>', false],
+      ['a real remote change', '<p>someone else</p>', true],
+    ].forEach(([name, html, conflict]) => {
+      it(`sees ${name} as conflict: ${conflict}`, () => {
+        session.receive(snapshot(2, html));
+        expect(session.edit(field, 'value', sent).conflict).to.equal(conflict);
+      });
+    });
+
+    it('clears the draft when the author types back to the base', () => {
+      expect(session.edit(field, 'value', '<p><strong>x</strong></p>')).to.equal(null);
+      expect(session.drafts.size).to.equal(0);
+    });
+
+    // [name, newer typing, live update before the reply, reply, acknowledged, drafts left, conflict on the next edit]
+    [
+      ['the exact reply', null, null, () => ack(sent), true, []],
+      ['DA normalization of the reply', null, '<p data-prose-index="2"><b>xy</b></p>', () => ack('<p data-prose-index="2"><b>xy</b></p>'), true, []],
+      ['the reply under newer typing', typed, null, () => ack(sent), true, [{ value: typed, base: sent }]],
+      ['the exact A reply after a newer B live update', null, '<p>B from someone else</p>', () => ack(sent), true, [], false],
+      ['the exact A reply after B, under newer typing', typed, '<p>B from someone else</p>', () => ack(sent), true, [{ value: typed, base: sent }], true],
+      ['the exact A reply after a B that only normalizes it', typed, '<p data-prose-index="7"><b>xy</b></p>', () => ack(sent), true,
+        [{ value: typed, base: sent }], false],
+      ['an unreadable reply', null, null, () => ack('<p><font>xy</font></p>'), false, [{ value: sent, base: '<p><strong>x</strong></p>' }]],
+    ].forEach(([name, newer, live, reply, acknowledged, left, conflict]) => {
+      it(`${acknowledged ? 'acknowledges' : 'refuses'} ${name}`, () => {
+        edit = session.edit(field, 'value', sent);
+        if (newer) session.draft(field, 'value', newer);
+        if (live) session.receive(snapshot(3, live));
+        expect(session.acknowledgeRich(edit, reply())).to.equal(acknowledged);
+        expect(drafts()).to.deep.equal(left);
+        if (live) expect(session.snapshot.revision).to.equal(3);
+        if (conflict === undefined) return;
+        const latest = newer ? field : body(definitions, session.snapshot.blocks[0], session.rich);
+        if (!newer) expect(latest).to.include({ value: live, readOnly: false });
+        expect(session.edit(latest, 'value', newer ?? live.replace('</p>', '!</p>')).conflict).to.equal(conflict);
+      });
+    });
+  });
+});
+
+// A-12: a link's href and button style are one draft value, so drafts tell styled siblings apart and a
+// remote change to either is a conflict for a pending link edit.
+describe('link pair drafts against real descriptors', () => {
+  const snap = (revision, ...fields) => {
+    const block = describeBlock({ html: `<table><tr><td>Cards</td></tr><tr><td>${fields.join('')}</td></tr></table>`, index: 10 });
+    return {
+      documentId: 'doc', revision, liveBlockSignature: `block-${revision}`, editable: true, selectedBlock: block.target, blocks: [block],
+    };
+  };
+  const at = (snapshot, fieldIndex = 0) => snapshot.blocks[0].rows[0].cells[0].fields[fieldIndex];
+  const STRONG = '<p><strong><a href="/same">Go</a></strong></p>';
+  const EM = '<p><em><a href="/same">Go</a></em></p>';
+  const PLAIN = '<p><a href="/same">Go</a></p>';
+  let session;
+  beforeEach(() => { session = new EditorSession(); });
+
+  it('rebases a label draft only while siblings that differ only in button style stay in place', () => {
+    [[[STRONG, EM], false], [[EM, STRONG], true]].forEach(([next, conflict]) => {
+      session = new EditorSession();
+      const original = snap(1, STRONG, EM);
+      session.receive(original);
+      session.draft(at(original), 'value', 'Typing');
+      session.receive(snap(2, ...next));
+      expect(session.edit(at(original), 'value', 'Typing').conflict).to.equal(conflict);
+    });
+  });
+
+  it('treats a remote style or href change as a conflict for a pending link edit, but not for the label', () => {
+    [STRONG, '<p><a href="/moved">Go</a></p>'].forEach((remote) => {
+      session = new EditorSession();
+      const original = snap(1, PLAIN);
+      session.receive(original);
+      session.draft(at(original), 'linkValue', linkPair('/same', 'em'));
+      session.draft(at(original), 'value', 'Typing');
+      session.receive(snap(2, remote));
+      expect(session.edit(at(original), 'linkValue', linkPair('/same', 'em')).conflict, remote).to.equal(true);
+      expect(session.edit(at(original), 'value', 'Typing').conflict, remote).to.equal(false);
+    });
+  });
+
+  it('acknowledges its own pair from the exact reply, rebases a look-alike sibling and still sees a later remote change', () => {
+    const original = snap(1, PLAIN, PLAIN);
+    session.receive(original);
+    session.draft(at(original), 'linkValue', linkPair('/same', 'strong'));
+    session.draft(at(original, 1), 'linkValue', linkPair('/same', 'em'));
+    const edit = session.edit(at(original), 'linkValue', linkPair('/same', 'strong'));
+    expect(edit.conflict).to.equal(false);
+    const reply = snap(2, STRONG, PLAIN);
+    session.receive(reply);
+    expect(session.acknowledge(edit, 'linkValue', linkPair('/same', 'strong'), reply)).to.equal(true);
+    expect(session.edit(at(reply), 'linkValue', linkPair('/same', 'strong'))).to.equal(null);
+    const sibling = session.edit(at(original, 1), 'linkValue', linkPair('/same', 'em'));
+    expect([sibling.conflict, sibling.request.revision]).to.deep.equal([false, 2]);
+    session.receive(snap(3, STRONG, STRONG));
+    expect(session.edit(at(original, 1), 'linkValue', linkPair('/same', 'em')).conflict).to.equal(true);
+  });
+
+  it('keeps a link that cannot be a button out of style changes', () => {
+    const original = snap(1, '<h3><a href="/same">Go</a></h3>', PLAIN);
+    session.receive(original);
+    session.draft(at(original), 'linkValue', linkPair('/new', null));
+    session.receive(snap(2, '<h3><strong><a href="/same">Go</a></strong></h3>', PLAIN));
+    const edit = session.edit(at(original), 'linkValue', linkPair('/new', null));
+    expect([edit.conflict, edit.request.revision]).to.deep.equal([false, 2]);
+    expect(at(session.snapshot).linkValue).to.equal(linkPair('/same', null));
   });
 });

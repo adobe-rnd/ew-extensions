@@ -1,8 +1,8 @@
 import { expect } from '@esm-bundle/chai';
 import {
-  parseVariants, getBlockTableHtml, getBlockFieldTemplate, getBlockVariantOptions,
-  getBlockVariantChoices, configureLibrary, loadBlockLibrary, resetBlockLibraryCache,
-  getMultiBlockTemplateRow,
+  parseVariants, getBlockTableHtml, getBlockFieldTemplate,
+  getBlockVariantChoices, configureLibrary, loadBlockLibrary, loadSiteSettings, loadStylesheet,
+  resetBlockLibraryCache, siteSettingsUrl, getMultiBlockTemplateRow,
 } from '../../../tools/block-editor/library.js';
 import {
   getConfig, validateBase, isLocalHost, setAdminEnvironment, ADMIN_URLS,
@@ -36,7 +36,7 @@ describe('block editor library authentication', () => {
       const requests = [];
       window.fetch = async (url, options) => {
         const authorization = new Headers(options?.headers).get('Authorization');
-        requests.push({ url, authorization });
+        requests.push({ url, authorization, cache: options?.cache });
         const authenticated = url === indexUrl ? index.authenticated : template.authenticated;
         if (authenticated && authorization !== 'Bearer test-token') return new Response('', { status: 401 });
         if (!authenticated && authorization) throw new Error('Public libraries must not receive Authorization.');
@@ -57,12 +57,12 @@ describe('block editor library authentication', () => {
       expect(loaded.blocks).to.have.length(1);
       expect(loaded.warnings).to.deep.equal([]);
       expect(requests).to.deep.equal([
-        { url: indexUrl, authorization: index.authenticated ? 'Bearer test-token' : null },
-        { url: templateUrl, authorization: template.authenticated ? 'Bearer test-token' : null },
+        { url: indexUrl, authorization: index.authenticated ? 'Bearer test-token' : null, cache: 'no-cache' },
+        { url: templateUrl, authorization: template.authenticated ? 'Bearer test-token' : null, cache: 'no-cache' },
       ]);
       expect(sdkCalls).to.deep.equal([
-        ...(index.authenticated ? [{ url: indexUrl, options: { noRedirect: true } }] : []),
-        ...(template.authenticated ? [{ url: templateUrl, options: { noRedirect: true } }] : []),
+        ...(index.authenticated ? [{ url: indexUrl, options: { noRedirect: true, cache: 'no-cache' } }] : []),
+        ...(template.authenticated ? [{ url: templateUrl, options: { noRedirect: true, cache: 'no-cache' } }] : []),
       ]);
     });
   });
@@ -93,6 +93,72 @@ describe('block editor library authentication', () => {
   });
 });
 
+describe('block editor library stylesheets', () => {
+  let originalFetch;
+
+  beforeEach(() => {
+    originalFetch = window.fetch;
+    resetBlockLibraryCache();
+  });
+  afterEach(() => {
+    window.fetch = originalFetch;
+    configureLibrary(undefined);
+    resetBlockLibraryCache();
+  });
+
+  [
+    [loadStylesheet, 'styles/preview.css', 'p { color: red; }', 401, (sheet) => sheet.cssRules[0].cssText],
+    [loadSiteSettings, 'tools/block-editor/settings.json', '{"links":[]}', 500, JSON.stringify],
+  ].forEach(([load, path, body, failStatus, read]) => {
+    it(`${load.name} fetches once per URL, with DA authentication on DA content, and keeps a failure until reset`, async () => {
+      const href = `https://content.da.live/org/site/${path}`;
+      const calls = [];
+      let status = failStatus;
+      configureLibrary({
+        daFetch: async (url, options) => {
+          calls.push([url, options]);
+          return new Response(body, { status });
+        },
+      });
+      const failure = async () => load(href).then(() => '', (error) => error.message);
+      expect(await failure()).to.equal(`Unable to fetch ${href}: ${failStatus}`);
+      status = 200;
+      expect(await failure()).to.equal(`Unable to fetch ${href}: ${failStatus}`);
+      resetBlockLibraryCache();
+      const [first, second] = await Promise.all([load(href), load(href)]);
+      expect([first === second, read(first)]).to.deep.equal([true, body]);
+      expect(calls).to.deep.equal([[href, { noRedirect: true, cache: 'no-cache' }], [href, { noRedirect: true, cache: 'no-cache' }]]);
+    });
+  });
+
+  it('reads a 404 or a settings request the browser blocks as no file, but keeps other errors', async () => {
+    const href = 'https://content.da.live/org/site/tools/block-editor/settings.json';
+    configureLibrary({ daFetch: async () => new Response('', { status: 404 }) });
+    expect(await loadSiteSettings(href)).to.equal(undefined);
+    resetBlockLibraryCache();
+    let error = new TypeError('Failed to fetch');
+    configureLibrary({ daFetch: async () => { throw error; } });
+    expect(await loadSiteSettings(href)).to.equal(undefined);
+    resetBlockLibraryCache();
+    error = new Error('Signed out');
+    expect(await loadSiteSettings(href).then(() => '', (failed) => failed.message)).to.equal('Signed out');
+  });
+
+  it('leaves no unhandled rejection when nobody waits for a failed stylesheet', async () => {
+    const unhandled = [];
+    const record = (event) => { unhandled.push(event.reason); event.preventDefault(); };
+    window.addEventListener('unhandledrejection', record);
+    configureLibrary({ daFetch: async () => new Response('', { status: 500 }) });
+    try {
+      loadStylesheet('https://content.da.live/org/site/styles/unwatched.css');
+      await new Promise((resolve) => { setTimeout(resolve, 50); });
+      expect(unhandled).to.deep.equal([]);
+    } finally {
+      window.removeEventListener('unhandledrejection', record);
+    }
+  });
+});
+
 describe('block editor library parsing', () => {
   it('preserves original templates, metadata labels, and variant headers', () => {
     const [item] = parseVariants(`<main><div><h2>Cards Display</h2>
@@ -107,6 +173,23 @@ describe('block editor library parsing', () => {
     expect(item.fields.rows[1].textContent).to.equal('TitleBody');
     expect(item.description).to.equal('Keep me');
     expect(item.dom.querySelector('.library-metadata')).to.equal(null);
+  });
+  it('keeps library markup inert, so its inline handlers never run', async () => {
+    const hostile = '<img src="data:image/png;base64,broken" onerror="window.ewLibraryScript = true">';
+    const items = parseVariants(`<main><div>
+      <div class="hero"><div><div>${hostile}</div></div></div>
+      <div class="library-container-start"></div>
+      <div class="cards"><div><div>${hostile}</div></div></div><p>${hostile}</p>
+      <div class="library-container-end"></div>
+      </div></main>`, 'https://example.com/library');
+    await new Promise((resolve) => {
+      const control = new Image();
+      control.addEventListener('error', () => setTimeout(resolve, 50), { once: true });
+      control.src = 'data:image/png;base64,broken';
+    });
+    expect(window.ewLibraryScript).to.equal(undefined);
+    expect(items.map((item) => item.dom.querySelectorAll('img[onerror]').length)).to.deep.equal([1, 2]);
+    expect(items.every((item) => item.dom.ownerDocument !== document)).to.equal(true);
   });
   it('pads only the final cell of a short row', () => {
     const block = document.createElement('div');
@@ -125,7 +208,7 @@ describe('block editor library parsing', () => {
     });
     expect(request.html).to.equal(item.dom.outerHTML);
     expect(matched.path).to.equal('/library/cards');
-    expect(await getBlockVariantOptions(blocks, 'cards')).to.deep.equal(['compact']);
+    expect(await getBlockVariantChoices(blocks, 'cards')).to.deep.equal([{ value: 'compact', label: 'compact' }]);
   });
   it('resolves fields for a grouped variant without losing its section metadata', async () => {
     const items = parseVariants(`<main><div>
@@ -308,9 +391,7 @@ describe('block editor grouped library templates', () => {
     expect(await getBlockVariantChoices(blocks, 'slideshow')).to.deep.equal([
       { value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' },
     ]);
-    expect(await getBlockVariantOptions(blocks, 'slideshow')).to.deep.equal(['dark', 'light']);
     expect(await getBlockVariantChoices(blocks, 'cards')).to.deep.equal([{ value: 'compact', label: 'compact' }]);
-    expect(await getBlockVariantOptions(blocks, 'cards')).to.deep.equal(['compact']);
   });
 
   it('uses the first matching grouped block as the multi-item template row', async () => {
@@ -321,8 +402,9 @@ describe('block editor grouped library templates', () => {
       daFetch: async (url) => (url === index
         ? Response.json({ data: [{ name: 'Slideshow', path: template }] }) : new Response(source)),
     });
-    expect((await getMultiBlockTemplateRow('org', 'site', 'slideshow')).textContent).to.equal('Dark slide');
-    expect((await getMultiBlockTemplateRow('org', 'site', 'cards')).textContent).to.equal('Card');
+    const { blocks } = await loadBlockLibrary('org', 'site');
+    expect((await getMultiBlockTemplateRow(blocks, 'slideshow')).textContent).to.equal('Dark slide');
+    expect((await getMultiBlockTemplateRow(blocks, 'cards')).textContent).to.equal('Card');
   });
 });
 
@@ -395,5 +477,118 @@ describe('block editor configuration', () => {
     expect(getConfig('?library=http%3A%2F%2Flocalhost%3A3001%2Flibrary.json', 'localhost').library)
       .to.equal('http://localhost:3001/library.json');
     expect(() => getConfig('?library=javascript%3Aalert(1)', 'localhost')).to.throw();
+  });
+});
+
+describe('block editor settings file', () => {
+  let originalFetch;
+  beforeEach(() => {
+    originalFetch = window.fetch;
+    resetBlockLibraryCache();
+  });
+  afterEach(() => {
+    window.fetch = originalFetch;
+    configureLibrary(undefined);
+    resetBlockLibraryCache();
+  });
+
+  it('finds the settings file at the code origin models are read from, so both follow the page\'s ref', () => {
+    const path = '/tools/block-editor/settings.json';
+    expect(siteSettingsUrl('https://feature-1--site--org.preview.da.live'))
+      .to.equal(`https://feature-1--site--org.preview.da.live${path}`);
+    [undefined, '', 'not a url'].forEach((origin) => expect(siteSettingsUrl(origin), String(origin)).to.equal(''));
+  });
+
+  it('fetches once per URL, with DA authentication on DA content, and keeps a failure until reset', async () => {
+    const href = 'https://content.da.live/org/site/tools/block-editor/settings.json';
+    const calls = [];
+    let status = 500;
+    configureLibrary({
+      daFetch: async (url, options) => {
+        calls.push([url, options]);
+        return status === 200 ? Response.json({ options: {} }) : new Response('', { status });
+      },
+    });
+    window.fetch = async () => { throw new Error('DA content must use daFetch.'); };
+    const failed = await Promise.all([loadSiteSettings(href), loadSiteSettings(href)].map((load) => load
+      .then(() => '', (error) => error.message)));
+    expect(failed).to.deep.equal(Array(2).fill(`Unable to fetch ${href}: 500`));
+    status = 200;
+    expect(await loadSiteSettings(href).catch(() => 'kept')).to.equal('kept');
+    resetBlockLibraryCache();
+    const [first, second] = await Promise.all([loadSiteSettings(href), loadSiteSettings(href)]);
+    expect([first === second, first]).to.deep.equal([true, { options: {} }]);
+    expect(calls).to.deep.equal(Array(2).fill([href, { noRedirect: true, cache: 'no-cache' }]));
+  });
+
+  it('reads a 404 or a settings request the browser blocks as no file, but keeps other errors', async () => {
+    const href = 'https://content.da.live/org/site/tools/block-editor/settings.json';
+    configureLibrary({ daFetch: async () => new Response('', { status: 404 }) });
+    expect(await loadSiteSettings(href)).to.equal(undefined);
+    resetBlockLibraryCache();
+    let error = new TypeError('Failed to fetch');
+    configureLibrary({ daFetch: async () => { throw error; } });
+    expect(await loadSiteSettings(href)).to.equal(undefined);
+    resetBlockLibraryCache();
+    error = new Error('Signed out');
+    expect(await loadSiteSettings(href).then(() => '', (failed) => failed.message)).to.equal('Signed out');
+  });
+});
+
+describe('block editor closest-example field template', () => {
+  const picture = '<picture><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></picture>';
+  const describer = { describeBlock: async (args) => describeBlock(args) };
+  const meta = (...rows) => `<div class="library-metadata"><div><div>fields</div><div><table>
+    <tr><td>Fields</td></tr>${rows.map((entry) => `<tr><td>${entry}</td></tr>`).join('')}</table></div></div></div>`;
+  // Field fit for an image block: none 0, broken 1, video 2 (built, does not fit), image 3.
+  const METADATA = {
+    none: '',
+    broken: meta('<p>Title</p><p>Image</p>', '<p>Extra row</p>'),
+    video: meta('<p>Title</p><p>Video</p>'),
+    image: meta('<p>Title</p><p>Image</p>'),
+  };
+  const example = (classes, id, kind = 'image') => `<div class="${classes}"><div><div><p>${id}</p>${
+    kind === 'video' ? '<p><a href="https://example.com/v.mp4">Video</a></p>' : picture}</div></div></div>${METADATA[kind]}`;
+  const library = (path, examples) => ({
+    path, loadVariants: Promise.resolve(parseVariants(`<main><div>${examples.join('')}</div></main>`, `https://example.com${path}`)),
+  });
+  const pick = async (examples, variant, blocks = [library('/library/hero', examples)]) => {
+    const block = describeBlock({
+      html: `<table><tr><td>${variant ? `hero (${variant})` : 'hero'}</td></tr><tr><td><p>Title</p>${picture}</td></tr></table>`,
+    });
+    const match = await getBlockFieldTemplate(blocks, 'Hero', variant, describer, { block });
+    return match && `${match.template.rows[0].cells[0].fields[0].value}${match.fallback ? ' (fallback)' : ''}`;
+  };
+
+  it('prefers the exact token set by field fit, then library order, over any fallback', async () => {
+    expect(await pick([example('hero', 'Base'), example('hero top glow', 'Exact', 'video')], 'glow, Top, top'))
+      .to.equal('Exact');
+    expect(await pick([example('hero dark', 'Video', 'video'), example('hero dark', 'Image')], 'dark')).to.equal('Image');
+    expect(await pick([example('hero dark', 'First'), example('hero dark', 'Second')], 'dark')).to.equal('First');
+    expect(await pick([example('hero dark', 'Dark'), example('hero', 'Base')], '')).to.equal('Base');
+  });
+
+  it('falls back to the example whose tokens are all on the block, by fit 3 > 2 > 0 > 1, then unique tokens', async () => {
+    const fits = [example('hero', 'Fit 0', 'none'), example('hero a', 'Fit 1', 'broken'),
+      example('hero b', 'Fit 2', 'video'), example('hero c', 'Fit 3')];
+    const cases = [
+      [fits, 'a, b, c, d', 'Fit 3'],
+      [fits.slice(0, 3), 'a, b, c, d', 'Fit 2'],
+      [[fits[1], fits[0]], 'a, b, c, d', 'Fit 0'],
+      [[fits[1]], 'a, d', 'Fit 1'],
+      [[example('hero dark dark Dark', 'Aliases'), example('hero dark wide', 'Two'), example('hero wide', 'One')],
+        'dark, wide, tall', 'Two'],
+      [[example('hero wide', 'Wide'), example('hero dark', 'Dark')], 'dark, wide, tall', 'Wide'],
+      [[example('hero dark glow', 'Glow'), example('hero', 'Base', 'none')], 'dark', 'Base'],
+      [[example('hero -', 'Dash')], '-, dark', 'Dash'],
+    ];
+    const picked = await Promise.all(cases.map(([examples, variant]) => pick(examples, variant)));
+    expect(picked).to.deep.equal(cases.map(([, , id]) => `${id} (fallback)`));
+  });
+
+  it('returns null when no example of the block qualifies', async () => {
+    expect(await pick([example('hero glow', 'Glow')], '')).to.equal(null);
+    expect(await pick([example('hero -', 'Dash')], 'dark')).to.equal(null);
+    expect(await pick([], 'dark', [library('/library/cards', [example('cards', 'Cards')])])).to.equal(null);
   });
 });

@@ -1,10 +1,12 @@
 import { config as libraryConfig } from './config.js';
 import {
-  normalizeBlockName, normalizeVariant, isMultiBlockConfigured,
-  buildBlockFieldDefinitions, resolveBlockFields, blockFieldStructure,
+  normalizeBlockName, buildBlockFieldDefinitions, resolveBlockFields, blockFieldStructure,
 } from './fields.js';
+import { tokenKeys } from './schema.js';
 
 const libraries = new Map();
+const settingsFiles = new Map();
+const stylesheets = new Map();
 const descriptions = new WeakMap();
 let dependencies;
 
@@ -22,15 +24,35 @@ const firstSheet = (json) => {
   throw new Error('The block library index does not contain a data sheet.');
 };
 
+const headers = new WeakMap();
+
+/** A DA block header's name and variant: `Cards (dark, wide)` is `cards` with `dark, wide`. */
+export const splitBlockHeader = (header) => {
+  const match = header.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+  return { name: match?.[1] || header, variant: match?.[2] || '' };
+};
+
+/** A block table's name and variant: as built or last written here, else read from its authored header. */
+export const blockHeader = (table) => headers.get(table)
+  ?? splitBlockHeader(table.rows[0]?.textContent.replace(/\s+/g, ' ').trim() ?? '');
+
+export function setBlockHeader(table, name, variant) {
+  table.rows[0].cells[0].textContent = variant ? `${name} (${variant})` : name;
+  headers.set(table, { name, variant });
+}
+
+/**
+ * The block as a DA table, built in the block's own document. Callers pass elements of a DOMParser document, which
+ * has no browsing context, so copied markup never loads or runs; a live `document` would run its inline handlers.
+ */
 export function getBlockTableHtml(block) {
   const [name, ...variants] = block.className.split(' ');
   const rows = [...block.children];
   const maxCols = Math.max(1, ...rows.map((row) => row.children.length));
-  const table = document.createElement('table');
+  const table = block.ownerDocument.createElement('table');
   table.setAttribute('border', '1');
-  const header = table.insertRow().insertCell();
-  header.colSpan = maxCols;
-  header.textContent = variants.length ? `${name} (${variants.join(', ')})` : name;
+  table.insertRow().insertCell().colSpan = maxCols;
+  setBlockHeader(table, name, variants.join(', '));
   rows.forEach((row) => {
     const tr = table.insertRow();
     [...row.children].forEach((column, index) => {
@@ -42,19 +64,14 @@ export function getBlockTableHtml(block) {
   return table;
 }
 
-export function parseVariants(source, path) {
-  const doc = new DOMParser().parseFromString(source, 'text/html');
-  doc.querySelectorAll('img').forEach((image) => {
-    if (image.getAttribute('src')?.startsWith('./')) {
-      try { image.src = new URL(image.getAttribute('src').slice(2), `${new URL(path).origin}/`).href; } catch { /* relative source */ }
-    }
-  });
+// The library's blocks in order; a library-container-start/end pair groups everything between into one block.
+function libraryBlocks(doc) {
   const elements = [...doc.querySelectorAll('body > div, main > div')].flatMap((section) => [...section.children]);
   const blocks = [];
   let group;
   elements.forEach((element) => {
     if (element.classList.contains('library-container-start')) {
-      group = document.createElement('div');
+      group = doc.createElement('div');
       group.dataset.isgroup = 'true';
       if (/^H[1-6]$/.test(element.previousElementSibling?.tagName || '')) group.dataset.groupheading = element.previousElementSibling.textContent;
     } else if (element.classList.contains('library-container-end') && group) {
@@ -64,7 +81,17 @@ export function parseVariants(source, path) {
     } else if (group) group.append(element.cloneNode(true));
     else if (element.tagName === 'DIV' && !element.classList.contains('library-metadata')) blocks.push(element);
   });
-  return blocks.map((block) => {
+  return blocks;
+}
+
+export function parseVariants(source, path) {
+  const doc = new DOMParser().parseFromString(source, 'text/html');
+  doc.querySelectorAll('img').forEach((image) => {
+    if (image.getAttribute('src')?.startsWith('./')) {
+      try { image.src = new URL(image.getAttribute('src').slice(2), `${new URL(path).origin}/`).href; } catch { /* relative source */ }
+    }
+  });
+  return libraryBlocks(doc).map((block) => {
     const previous = block.previousElementSibling?.classList.contains('library-metadata')
       ? block.previousElementSibling.previousElementSibling : block.previousElementSibling;
     const [name, ...variants] = block.className.split(' ');
@@ -80,7 +107,7 @@ export function parseVariants(source, path) {
     });
     metadata?.remove();
     if (block.dataset.isgroup) {
-      item.dom = document.createElement('div');
+      item.dom = doc.createElement('div');
       [...block.children].forEach((child) => item.dom.append(child.tagName === 'DIV' ? getBlockTableHtml(child) : child.cloneNode(true)));
     } else item.dom = getBlockTableHtml(block);
     return item;
@@ -88,16 +115,69 @@ export function parseVariants(source, path) {
 }
 
 function fetchLibraryResource(url) {
+  // content.da.live sends no Cache-Control, so the browser would otherwise reuse a stale copy for hours after an edit.
+  const cache = 'no-cache';
   // DA content needs authentication; public AEM hosts do not allow Authorization in CORS.
   return new URL(url, window.location.href).origin === 'https://content.da.live'
-    ? dependencies.daFetch(url, { noRedirect: true })
-    : fetch(url);
+    ? dependencies.daFetch(url, { noRedirect: true, cache })
+    : fetch(url, { cache });
 }
 
 async function fetchJson(url) {
   const response = await fetchLibraryResource(url);
   if (!response.ok) throw new Error(`Unable to fetch ${url}: ${response.status}`);
   return response.json();
+}
+
+export const SETTINGS_PATH = '/tools/block-editor/settings.json';
+
+/**
+ * The settings file at the site's code origin, the DA preview proxy block models are read from (document.js
+ * `codeOrigin`), so both follow the page's ref. aem.live sends no CORS headers, so the browser would block it.
+ * `''` when there is no code origin.
+ */
+export function siteSettingsUrl(codeOrigin) {
+  return (codeOrigin && URL.parse(SETTINGS_PATH, codeOrigin)?.href) || '';
+}
+
+async function fetchSettings(href) {
+  // A site without the file usually sends no CORS headers either, so a blocked request reads like a 404.
+  const response = await fetchLibraryResource(href).catch((error) => {
+    if (error instanceof TypeError) return undefined;
+    throw error;
+  });
+  if (!response || response.status === 404) return undefined;
+  if (!response.ok) throw new Error(`Unable to fetch ${href}: ${response.status}`);
+  return response.json();
+}
+
+/** The settings file, fetched once per href. A 404 or a request the browser blocks is `undefined`. */
+export function loadSiteSettings(href) {
+  if (settingsFiles.has(href)) return settingsFiles.get(href);
+  const json = fetchSettings(href);
+  json.catch(() => {});
+  settingsFiles.set(href, json);
+  return json;
+}
+
+async function fetchStylesheet(href) {
+  const response = await fetchLibraryResource(href);
+  if (!response.ok) throw new Error(`Unable to fetch ${href}: ${response.status}`);
+  // The base keeps url() references relative to the stylesheet rather than to the editor.
+  return new CSSStyleSheet({ baseURL: href }).replace(await response.text());
+}
+
+/**
+ * A stylesheet fetched like the library itself, so DA content gets authentication. Each href loads once,
+ * and a failure is kept too, until the library cache resets.
+ */
+export function loadStylesheet(href) {
+  if (stylesheets.has(href)) return stylesheets.get(href);
+  const sheet = fetchStylesheet(href);
+  // A caller may stop listening before it settles; the failure still reaches every caller that awaits it.
+  sheet.catch(() => {});
+  stylesheets.set(href, sheet);
+  return sheet;
 }
 
 async function getBlockVariants(path) {
@@ -109,6 +189,8 @@ async function getBlockVariants(path) {
   return parseVariants(await response.text(), path);
 }
 
+const emptyLibrary = () => ({ ext: null, blocks: [], options: [], editor: [] });
+
 async function load(org, site) {
   let sources;
   if (libraryConfig.library) sources = [libraryConfig.library];
@@ -119,7 +201,7 @@ async function load(org, site) {
     const rows = configs.flatMap((config) => config?.library?.data || []);
     const row = rows.find((entry) => entry.title?.trim().toLowerCase() === 'blocks'
       && (!entry.ref || entry.ref === 'main' || libraryConfig.ref === 'local' || entry.ref === libraryConfig.ref));
-    if (!row) return { ext: null, blocks: [], options: [], editor: [] };
+    if (!row) return emptyLibrary();
     sources = (row.path || '').split(',').map((path) => {
       const value = path.trim();
       if (!value.startsWith('/')) return value;
@@ -152,22 +234,30 @@ async function load(org, site) {
 }
 
 export function loadBlockLibrary(org, site) {
-  if (!org || !site) return Promise.resolve({ ext: null, blocks: [], options: [], editor: [] });
+  if (!org || !site) return Promise.resolve(emptyLibrary());
   const key = `${org}/${site}`;
   if (!libraries.has(key)) {
     libraries.set(key, load(org, site).catch((error) => { libraries.delete(key); throw error; }));
   }
   return libraries.get(key);
 }
-export const loadBlockOptions = async (org, site) => (await loadBlockLibrary(org, site)).options;
-export const isMultiBlock = async (org, site, name) => (
-  isMultiBlockConfigured((await loadBlockLibrary(org, site)).editor, name)
-);
-export const resetBlockLibraryCache = () => libraries.clear();
-export const resetBlockOptionsCache = resetBlockLibraryCache;
+export const resetBlockLibraryCache = () => {
+  libraries.clear();
+  settingsFiles.clear();
+  stylesheets.clear();
+};
 
 const blockTables = (item) => (item.dom.tagName === 'TABLE' ? [item.dom]
   : [...item.dom.children].filter((child) => child.tagName === 'TABLE'));
+
+// fieldFit: 3 fields fit, 2 fields built, 1 fields metadata broken, 0 no fields metadata.
+// Indexed by fieldFit: a fallback example with broken metadata ranks below one without any.
+const FALLBACK_FIT = [1, 0, 2, 3];
+
+function outranks(rank, other) {
+  const index = rank.findIndex((value, i) => value !== other[i]);
+  return index >= 0 && rank[index] > other[index];
+}
 
 function fieldFit(candidate, { block, multi }) {
   if (!('fields' in candidate.item)) return 0;
@@ -187,7 +277,8 @@ export async function getBlockFieldTemplate(blocks, name, variant, actions, sele
     (await block.loadVariants).map((item) => ({ item, path: block.path }))
   )))).flat();
   const candidates = await Promise.all(variants.flatMap(({ item, path }) => (
-    blockTables(item).map((dom) => ({ item: { ...item, dom }, path }))
+    blockTables(item).filter((dom) => normalizeBlockName(blockHeader(dom).name) === normalizeBlockName(name))
+      .map((dom) => ({ item: { ...item, dom }, path }))
   ))
     .map(async (candidate) => {
       const html = candidate.item.dom.outerHTML;
@@ -196,51 +287,38 @@ export async function getBlockFieldTemplate(blocks, name, variant, actions, sele
       }
       return { ...candidate, template: await cache.get(html) };
     }));
-  return candidates.filter(({ template }) => normalizeBlockName(template.name) === normalizeBlockName(name)
-    && normalizeVariant(template.variant) === normalizeVariant(variant))
-    .map((candidate) => ({ candidate, fit: fieldFit(candidate, selection) }))
-    .reduce((best, entry) => (!best || entry.fit > best.fit ? entry : best), null)?.candidate || null;
-}
-
-export async function getBlockVariantOptions(blocks, name) {
-  const found = new Set();
-  (await Promise.all(blocks.map((block) => block.loadVariants))).flat().forEach((item) => {
-    const headers = blockTables(item).map((table) => table.rows[0]?.textContent.trim());
-    (headers.length ? headers : [null]).forEach((header) => {
-      const match = (header || item.name || '').match(/^(.*\S)\s*\(([^)]+)\)\s*$/);
-      const base = match?.[1] || (item.variants ? item.name : header || item.name);
-      const variant = match?.[2] || item.variants;
-      if (variant && normalizeBlockName(base) === normalizeBlockName(name)) found.add(variant);
-    });
-  });
-  return [...found];
+  const wanted = new Set(tokenKeys(variant));
+  const best = candidates.reduce((top, candidate) => {
+    const keys = tokenKeys(candidate.template.variant);
+    if (!keys.every((key) => wanted.has(key))) return top;
+    const fit = fieldFit(candidate, selection);
+    const rank = keys.length === wanted.size ? [1, fit, 0] : [0, FALLBACK_FIT[fit], keys.length];
+    return !top || outranks(rank, top.rank) ? { candidate, rank } : top;
+  }, null);
+  if (!best) return null;
+  return best.rank[0] ? best.candidate : { ...best.candidate, fallback: true };
 }
 
 export async function getBlockVariantChoices(blocks, name) {
   const choices = new Map();
   const items = (await Promise.all(blocks.map((block) => block.loadVariants))).flat();
   items.forEach((item) => {
-    const display = item.name?.match(/^(.*\S)\s*\(([^)]+)\)\s*$/);
+    const display = splitBlockHeader(item.name ?? '');
     const grouped = item.dom.tagName !== 'TABLE';
     blockTables(item).forEach((table) => {
-      const header = table.rows[0]?.textContent.trim() || '';
-      const source = header.match(/^(.*\S)\s*\(([^)]+)\)\s*$/);
-      if (!source || normalizeBlockName(source[1]) !== normalizeBlockName(name)) return;
-      const value = source[2].trim();
-      const label = grouped && normalizeBlockName(display?.[1]) !== normalizeBlockName(name)
-        ? null : display?.[2]?.trim();
+      const source = blockHeader(table);
+      const value = source.variant.trim();
+      if (!value || normalizeBlockName(source.name) !== normalizeBlockName(name)) return;
+      const label = grouped && normalizeBlockName(display.name) !== normalizeBlockName(name)
+        ? null : display.variant.trim();
       choices.set(value, { value, label: label || value });
     });
   });
   return [...choices.values()];
 }
 
-export async function getMultiBlockTemplateRow(org, site, name) {
-  const { blocks } = await loadBlockLibrary(org, site);
+export async function getMultiBlockTemplateRow(blocks, name) {
   const match = (await Promise.all(blocks.map((block) => block.loadVariants))).flat()
-    .flatMap(blockTables).find((table) => {
-      const header = table.rows[0]?.textContent.trim() || '';
-      return normalizeBlockName(header.replace(/\s*\([^)]*\)\s*$/, '')) === normalizeBlockName(name);
-    });
+    .flatMap(blockTables).find((table) => normalizeBlockName(blockHeader(table).name) === normalizeBlockName(name));
   return match?.rows[1] || null;
 }
