@@ -148,6 +148,13 @@ owns it. Rich text fields do not support `placeholder`, `required`,
 `validation` or `ew.severity`, and can be optional only as a whole row
 (`"row"`).
 
+A field whose `ew.selector` ends in `[href]` edits the link with the site's
+link types from its [Block Editor settings file](#link-types), or a plain URL
+when the site lists none. `ew.linkTypes` limits the offered types to the listed
+names, such as `["internal", "external"]`; a link's current type stays offered
+so it never changes on its own. A name the settings file does not list is
+reported in the field.
+
 Validation uses UE's keys. `required: true` flags
 an empty field. `validation.minLength` and `maxLength` (whole numbers) limit
 text length; on `number` fields, `validation.numberMin` and `numberMax` limit the
@@ -318,13 +325,70 @@ The toolbar has:
 - **Text style**.
 - **Bold** and **Italic**, or the site's labels for them.
 - **Link**, which edits or removes the whole link or button around the
-  selection.
+  selection, and lets you set its link type (when the site lists any), optional
+  hash and button style when the paragraph allows it.
 - **Bulleted list** and **Numbered list** (`lists`).
-- **Add button** and **Edit button** (`buttons`), which change a button as a
-  whole and keep its variant.
+- **Add button** and **Edit button** (`buttons`), which add or change a button
+  paragraph as a whole, including its label, link type, optional hash and button
+  style.
 - **Undo** and **Redo**.
 
 Controls the field does not allow are not offered.
+
+##### Links and button styles
+
+Both sidebar linked fields and the rich text **Link**, **Add button** and
+**Edit button** panels use the same link controls and store plain DA anchors.
+The editor has no link types of its own: the site lists them under `links` in
+its [Block Editor settings file](#link-types), in the order the **Link type**
+select offers them.
+
+- **Destination**: the link is stored as `prefix` + destination + `suffix`. The
+  destination is trimmed, and a pasted `prefix` is not repeated (a scheme such
+  as `MAILTO:` matches in any case). It cannot be empty, contain whitespace or
+  backslashes, start with `//`, or start with a scheme of its own. After a
+  prefix ending in `//`, a host and port such as `x.test:8080` is allowed, but
+  another `scheme://` is not, and the link must have a host: `/docs` is refused
+  for an `https://` prefix rather than stored as `https:///docs`. A prefix that
+  always leaves the host empty, such as `https:///`, is skipped. The editor does not encode or check the destination
+  beyond that and the safety rules below; the site's code is responsible for
+  what each type means.
+- **Hash (optional)**: shown only for types with `"hash": true`. Enter a
+  fragment with or without a leading `#` (without whitespace or another `#`); it
+  is stored as `#<hash>` after the suffix. A URL pasted with a `#fragment` into
+  the destination keeps it there; on apply it is stored as the link's hash, and
+  it must match **Hash (optional)** if both are filled. Types without `hash`
+  reject a `#` in the destination.
+- **Opening a link**: the type whose `prefix` and `suffix` match the stored href
+  (ignoring a `#fragment` for types with `hash`) is selected, preferring the
+  longest `prefix` and then the earlier entry; the destination is the text
+  between them. A link that matches no type shows **Current link** in
+  **Link type** and keeps its href as it is until you change its type or destination.
+- **Plain mode**: without a settings file, without `links`, or with no valid
+  link types, there
+  is no **Link type** select and no hash: one **URL** input holds the whole
+  href, trimmed, and it must pass the safety rules below.
+- **Button style**: chooses **Text link** (no wrapper) or one of the configured
+  `richtext` button variants (**Primary** = `strong`, **Secondary** = `em`,
+  **Accent** = `em` + `strong` by default), written in canonical DA order
+  (`<em><strong><a href="...">...</a></strong></em>`). Style selection is offered
+  only when the link is the sole content of an editable paragraph (or a uniform
+  button run in a rich text button row, where **Text link** is disabled so
+  neighboring buttons in the row are not reclassified). Headings, list items and
+  links mixed with prose keep their text formatting and do not offer button
+  styles. In rich text, offered styles also follow the field's `link` and
+  `buttons` capabilities.
+- **Existing links and save lifecycle**: unsafe schemes (`javascript:`, `data:`,
+  `vbscript:`), credentials in URLs and control characters are always rejected.
+  These rules apply to every link type and to plain mode, and the settings file
+  cannot loosen them. Existing links that match no configured type are
+  preserved as-is until you change their destination or type. In the sidebar,
+  link changes are applied as one update when focus leaves the link group or
+  when you press **Enter** in the destination or hash input; moving between
+  controls inside the group or leaving without a change writes nothing. In the
+  rich text panel, **Apply** or **Add** updates the editor draft as a single
+  undo step, and **Save changes** writes the cell to the page.
+
 
 Pasting and dropping keep text, paragraphs, headings, lists, line breaks, bold,
 italic and safe absolute links, then apply the field's settings. Scripts,
@@ -366,10 +430,11 @@ the same origin block models come from:
 extension's origin. The preview proxy allows the extension's origin, so the site
 needs no CORS header configuration.
 
-The file is fetched without DA authentication, once per URL, when a block with a
-model is selected. It is fetched again only after the library reloads. A missing
-file (404), or a request the browser blocks (a network failure, or a proxy that
-does not allow the extension's origin), means the site has no settings.
+The file is fetched without DA authentication, once per URL, when a block is
+selected; fields wait for it. It is fetched again only after the library
+reloads. A missing file (404), or a request the browser blocks (a network
+failure, or a proxy that does not allow the extension's origin), means the site
+has no settings.
 
 The file is a JSON object. `options` holds named option lists for `ew.options`;
 each list uses the same `{ "name": "Label", "value": "stored" }` pairs as inline
@@ -416,9 +481,10 @@ ignored.
   eyebrow as `<p>[[eyebrow|text]]</p>`. Its `name` can then be listed in
   `ew.styles`, and `label` is shown in **Text style**.
 - `buttons` replaces the default variants. `marks` is `strong`, `em` or
-  `em strong`, and `label` is shown in **Add button** and **Edit button**. A
-  button whose variant the site does not list stays editable but cannot be
-  extended, and **Edit button** shows its variant as **Current style**.
+  `em strong`, and `label` is shown in **Button style** across the sidebar,
+  **Link**, **Add button** and **Edit button**. A button whose variant the site
+  does not list stays editable but cannot be extended, and its variant is shown
+  as **Current style**.
 - `marks` relabels `strong` or `em` in the toolbar.
 - `preview` is a stylesheet for the editing surface. It must be an `https` URL
   on the same origin as the settings file, DA's preview proxy (a relative path
@@ -437,6 +503,41 @@ cannot use, or a name or button value set twice shows a configuration error
 naming the settings file on every rich text field instead of an editor; only
 the first of a repeated entry is kept. So does a settings file that cannot be
 loaded or read.
+
+#### Link types
+
+`links` lists the site's link types, used by every linked field in the sidebar
+and by the rich text **Link**, **Add button** and **Edit button** panels (see
+[Links and button styles](#links-and-button-styles)):
+
+```json
+{
+  "links": [
+    { "name": "internal", "label": "Internal", "prefix": "/", "input": "Path", "hash": true },
+    { "name": "external", "label": "External", "prefix": "https://", "input": "URL", "hash": true },
+    { "name": "email", "label": "Email", "prefix": "mailto:", "input": "Email address" },
+    { "name": "download", "label": "Download", "prefix": "/files/" }
+  ]
+}
+```
+
+- `name` (required): lowercase letters, digits and `-`, starting with a letter,
+  unique in the list.
+- `label` (required): shown in **Link type**.
+- `prefix` (required) and `suffix` (optional): the text stored before and after
+  what the author enters. Neither may contain whitespace, control characters,
+  `#`, `{`, `}` or `\`, and `prefix` + a value + `suffix` must be a site path
+  starting with `/` (not `//`) or an `http:`, `https:`, `mailto:` or `tel:`
+  URL.
+- `input` (optional): the label of the destination input; **Destination** by
+  default.
+- `hash` (optional, `true` or `false`): shows **Hash (optional)** for the type.
+
+An entry that breaks these rules, or repeats an earlier `name`, is skipped, and
+the link controls name every skipped entry. If `links` is not a list, links use
+a plain URL with that error. Without the file or `links`, links use a plain URL
+with no error. A file that cannot be loaded or read, or that is not a JSON
+object, means plain links and an error in the link controls.
 
 ## Library metadata fallback
 

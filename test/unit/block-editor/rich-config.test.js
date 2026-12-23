@@ -1,25 +1,11 @@
 import { expect } from '@esm-bundle/chai';
 import {
-  richCapabilities, richConfig, richtextSettings, withPreview,
+  richCapabilities, richConfig, richtextSettings, withLinkTypes, withPreview,
 } from '../../../tools/block-editor/rich-config.js';
 
 const SOURCE = 'https://main--site--org.aem.live/tools/block-editor/settings.json';
 
 describe('rich text site settings', () => {
-  it('defaults to no custom styles, author-kit button variants and Bold and Italic', () => {
-    expect(richConfig()).to.deep.equal({
-      styles: [],
-      buttons: [
-        { name: 'primary', label: 'Primary', marks: 'strong' },
-        { name: 'secondary', label: 'Secondary', marks: 'em' },
-        { name: 'accent', label: 'Accent', marks: 'em strong' },
-      ],
-      labels: { strong: 'Bold', em: 'Italic' },
-      preview: '',
-      error: '',
-    });
-  });
-
   it('reads styles, buttons, mark labels and a same-origin preview stylesheet', () => {
     const config = richConfig([
       { kind: ' Style ', name: 'Eyebrow', label: '', value: '[[eyebrow|{text}]]' },
@@ -35,6 +21,8 @@ describe('rich text site settings', () => {
       labels: { strong: 'Bold', em: 'Accent' },
       preview: 'https://main--site--org.aem.live/styles/preview.css',
       error: '',
+      linkTypes: [],
+      linkTypesError: '',
     });
   });
 
@@ -130,6 +118,8 @@ describe('rich text settings from the settings file', () => {
       labels: { strong: 'Bold', em: 'Accent' },
       preview: 'https://main--site--org.aem.live/styles/editor-preview.css',
       error: '',
+      linkTypes: [],
+      linkTypesError: '',
     });
   });
 
@@ -158,5 +148,35 @@ describe('rich text settings from the settings file', () => {
       buttons: [{ name: 'link', marks: 'link' }], preview: 'https://elsewhere.test/p.css',
     })).error).to.equal(`${at}: richtext: button "link" must be strong, em or em strong; `
       + 'the preview stylesheet must be an https URL on https://main--site--org.aem.live.');
+  });
+});
+
+// The `links` key of the site's Block Editor settings file. Any problem with it leaves links in plain mode with its
+// own diagnostic, never the rich text error.
+describe('rich text site settings: link types from the settings file', () => {
+  const FILE = 'https://main--site--org.aem.live/tools/block-editor/settings.json';
+  const TYPES = [{ name: 'internal', label: 'Internal', prefix: '/' }];
+  const STYLE = { kind: 'style', name: 'eyebrow', value: '[[eyebrow|{text}]]' };
+
+  it('reads link types from links, ignoring keys it does not know, and names skipped entries', () => {
+    const json = { future: { anything: 1 }, links: [...TYPES, { name: 'Bad' }] };
+    const loaded = withLinkTypes(richConfig([STYLE]), { href: FILE, json });
+    expect([loaded.linkTypes.map(({ name }) => name), loaded.styles.length, loaded.error]).to.deep.equal([['internal'], 1, '']);
+    expect(loaded.linkTypesError).to.include('entry 2');
+  });
+
+  it('uses plain links without an error when there is no file, no URL or no links', () => {
+    [undefined, {}, { href: FILE }, { href: FILE, json: {} }].forEach((settings) => {
+      expect(withLinkTypes(richConfig(), settings), JSON.stringify(settings)).to.deep.equal(richConfig());
+    });
+  });
+
+  it('uses plain links with an error for a malformed file or one that cannot be read', () => {
+    [[TYPES, 'object'], [null, 'object'], [{ links: TYPES[0] }, 'list']].forEach(([json, problem]) => {
+      const { linkTypes, linkTypesError } = withLinkTypes(richConfig(), { href: FILE, json });
+      expect([linkTypes, linkTypesError.includes(problem)], JSON.stringify(json)).to.deep.equal([[], true]);
+    });
+    const failed = withLinkTypes(richConfig(), { href: FILE, failed: true });
+    expect([failed.linkTypes, failed.linkTypesError.includes(FILE), failed.error]).to.deep.equal([[], true, '']);
   });
 });

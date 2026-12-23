@@ -1,5 +1,5 @@
 // The site's rich text settings, and the policy a field's `marks` and `styles` get from it.
-import { HEADINGS } from './rich-html.js';
+import { HEADINGS, hasControls, isLinkTypeTarget } from './rich-html.js';
 import { DECORATORS } from './rich/annotations.js';
 
 const MARKS = ['strong', 'em', 'link', 'lists', 'buttons'];
@@ -95,7 +95,71 @@ export function richConfig(rows = [], title = 'Rich text configuration') {
     labels: { ...DEFAULT_LABELS, ...Object.fromEntries(of('mark').map(({ name, label }) => [name, label])) },
     preview: of('preview')[0]?.href ?? '',
     error: problems.length ? `${title}: ${problems.join('; ')}.` : '',
+    linkTypes: [],
+    linkTypesError: '',
   };
+}
+
+const SETTINGS = 'Block Editor settings';
+const isObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
+const isText = (value) => typeof value === 'string' && value.trim() !== '';
+
+// Why a `links` entry is skipped, or '' when it is valid. Each check relies on the ones before it.
+function linkTypeProblem(entry, at, seen) {
+  if (!isObject(entry)) return `${at} is not an object`;
+  const {
+    name, label, prefix, suffix = '', input, hash,
+  } = entry;
+  if (typeof name !== 'string' || !NAME.test(name)) return `${at} needs a name of lowercase letters, digits and hyphens`;
+  if (seen.has(name)) return `${at} repeats the name "${name}"`;
+  if (!isText(label)) return `"${name}" needs a label`;
+  if (!isText(prefix) || typeof suffix !== 'string') return `"${name}" needs a prefix, and a suffix must be text`;
+  if (/[\s#{}\\]/.test(prefix + suffix) || hasControls(prefix + suffix)) {
+    return `"${name}" cannot have whitespace, #, {, } or \\ in its prefix or suffix`;
+  }
+  if (!isLinkTypeTarget(`${prefix}x${suffix}`)) {
+    return `"${name}" must make a path starting with / or an http, https, mailto or tel URL`;
+  }
+  if (input !== undefined && typeof input !== 'string') return `"${name}" needs its input label as text`;
+  if (hash !== undefined && typeof hash !== 'boolean') return `"${name}" needs hash as true or false`;
+  return '';
+}
+
+/** The site's link types (`links` in its settings file): valid entries in order, and one error naming the rest. */
+export function readLinkTypes(json) {
+  if (!Array.isArray(json)) return { types: [], error: 'Link types: links must be a list of link types.' };
+  const seen = new Set();
+  const problems = [];
+  const types = json.flatMap((entry, index) => {
+    const problem = linkTypeProblem(entry, `entry ${index + 1}`, seen);
+    if (problem) {
+      problems.push(problem);
+      return [];
+    }
+    const {
+      name, label, prefix, suffix = '', input, hash,
+    } = entry;
+    seen.add(name);
+    return [{
+      name, label: label.trim(), prefix, suffix, input: input?.trim() || 'Destination', hash: hash === true,
+    }];
+  });
+  return { types, error: problems.length ? `Link types: skipped ${problems.join('; ')}.` : '' };
+}
+
+/**
+ * Adds the site's link types from `links` in the settings file loaded as `settings`. Without the file or `links`,
+ * links use a plain URL; a file that cannot be loaded or read says why in `linkTypesError`.
+ */
+export function withLinkTypes(config, settings) {
+  const { href, json, failed } = settings ?? {};
+  if (failed) return { ...config, linkTypesError: `${SETTINGS}: ${href} could not be loaded, so links use a plain URL.` };
+  if (json === undefined) return config;
+  if (!isObject(json)) {
+    return { ...config, linkTypesError: `${SETTINGS}: the file must hold an object, so links use a plain URL.` };
+  }
+  const { types, error } = json.links === undefined ? { types: [], error: '' } : readLinkTypes(json.links);
+  return { ...config, linkTypes: types, linkTypesError: error };
 }
 
 /** Adds `sheet`, the preview stylesheet as `load(href)` promises it, so nothing waits for it to arrive. */
@@ -125,8 +189,6 @@ export function richCapabilities(settings, config) {
 
 const RICH_LISTS = [['styles', 'style', 'value'], ['buttons', 'button', 'marks'], ['marks', 'mark', null]];
 
-const isObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
-
 function readRichtext(at, settings) {
   if (settings.failed) return { error: `${at} could not be loaded.` };
   const { json, href } = settings;
@@ -152,7 +214,7 @@ function readRichtext(at, settings) {
 // `richtext` from the settings file as rows, each keeping the file as its `source`, and the `title` errors
 // start with. `error` is set when the file or its `richtext` cannot be read.
 function richtextRows(settings) {
-  const at = `Block Editor settings: ${settings.href}`;
+  const at = `${SETTINGS}: ${settings.href}`;
   return { title: `${at}: richtext`, ...readRichtext(at, settings) };
 }
 
