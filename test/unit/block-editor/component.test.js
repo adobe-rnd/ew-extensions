@@ -1,6 +1,21 @@
 import { expect } from '@esm-bundle/chai';
 import { nothing } from 'da-lit';
 import { loadBlockModel, resetBlockModelCache } from '../../../tools/block-editor/models.js';
+import { processBlockOptions } from '../../../tools/block-editor/fields.js';
+
+// The da-lit stub keeps templates as { strings, values }. Inline the values, escaped and quoted as Lit
+// would bind them, and parse the markup inertly so tests can query it.
+const escapeHtml = (value) => String(value)
+  .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+const toHtml = (value, attribute = false) => {
+  if (Array.isArray(value)) return value.map((entry) => toHtml(entry)).join('');
+  if (value?.strings) {
+    return value.strings.map((text, index) => text + toHtml(value.values[index], text.endsWith('='))).join('');
+  }
+  const text = value === undefined || value === null || typeof value === 'function' ? '' : escapeHtml(value);
+  return attribute ? `"${text}"` : text;
+};
+const renderDom = (value) => new DOMParser().parseFromString(toHtml(value), 'text/html');
 
 describe('block editor sidebar workflow', () => {
   let Component;
@@ -680,6 +695,13 @@ describe('block editor sidebar workflow', () => {
     await flush();
     expect(calls[0][1].changes[0]).to.include({ type: 'changeList', from: null, to: null });
   });
+  it('adds a new item to an option-bound list with the first option, not placeholder text', async () => {
+    const values = [{ title: 'Light', value: 'light' }, { title: 'Dark', value: 'dark' }];
+    const list = { ...element._fields[0], type: 'list', items: [{ ...field, values }] };
+    element._changeList(list, null);
+    await flush();
+    expect(calls[0][1].changes[0]).to.include({ type: 'changeList', from: null, value: 'light' });
+  });
   it('expands rows without attempting canvas navigation', () => {
     element._isMulti = true;
     element._scrollToItem(0);
@@ -916,14 +938,16 @@ describe('block editor sidebar workflow', () => {
     let modelFetch;
     let index;
     let template;
+    let settings;
     const model = [{
       id: 'hero',
+      ew: { version: 1 },
       fields: [
-        { component: 'text', name: 'img[alt]', label: 'Alt' },
-        { component: 'text', name: 'h1', label: 'Title' },
-        { component: 'text', name: 'a', label: 'Link text' },
-        { component: 'text', name: 'a[href]', label: 'Destination' },
-        { component: 'text', name: 'p:has(strong)', label: 'Subtitle' },
+        { component: 'text', name: 'alt', label: 'Alt', ew: { selector: 'img[alt]' } },
+        { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' } },
+        { component: 'text', name: 'link-text', label: 'Link text', ew: { selector: 'a' } },
+        { component: 'text', name: 'destination', label: 'Destination', ew: { selector: 'a[href]' } },
+        { component: 'text', name: 'subtitle', label: 'Subtitle', ew: { selector: 'p:has(strong)' } },
       ],
     }];
     beforeEach(() => {
@@ -932,10 +956,12 @@ describe('block editor sidebar workflow', () => {
       response = () => Response.json(model);
       index = { data: [] };
       template = '';
+      settings = () => new Response('', { status: 404 });
       modelFetch = window.fetch;
       window.fetch = async (url, options) => {
         requests.push(String(url));
         if (String(url).endsWith('/model.json')) return response();
+        if (String(url).endsWith('/tools/block-editor/settings.json')) return settings();
         if (String(url).endsWith('/fixture/library.json')) return Response.json(index);
         if (String(url).endsWith('/fixture/model-cards.html')) return new Response(template);
         return modelFetch(url, options);
@@ -956,12 +982,93 @@ describe('block editor sidebar workflow', () => {
       await element._reloadLibrary();
     };
 
+    it('renders model choices inline or from a named list in the settings file', async () => {
+      settings = () => Response.json({ options: { tones: [{ name: 'Warm', value: 'warm' }, { name: 'Cool', value: 'cool' }] } });
+      response = () => Response.json([{
+        ...model[0],
+        fields: [
+          {
+            component: 'select', name: 'title', label: 'Title', options: [{ name: 'Coffee', value: 'Coffee' }, { name: 'Tea', value: 'Tea' }], ew: { selector: 'h1' },
+          },
+          {
+            component: 'radio-group', name: 'link-text', label: 'Link text', ew: { selector: 'a', options: 'tones' },
+          },
+        ],
+      }]);
+      await selectHero();
+      const [title, link] = element._fields;
+      const picker = renderDom(element._renderField(title)).querySelector('nx-picker');
+      expect(picker).to.exist;
+      expect(title.values.map(({ value }) => value)).to.deep.equal(['Coffee', 'Tea']);
+      const radios = renderDom(element._renderField(link)).querySelectorAll('.ew-block-choice');
+      expect([...radios].map((radio) => radio.textContent.trim())).to.deep.equal(['Warm', 'Cool']);
+      expect(link.values.map(({ value }) => value)).to.deep.equal(['warm', 'cool']);
+      expect(link.readOnly).to.equal(false);
+      expect(requests.filter((url) => url.endsWith('/settings.json'))).to.deep.equal([library.siteSettingsUrl(window.location.origin)]);
+    });
+
+    it('disables only a field whose named list is unknown, invalid or unavailable, naming the file and list', async () => {
+      const file = library.siteSettingsUrl(window.location.origin);
+      response = () => Response.json([{
+        ...model[0],
+        fields: [
+          { component: 'select', name: 'title', label: 'Title', ew: { selector: 'h1', options: 'tones' } },
+          { component: 'text', name: 'link-text', label: 'Link text', ew: { selector: 'a' } },
+        ],
+      }]);
+      const errorFor = async (serve) => {
+        settings = serve;
+        library.resetBlockLibraryCache();
+        resetBlockModelCache();
+        await selectHero();
+        const [title, link] = element._fields;
+        expect(link.readOnly).to.equal(false);
+        expect(title.readOnly).to.equal(true);
+        return title.error;
+      };
+      expect(await errorFor(() => Response.json({ options: { other: [{ name: 'A', value: 'a' }] } })))
+        .to.equal(`Block Editor settings: ${file} has no option list "tones".`);
+      expect(await errorFor(() => new Response('', { status: 404 })))
+        .to.equal(`Block Editor settings: ${file} has no option list "tones".`);
+      expect(await errorFor(() => Response.json({ options: { tones: [{ name: 'A', value: 'a' }, { name: 'B', value: 'a' }] } })))
+        .to.equal(`Block Editor settings: ${file}: option list "tones" repeats a value; values must be unique.`);
+      expect(await errorFor(() => Response.json({ options: { tones: [] } })))
+        .to.equal(`Block Editor settings: ${file}: option list "tones" must be a non-empty list of { name, value } text pairs.`);
+      expect(await errorFor(() => Response.json({ options: [] })))
+        .to.equal(`Block Editor settings: ${file}: options must be an object of named option lists, so "tones" is unavailable.`);
+      expect(await errorFor(() => new Response('', { status: 500 })))
+        .to.equal(`Block Editor settings: ${file} could not be loaded, so the option list "tones" is unavailable.`);
+    });
+
+    it('renders model description, placeholder and default as field settings', async () => {
+      response = () => Response.json([{
+        ...model[0],
+        fields: [
+          {
+            component: 'textarea', name: 'title', label: 'Title', description: 'Keep it short', placeholder: 'Headline', ew: { selector: 'h1', default: 'Welcome' },
+          },
+          { component: 'reference', name: 'image', label: 'Image', description: 'Use 16:9', ew: { selector: 'img[src]' } },
+        ],
+      }]);
+      await selectHero();
+      const [title, image] = element._fields;
+      const doc = renderDom(element._renderField(title));
+      const input = doc.querySelector('textarea');
+      expect(input.getAttribute('placeholder')).to.equal('Headline');
+      const notes = input.getAttribute('aria-describedby').split(' ').map((id) => doc.getElementById(id).textContent);
+      expect(notes).to.deep.equal(['Keep it short', 'Default: Welcome']);
+      const imageDoc = renderDom(element._renderField(image));
+      const button = imageDoc.querySelector('button');
+      expect(imageDoc.getElementById(button.getAttribute('aria-describedby')).textContent).to.equal('Use 16:9');
+    });
+
     it('uses the model as the complete form without a library and isolates unsafe fields', async () => {
       await selectHero();
       expect(element._fields.map((entry) => entry.label)).to.deep.equal(['Alt', 'Title', 'Link text', 'Destination', 'Subtitle']);
       expect(requests).to.deep.equal([
         `${window.location.origin}/blocks/hero/model.json`,
         `${window.location.origin}/fixture/library.json`,
+        library.siteSettingsUrl(window.location.origin),
       ]);
       expect(element._generateFieldsContext).to.equal(null);
       expect(element._variantOptions).to.deep.equal([]);
@@ -1027,11 +1134,13 @@ describe('block editor sidebar workflow', () => {
         model[0],
         {
           id: 'hero.left',
-          fields: [{ component: 'text', name: ':scope.hero.left h1', label: 'Left title' }],
+          ew: { version: 1 },
+          fields: [{ component: 'text', name: 'left-title', label: 'Left title', ew: { selector: ':scope.hero.left h1' } }],
         },
         {
           id: 'hero.dark.left',
-          fields: [{ component: 'text', name: 'img[alt]', label: 'Dark image alt' }],
+          ew: { version: 1 },
+          fields: [{ component: 'text', name: 'dark-image-alt', label: 'Dark image alt', ew: { selector: 'img[alt]' } }],
         },
       ]);
       await selectHero();
@@ -1063,18 +1172,34 @@ describe('block editor sidebar workflow', () => {
       expect(requests.filter((url) => url.endsWith('/model.json'))).to.have.length(1);
     });
 
-    it('shows ambiguous and unmatched model errors rather than falling back to library fields', async () => {
+    it('falls back to the base model on ties and to library fields without a match, with a notice', async () => {
       response = () => Response.json(['hero.left', 'hero.dark'].map((id) => ({ ...model[0], id })));
       await selectHero();
-      expect(element._modelError).to.include('No model matches');
-      expect(element._fields).to.deep.equal([]);
+      expect(element._model).to.equal(null);
+      expect(element._modelError).to.equal('');
+      expect(element._modelNotice).to.equal('No model matches hero; using library fields.');
+      expect(JSON.stringify(element._renderFields())).to.include('using library fields');
       element._actions.receiveLiveDocument({
         html: heroHtml.replace('class="hero"', 'class="hero left dark"'), selection: { blockIndex: 0 },
       });
       await element._reloadLibrary();
-      expect(element._modelError).to.include('Multiple equally specific models');
-      expect(element._fields).to.deep.equal([]);
-      expect(element._generateFieldsContext).to.equal(null);
+      expect(element._model).to.equal(null);
+      expect(element._modelNotice).to.include('Equally specific models match hero.left.dark');
+      resetBlockModelCache();
+      response = () => Response.json(['hero', 'hero.left', 'hero.dark'].map((id) => ({ ...model[0], id })));
+      await element._reloadLibrary();
+      expect(element._model.id).to.equal('hero');
+      expect(element._modelNotice).to.include('using hero.');
+      expect(element._fields.map((entry) => entry.label)).to.include('Title');
+    });
+
+    it('keeps the variant picker in model mode', async () => {
+      index = { data: [{ name: 'Hero', path: `${window.location.origin}/fixture/model-cards.html` }] };
+      template = '<main><div><div class="hero left"><div><div><h1>Template</h1></div></div></div></div></main>';
+      await selectHero();
+      expect(element._model.id).to.equal('hero');
+      expect(element._variantOptions).to.deep.equal([{ value: 'left', label: 'left' }]);
+      expect(JSON.stringify(element._renderVariantPicker())).to.include('Block variant');
     });
 
     it('does not save a draft after its selector stops identifying the field', async () => {
@@ -1103,10 +1228,11 @@ describe('block editor sidebar workflow', () => {
         html = `<main><div><div class="cards">${row('First')}${row('Second')}</div></div></main>`;
         response = () => Response.json([{
           id: 'cards',
+          ew: { version: 1 },
           fields: [
-            { component: 'reference', name: 'img[src]', label: 'Card image' },
-            { component: 'text', name: 'img[alt]', label: 'Card alt' },
-            { component: 'text', name: 'p:has(> strong)', label: 'Card title' },
+            { component: 'reference', name: 'card-image', label: 'Card image', ew: { selector: 'img[src]' } },
+            { component: 'text', name: 'card-alt', label: 'Card alt', ew: { selector: 'img[alt]' } },
+            { component: 'text', name: 'card-title', label: 'Card title', ew: { selector: 'p:has(> strong)' } },
           ],
         }]);
         index = {
@@ -1465,5 +1591,394 @@ describe('block editor sidebar workflow', () => {
         library.configureLibrary(sdk.actions);
         library.resetBlockLibraryCache();
       }
+  });
+
+  const fieldsMetadata = (...rows) => `<div class="library-metadata"><div><div>fields</div><div><table>
+    <tr><td>Fields</td></tr>${rows.map((row) => `<tr><td>${row}</td></tr>`).join('')}</table></div></div></div>`;
+
+  describe('field settings rendering', () => {
+    const entry = (label, overrides) => [label.toLowerCase(), {
+      label, type: '', help: '', placeholder: '', default: '', ...overrides,
+    }];
+    let lists = {};
+    const show = (specs, schema = []) => {
+      const next = structuredClone(snapshot(2));
+      next.blocks[0].rows[0].cells[0].fields = specs.map(({ label, items, ...spec }, fieldIndex) => {
+        const target = { ...fieldTarget, fieldIndex };
+        return {
+          type: 'text', value: '', readOnly: false, ...spec, target,
+          ...(items && {
+            items: items.map((item, itemIndex) => ({ ...field, ...item, target: { ...target, itemIndex } })),
+          }),
+        };
+      });
+      sdk.callback(next);
+      element._fieldDefinitions = specs.map(({ label, type = 'text', multiline }, fieldIndex) => ({
+        key: `definition-${fieldIndex}`, label, rowIndex: 0, cellIndex: 0, fieldIndex, type, multiline,
+        rowCount: 1, cellCount: 1, fieldCount: specs.length,
+      }));
+      element._blockOptions = processBlockOptions([{ blocks: 'cards', key: 'Color', values: 'Red=red' }]);
+      // Settings and choices come from a model; rendering only reads `schema`, `values` and `optionDisplay`.
+      const settings = new Map(schema);
+      const decorate = (current) => {
+        const { options, ...rest } = settings.get(current.label.toLowerCase()) ?? {};
+        const withList = (entry) => (entry.type === 'text' && lists[options] ? { ...entry, ...lists[options] } : entry);
+        return settings.has(current.label.toLowerCase()) ? {
+          ...withList(current), items: current.items?.map(withList), schema: rest,
+        } : current;
+      };
+      const base = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), '_fields').get;
+      Object.defineProperty(element, '_fields', { configurable: true, get: () => base.call(element).map(decorate) });
+      return element._fields.map((current) => ({ field: current, doc: renderDom(element._renderField(current)) }));
+    };
+    const control = ({ field: current, doc }) => doc.getElementById(`ew-block-field-${current.key}`);
+    const notes = ({ doc }) => [...doc.querySelectorAll('.ew-block-field-help')].map((note) => note.textContent);
+
+    it('shows help and default as text notes that describe the control, without writing the default', () => {
+      const payload = '<img src=x onerror=alert(1)>';
+      const [title] = show([{ label: 'Title' }], [
+        entry('Title', { help: payload, default: 'Learn more', placeholder: 'Type' })]);
+      const input = control(title);
+      expect(notes(title)).to.deep.equal([payload, 'Default: Learn more']);
+      expect(title.doc.querySelector('img')).to.equal(null);
+      expect(input.getAttribute('placeholder')).to.equal('Type');
+      expect(input.getAttribute('.value')).to.equal('');
+      expect(input.getAttribute('aria-describedby').split(' ').map((id) => title.doc.getElementById(id).textContent))
+        .to.deep.equal(notes(title));
+    });
+
+    it('renders no notes, description or placeholder without settings', () => {
+      show([{ label: 'Title' }, { label: 'Color', value: 'red', optionKey: 'Color' }]).forEach((rendered) => {
+        expect(notes(rendered)).to.deep.equal([]);
+        expect(control(rendered).getAttribute('aria-describedby')).to.equal('');
+      });
+      const [, picker] = show([{ label: 'Title' }, { label: 'Color', value: 'red', optionKey: 'Color' }], [
+        entry('Color', { placeholder: 'Choose a colour' })]);
+      expect(control(picker).getAttribute('placeholder')).to.equal('Choose a colour');
+    });
+
+    it('renders list notes once below the list and shares them with each item', () => {
+      const items = [{ value: 'One' }, { value: 'Two', href: '/two' }];
+      const [links] = show([{ label: 'Links', type: 'list', items }], [
+        entry('Links', { help: 'List help', placeholder: 'Add a link' })]);
+      const list = links.doc.querySelector('ol.ew-block-item-list');
+      expect(notes(links)).to.deep.equal(['List help']);
+      expect(list.nextElementSibling.textContent).to.equal('List help');
+      list.querySelectorAll('input[type="text"]').forEach((item) => {
+        expect(item.getAttribute('placeholder')).to.equal('Add a link');
+        expect(item.getAttribute('aria-describedby')).to.equal(`ew-block-field-${links.field.key}-help`);
+      });
+      expect(list.querySelector('input[type="url"]').getAttribute('aria-describedby')).to.equal(null);
+    });
+
+    it('describes Replace image with the image notes', () => {
+      const [image] = show([{ label: 'Image', type: 'image' }], [
+        entry('Image', { help: 'Use 16:9', placeholder: 'Ignored' })]);
+      const button = [...image.doc.querySelectorAll('button')]
+        .find((node) => node.textContent.trim() === 'Replace image');
+      expect(notes(image)).to.deep.equal(['Use 16:9']);
+      expect(button.getAttribute('aria-describedby')).to.equal(`ew-block-field-${image.field.key}-help`);
+      expect(image.doc.querySelector('[placeholder]')).to.equal(null);
+    });
+
+    describe('option lists', () => {
+      const choice = (title, value = title) => ({ title, value });
+      beforeEach(() => {
+        lists = {
+          Sizes: { values: [choice('Small', 's'), choice('Medium', 'm'), choice('Large', 'l')], optionDisplay: 'select' },
+          Shades: { values: [choice('Light', 'light'), choice('<b>Dark</b>', 'dark')], optionDisplay: 'radio' },
+        };
+      });
+      const radios = ({ doc }) => [...doc.querySelectorAll('input[type="radio"]')];
+      const writes = () => calls.map(([, request]) => request.changes[0].value);
+      const hold = () => {
+        const apply = sdk.actions.applyChanges;
+        const gate = Promise.withResolvers();
+        sdk.actions.applyChanges = async (request) => { await gate.promise; return apply(request); };
+        return () => { gate.resolve(); sdk.actions.applyChanges = apply; };
+      };
+
+      it('shows a text field and each list item with choices as a dropdown or labelled radios', () => {
+        const [size, shade, color, image, links] = show([
+          { label: 'Size', value: 'm', multiline: true },
+          { label: 'Shade', value: 'dark' },
+          { label: 'Color', value: 'red', optionKey: 'Color' },
+          { label: 'Image', type: 'image' },
+          { label: 'Links', type: 'list', items: [{ value: 'light' }, { value: 'dark', href: '/d' }] },
+        ], [
+          entry('Size', { options: 'Sizes' }),
+          entry('Shade', { options: 'Shades', help: 'Pick one', placeholder: 'Ignored' }),
+          entry('Image', { options: 'Sizes' }),
+          entry('Links', { options: 'Shades' }),
+        ]);
+        expect([size, color].map((current) => [control(current).localName, current.field.values.at(-1).value]))
+          .to.deep.equal([['nx-picker', 'l'], ['nx-picker', 'red']]);
+        expect(image.doc.querySelector('nx-picker, [role="radiogroup"]')).to.equal(null);
+        const id = `ew-block-field-${shade.field.key}`;
+        const group = shade.doc.querySelector('[role="radiogroup"]');
+        expect(shade.doc.getElementById(group.getAttribute('aria-labelledby')).textContent).to.equal('Shade');
+        expect(group.getAttribute('aria-describedby')).to.equal(`${id}-help`);
+        expect(radios(shade).map((radio) => [radio.parentElement.textContent.trim(), radio.getAttribute('.value'),
+          radio.getAttribute('.checked')])).to.deep.equal([['Light', 'light', 'false'], ['<b>Dark</b>', 'dark', 'true']]);
+        expect(radios(shade)[0].id).to.equal(id);
+        expect(shade.doc.querySelector('b, [placeholder]')).to.equal(null);
+        expect(links.doc.querySelectorAll('[role="radiogroup"]')).to.have.length(2);
+        expect(links.doc.querySelector('input[type="url"]').getAttribute('.value')).to.equal('/d');
+      });
+
+      it('keeps an off-list value with a warning and commits only option values', async () => {
+        const [size, shade] = show([{ label: 'Size', value: 'S' }, { label: 'Shade', value: 'Dark' }], [
+          entry('Size', { options: 'Sizes' }), entry('Shade', { options: 'Shades' })]);
+        [[size, control(size)], [shade, shade.doc.querySelector('[role="radiogroup"]')]].forEach(([current, node]) => {
+          const warning = `ew-block-field-${current.field.key}-warning`;
+          expect(node.getAttribute('aria-describedby')).to.equal(warning);
+          expect(current.doc.getElementById(warning).textContent).to.include(`“${current.field.value}”`);
+        });
+        expect(control(size).getAttribute('.labelOverride')).to.equal('S');
+        expect(radios(shade).map((radio) => radio.getAttribute('.checked'))).to.deep.equal(['false', 'false']);
+        for (const value of ['Small', 'Free text', '']) {
+          // eslint-disable-next-line no-await-in-loop
+          expect(await element._commitText(size.field, value)).to.equal(null);
+        }
+        expect(element._session.drafts.size).to.equal(0);
+        await element._commitText(size.field, 'l');
+        expect(writes()).to.deep.equal(['l']);
+      });
+
+      it('resets the browser-checked radio to the rendered choice and commits the chosen value', async () => {
+        const [shade] = show([{ label: 'Shade', value: 'dark' }], [entry('Shade', { options: 'Shades' })]);
+        const inputs = radios(shade);
+        inputs.forEach((radio) => { radio.value = radio.getAttribute('.value'); });
+        inputs[0].checked = true;
+        const pending = element._chooseOption(shade.field, 'light', 'dark', { currentTarget: inputs[0] });
+        expect(inputs.map((radio) => radio.checked)).to.deep.equal([false, true]);
+        await pending;
+        expect(writes()).to.deep.equal(['light']);
+      });
+
+      it('keeps radios usable during a document operation and applies the queued choice after it', async () => {
+        const [title, shade, locked] = show([
+          { label: 'Title', value: 'Hello' }, { label: 'Shade', value: 'dark' },
+          { label: 'Locked', value: 'dark', readOnly: true },
+        ], [entry('Shade', { options: 'Shades' }), entry('Locked', { options: 'Shades' })]);
+        const release = hold();
+        try {
+          const saving = element._commitText(title.field, 'Edited');
+          await flush();
+          const busy = [title, shade, locked].map((current) => renderDom(element._renderField(current.field)));
+          expect(busy.map((doc) => doc.querySelector('.ew-block-field').getAttribute('?inert')))
+            .to.deep.equal(['true', 'false', 'false']);
+          expect(busy.slice(1).map((doc) => doc.querySelector('input').getAttribute('?disabled')))
+            .to.deep.equal(['false', 'true']);
+          const queued = element._commitText(shade.field, 'light');
+          release();
+          await Promise.all([saving, queued]);
+          expect(writes()).to.deep.equal(['Edited', 'light']);
+        } finally {
+          release();
+        }
+      });
+
+      it('drops a queued choice that the refreshed list no longer contains', async () => {
+        const [title, shade] = show([{ label: 'Title', value: 'Hello' }, { label: 'Shade', value: 'dark' }], [
+          entry('Shade', { options: 'Shades' })]);
+        const release = hold();
+        try {
+          const saving = element._commitText(title.field, 'Edited');
+          const queued = element._commitText(shade.field, 'light');
+          lists.Shades = { values: [choice('Dark', 'dark')], optionDisplay: 'radio' };
+          release();
+          expect(await queued).to.equal(null);
+          await saving;
+          expect(writes()).to.deep.equal(['Edited']);
+          expect([element._session.drafts.size, element._fieldError]).to.deep.equal([0, '']);
+        } finally {
+          release();
+        }
+      });
+
+      it('inerts the item controls of a multi-item block while a document operation runs', () => {
+        sdk.callback({ ...snapshot(), blocks: [{ ...block, rows: [...block.rows, ...block.rows] }] });
+        element._isMulti = true;
+        element._documentBusy = true;
+        const doc = renderDom(element._renderItems());
+        expect(doc.querySelector('.ew-block-items-header').getAttribute('?inert')).to.equal('true');
+        expect([...doc.querySelectorAll('.ew-block-multi-item')].map((item) => item.getAttribute('tabindex')))
+          .to.deep.equal(['-1', '-1']);
+        element._onItemKeydown({ altKey: true, key: 'ArrowDown', preventDefault() {} }, 0);
+        expect(calls).to.have.length(0);
+      });
+    });
+  });
+
+  describe('variant groups', () => {
+    const heroExample = (classes, metadata = fieldsMetadata('<p>Title</p><p>Body</p>')) => (
+      `<div class="${classes}"><div><div><p>Title</p><p>Body</p></div></div></div>${metadata}`);
+    let describeBlock;
+    let originalFetch;
+    let modelFields;
+    let templates;
+    let revision;
+
+    const show = (header, documentId = 'doc') => {
+      const selected = describeBlock({
+        html: `<table><tr><td>${header}</td></tr><tr><td><p>Hello</p><p>World</p></td></tr></table>`,
+      });
+      revision += 1;
+      sdk.callback({ ...snapshot(revision), documentId, blocks: [selected], selectedBlock: selected.target });
+    };
+    const load = async (header) => {
+      library.resetBlockLibraryCache();
+      show(header);
+      await element._reloadLibrary();
+    };
+    const view = () => renderDom(element._renderVariantPicker());
+    const writes = () => calls.filter(([action]) => action === 'applyChanges')
+      .map(([, request]) => request.changes[0].value);
+    const group = (name) => element._variantGroups.find((entry) => entry.name === name);
+    // Pickers send an option index or `none`; checkboxes report their new checked state.
+    const pick = (value, control = { focus() {} }, context = element._variantContext) => element._onGroupChange(
+      { currentTarget: control, detail: { value } }, group('Theme'), context,
+    );
+    const check = (token, checked, control = { checked, focus() {} }) => {
+      const layout = group('Layout');
+      const option = layout.options.find((entry) => entry.value === token);
+      return element._onGroupChange({ currentTarget: control }, layout, element._variantContext, option);
+    };
+
+    beforeEach(async () => {
+      ({ describeBlock } = await import('../../../tools/block-editor/document.js'));
+      revision = 1;
+      modelFields = [
+        { component: 'select', name: 'classes', label: 'Theme', options: [{ name: 'Dark', value: 'dark' }, { name: 'Light', value: 'light' }] },
+        { component: 'multiselect', name: 'classes_layout', label: 'Layout', options: [{ name: 'Wide', value: 'wide' }, { name: 'Tall', value: 'tall' }] },
+        { component: 'select', name: 'classes_broken', label: 'Broken', options: [{ name: '', value: 'a,b' }] },
+      ];
+      templates = heroExample('hero');
+      originalFetch = window.fetch;
+      resetBlockModelCache();
+      window.fetch = async (url) => {
+        const href = String(url);
+        if (href.endsWith('/model.json')) {
+          return modelFields ? Response.json([{ id: 'hero', ew: { version: 1 }, fields: modelFields }])
+            : new Response('', { status: 404 });
+        }
+        if (href.endsWith('/settings.json')) return new Response('', { status: 404 });
+        return href.endsWith('.json') ? Response.json({
+          data: [{ name: 'hero', path: `${window.location.origin}/fixture/hero.html` }],
+        }) : new Response(`<main><div>${templates}</div></main>`);
+      };
+      const actions = {
+        ...sdk.actions, codeOrigin: window.location.origin, describeBlock: async (args) => describeBlock(args),
+      };
+      library.configureLibrary(actions);
+      element._hashState = { org: 'org', site: 'site' };
+      element._actions = actions;
+    });
+    afterEach(() => {
+      window.fetch = originalFetch;
+      library.configureLibrary(sdk.actions);
+      library.resetBlockLibraryCache();
+      resetBlockModelCache();
+    });
+
+    it('renders a control per group with conflicts, unusable and other tokens as notes', async () => {
+      await load('Hero (zeta, dark, light, wide)');
+      const doc = view();
+      expect(doc.querySelector('[aria-label="Block variant"]')).to.equal(null);
+      const theme = doc.querySelector('nx-picker[aria-label="Theme"]');
+      expect(theme.getAttribute('.value')).to.equal('conflict');
+      expect(doc.getElementById(theme.getAttribute('aria-describedby')).textContent).to.include('Theme: Dark, Light');
+      expect([...doc.querySelectorAll('fieldset label')].map((label) => [
+        label.textContent.trim(), label.querySelector('input').getAttribute('.checked'),
+      ])).to.deep.equal([['Wide', 'true'], ['Tall', 'false']]);
+      expect([...doc.querySelectorAll('.ew-block-variant-note')].map((note) => note.textContent.replace(/\s+/g, ' ').trim()))
+        .to.deep.equal([
+          'Broken',
+          'Unavailable tokens (commas and closing parentheses cannot be written): a,b=a,b',
+          'Other tokens (kept): zeta',
+        ]);
+    });
+
+    it('takes groups only from valid model classes fields, labelling a blank name with its value', async () => {
+      const options = [{ name: 'Wide', value: 'wide' }, { name: 'Tall', value: 'tall' }];
+      modelFields = [
+        { component: 'select', name: 'classes', label: 'Theme', options: [{ name: 'Dark', value: 'dark' }, { name: '', value: 'light' }] },
+        { component: 'multiselect', name: 'classes_layout', label: 'Layout', options },
+        { component: 'text', name: 'classes_bad', label: 'Bad', options },
+      ];
+      await load('Hero (dark)');
+      expect(element._variantGroups.map(({ name, type, options: list }) => [name, type, list.map(({ label }) => label)]))
+        .to.deep.equal([['Theme', 'one', ['Dark', 'light']], ['Layout', 'many', ['Wide', 'Tall']]]);
+      await check('tall', true);
+      expect(writes()).to.deep.equal(['dark, tall']);
+    });
+
+    it('rewrites only the changed group, keeping other tokens in place, and skips unchanged sets', async () => {
+      await load('Hero (zeta, dark, wide)');
+      await pick('1');
+      await check('tall', true);
+      await check('wide', false);
+      await pick('none');
+      await pick('0');
+      await pick('length');
+      expect(writes()).to.deep.equal(['zeta, light, wide', 'zeta, dark, wide, tall', 'zeta, dark', 'zeta, wide']);
+    });
+
+    it('restores the control and writes nothing while busy or for a previous selection', async () => {
+      await load('Hero (dark)');
+      const picker = { value: '1' };
+      const box = { checked: true };
+      element._documentBusy = true;
+      await pick('1', picker);
+      await check('tall', true, box);
+      element._documentBusy = false;
+      expect([picker.value, box.checked]).to.deep.equal(['0', false]);
+      const previous = element._variantContext;
+      show('Hero (dark)', 'doc-2');
+      expect(element._variantGroups).to.deep.equal([]);
+      await element._reloadLibrary();
+      await pick('1', {}, previous);
+      expect(writes()).to.deep.equal([]);
+    });
+
+    it('refocuses after a successful write only when focus fell to the page body', async () => {
+      const control = document.createElement('button');
+      const other = document.createElement('input');
+      element.shadowRoot.append(control);
+      document.body.append(other);
+      const write = (result, moveTo) => async () => { (moveTo ?? control).focus(); control.blur(); return result; };
+      const run = async (result, moveTo) => {
+        control.focus();
+        await element._keepFocus(write(result, moveTo), () => control);
+        return document.activeElement === element ? element.shadowRoot.activeElement : document.activeElement;
+      };
+      expect([await run({}), await run({}, other), await run(null)])
+        .to.deep.equal([control, other, document.body]);
+      other.remove();
+    });
+
+    it('takes fields from the closest example, never offering Repair for its broken metadata', async () => {
+      modelFields = null;
+      await load('Hero (dark, zeta)');
+      expect(element._fields.map(({ label }) => label)).to.deep.equal(['Title', 'Body']);
+      expect(element._generateFieldsContext).to.equal(null);
+      templates = heroExample('hero', '');
+      await load('Hero (dark)');
+      expect(element._generateFieldsContext).to.include({ variant: 'dark', templateRowCount: null, blockPath: undefined });
+      templates = heroExample('hero', fieldsMetadata('<p>Title</p><p>Body</p>', '<p>Extra row</p>'));
+      await load('Hero (dark)');
+      expect([element._generateFieldsContext, element._fieldDefinitions, element._libraryError])
+        .to.deep.equal([null, [], '']);
+    });
+
+    it('keeps the single variant picker without groups, matching its value in any token order', async () => {
+      modelFields = null;
+      templates = heroExample('hero glow top');
+      await load('Hero (top, glow)');
+      expect(view().querySelector('[aria-label="Block variant"]').getAttribute('.value')).to.equal('glow, top');
+      await element._onVariantChange({ currentTarget: { focus() {} }, detail: { value: '' } });
+      expect(writes()).to.deep.equal(['']);
+    });
   });
 });

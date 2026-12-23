@@ -1,8 +1,22 @@
 import { normalizeBlockName } from './fields.js';
 import { getBlockTableHtml } from './library.js';
+import { splitTokens, variantGroup } from './schema.js';
+import { parseOptionList } from './settings.js';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
-const parse = (html) => new DOMParser().parseFromString(html, 'text/html');
+// DA's live HTML shows the `:name:` text it stores as an empty `span.icon.icon-name`. Read it back as that text so
+// selects match their options and a write keeps the icon instead of dropping the span.
+const restoreIcons = (doc) => {
+  doc.querySelectorAll('span.icon').forEach((span) => {
+    const [, name] = span.className.match(/^icon icon-(#?[a-z_-]+[a-z\d]*)$/i) ?? [];
+    if (!name || span.childNodes.length || span.attributes.length > 1) return;
+    const parent = span.parentNode;
+    span.replaceWith(`:${name}:`);
+    parent.normalize();
+  });
+  return doc;
+};
+const parse = (html) => restoreIcons(new DOMParser().parseFromString(html, 'text/html'));
 const text = (value) => value.replace(/\s+/g, ' ').trim();
 const targetFor = (index, extra = {}) => ({ attribute: 'source-block', index, ...extra });
 const sourceRows = new WeakMap();
@@ -137,6 +151,97 @@ function fieldElement(table, target) {
   return target.itemIndex === undefined ? field : field?.children[target.itemIndex];
 }
 
+// Keys each model field may use. Feature PRs extend these sets as they add support;
+// any other key keeps the field read-only rather than silently ignoring it.
+export const MODEL_FIELD_KEYS = new Set([
+  'component', 'name', 'label', 'valueType', 'description', 'placeholder', 'options', 'ew',
+]);
+export const MODEL_FIELD_EW_KEYS = new Set(['selector', 'default', 'options']);
+const MODEL_COMPONENTS = new Set(['text', 'textarea', 'reference', 'select', 'radio-group']);
+// UE `classes` fields write block variant tokens to the block header instead of content.
+const isClassesField = (definition) => /^classes(?:_|$)/.test(definition?.name ?? '');
+const CLASSES_KEYS = new Set(['component', 'name', 'label', 'description', 'options']);
+
+function classesGroup(definition) {
+  if (!['select', 'multiselect'].includes(definition.component)) {
+    return { error: 'Model classes fields need a select or multiselect component.' };
+  }
+  const unsupported = Object.keys(definition).filter((key) => !CLASSES_KEYS.has(key));
+  if (unsupported.length) return { error: `Unsupported model settings for classes: ${unsupported.join(', ')}.` };
+  const { options } = definition;
+  const valid = Array.isArray(options) && options.length && options.every((option) => (
+    typeof option?.name === 'string' && typeof option.value === 'string'));
+  if (!valid) return { error: 'Model options must be a non-empty list of { name, value } text pairs.' };
+  const type = definition.component === 'multiselect' ? 'many' : 'one';
+  const group = variantGroup(definition.label.trim(), type, options.map((option) => ({
+    value: option.value.trim(), label: option.name.trim() || option.value.trim(),
+  })));
+  return group ? { group } : { error: 'Model classes options need at least one value.' };
+}
+
+/** Variant groups from valid `classes` fields; invalid ones are reported as fields by resolveModelFields. */
+export function modelVariantGroups(model) {
+  return (model?.fields ?? []).filter((definition) => (
+    isClassesField(definition) && typeof definition.label === 'string' && definition.label.trim()))
+    .map((definition) => classesGroup(definition).group).filter(Boolean);
+}
+const CHOICE_COMPONENTS = new Set(['select', 'radio-group']);
+const DEFAULT_TYPES = new Set(['string', 'number', 'boolean']);
+const MODEL_FIELD_NAME = /^[a-zA-Z][a-zA-Z0-9-]*(?:_[a-zA-Z0-9-]+)?$/;
+
+// Maps UE description/placeholder and ew.default onto the field-settings shape the form renders.
+function modelFieldSchema(definition) {
+  const { description = '', placeholder = '' } = definition;
+  const value = definition.ew?.default;
+  if (typeof description !== 'string' || typeof placeholder !== 'string') {
+    return { error: 'Model description and placeholder must be text.' };
+  }
+  if (value !== undefined && !DEFAULT_TYPES.has(typeof value)) {
+    return { error: 'Model ew.default must be text, a number or true/false.' };
+  }
+  const help = description.trim();
+  const hint = placeholder.trim();
+  const fallback = value === undefined ? '' : `${value}`.trim();
+  if (!help && !hint && !fallback) return {};
+  return {
+    schema: {
+      label: definition.label, type: '', help, placeholder: hint, default: fallback,
+    },
+  };
+}
+
+// UE `options` lists choices inline; `ew.options` names a list under `options` in the site's settings file instead.
+function modelFieldOptions(definition) {
+  const { options } = definition;
+  const key = definition.ew?.options;
+  const choice = CHOICE_COMPONENTS.has(definition.component);
+  if (!choice) {
+    return options === undefined && key === undefined
+      ? {} : { error: 'Model options need a select or radio-group component.' };
+  }
+  if ((options === undefined) === (key === undefined)) {
+    return { error: 'Choice fields need either options or ew.options, not both.' };
+  }
+  const optionDisplay = definition.component === 'radio-group' ? 'radio' : 'select';
+  if (key !== undefined) {
+    return typeof key === 'string' && key.trim()
+      ? { optionsKey: key.trim(), optionDisplay } : { error: 'Model ew.options must name an option list.' };
+  }
+  const { values, error } = parseOptionList(options);
+  if (error === 'unique') return { error: 'Model option values must be unique.' };
+  if (error) return { error: 'Model options must be a non-empty list of { name, value } text pairs.' };
+  return { values, optionDisplay };
+}
+
+function unsupportedModelSettings(definition) {
+  const unsupported = Object.keys(definition).filter((key) => !MODEL_FIELD_KEYS.has(key));
+  const { ew } = definition;
+  if (ew === undefined) return unsupported;
+  if (!ew || typeof ew !== 'object' || Array.isArray(ew)) return [...unsupported, 'ew'];
+  return [...unsupported, ...Object.keys(ew).filter((key) => !MODEL_FIELD_EW_KEYS.has(key))
+    .map((key) => `ew.${key}`)];
+}
+
 export function resolveModelFields(snapshot, model, { multi = false } = {}) {
   const block = snapshot?.blocks.find((entry) => (
     entry.target.index === snapshot.selectedBlock?.index
@@ -163,9 +268,9 @@ export function resolveModelFields(snapshot, model, { multi = false } = {}) {
       });
     });
   });
-  const allowed = new Set(['component', 'name', 'label', 'valueType']);
+  const names = model.fields.map((definition) => definition?.name);
   const scopes = multi ? [...root.children] : [root];
-  const fields = scopes.flatMap((scope, itemIndex) => model.fields.map((definition, index) => {
+  const fields = scopes.flatMap((scope, itemIndex) => model.fields.flatMap((definition, index) => {
     const invalid = (error) => ({
       key: `model-${model.id}-${multi ? `${itemIndex}-` : ''}${index}`,
       label: typeof definition?.label === 'string' ? definition.label : `Field ${index + 1}`,
@@ -176,23 +281,38 @@ export function resolveModelFields(snapshot, model, { multi = false } = {}) {
       itemIndex: multi ? itemIndex : undefined,
       error,
     });
-    if (!definition || typeof definition.name !== 'string' || !definition.name.trim()
-      || typeof definition.label !== 'string' || !definition.label.trim()) {
-      return invalid('Model fields need a non-empty name and label.');
+    if (!definition || typeof definition.label !== 'string' || !definition.label.trim()) {
+      return invalid('Model fields need a non-empty label.');
     }
-    if (!['text', 'textarea', 'reference'].includes(definition.component)
+    if (typeof definition.name !== 'string' || !MODEL_FIELD_NAME.test(definition.name)) {
+      return invalid('Model field names must start with a letter and use letters, digits, hyphens and at most one underscore.');
+    }
+    if (names.indexOf(definition.name) !== names.lastIndexOf(definition.name)) {
+      return invalid(`Model field names must be unique: ${definition.name}`);
+    }
+    if (isClassesField(definition)) {
+      const { error } = classesGroup(definition);
+      return error && !itemIndex ? invalid(error) : [];
+    }
+    if (!MODEL_COMPONENTS.has(definition.component)
       || (definition.valueType !== undefined && definition.valueType !== 'string')) {
       return invalid('This model component or valueType is not supported.');
     }
-    const unsupported = Object.keys(definition).filter((key) => !allowed.has(key));
+    const unsupported = unsupportedModelSettings(definition);
     if (unsupported.length) return invalid(`Unsupported model settings: ${unsupported.join(', ')}.`);
-    const attribute = definition.name.match(/\[(src|alt|href)\]$/)?.[1];
-    const selector = attribute ? definition.name.slice(0, -attribute.length - 2) : definition.name;
+    const settings = modelFieldSchema(definition);
+    if (settings.error) return invalid(settings.error);
+    const choices = modelFieldOptions(definition);
+    if (choices.error) return invalid(choices.error);
+    const located = definition.ew?.selector;
+    if (typeof located !== 'string' || !located.trim()) return invalid('Model fields need an ew.selector.');
+    const attribute = located.match(/\[(src|alt|href)\]$/)?.[1];
+    const selector = attribute ? located.slice(0, -attribute.length - 2) : located;
     let matches;
     try { matches = [...scope.querySelectorAll(selector)]; } catch {
-      return invalid(`Invalid selector: ${definition.name}`);
+      return invalid(`Invalid selector: ${located}`);
     }
-    if (matches.length !== 1) return invalid(`Selector must match exactly one element; found ${matches.length}: ${definition.name}`);
+    if (matches.length !== 1) return invalid(`Selector must match exactly one element; found ${matches.length}: ${located}`);
     const selected = matches[0];
     const candidate = candidates.find(({ element, field }) => (
       element === selected
@@ -205,13 +325,16 @@ export function resolveModelFields(snapshot, model, { multi = false } = {}) {
     const link = field.href !== undefined && selected.matches('a');
     const compatible = definition.component === 'reference'
       ? image && attribute === 'src'
-      : (image && attribute === 'alt') || (link && attribute === 'href')
+      : (!choices.optionDisplay && ((image && attribute === 'alt') || (link && attribute === 'href')))
         || (!attribute && field.type === 'text');
     if (!compatible) return invalid('The model component and selected content or attribute do not match.');
     const property = { alt: 'alt', href: 'href' }[attribute] || 'value';
     return {
       ...field,
-      key: `model-${model.id}-${index}-${JSON.stringify(field.target)}`,
+      key: `model-${model.id}-${definition.name}-${JSON.stringify(field.target)}`,
+      name: definition.name,
+      ...(settings.schema ? { schema: settings.schema } : {}),
+      ...choices,
       label: definition.label,
       modelField: true,
       itemIndex: multi ? itemIndex : undefined,
@@ -301,7 +424,7 @@ function applyChange(table, change) {
     const items = [...element.children];
     if (change.from === null) {
       const item = document.createElement('li');
-      item.textContent = 'New item';
+      item.textContent = typeof change.value === 'string' && change.value.trim() ? change.value : 'New item';
       element.append(item);
     } else {
       const moved = items.splice(change.from, 1)[0];
@@ -324,7 +447,8 @@ function writeTable(element, table, change) {
     const { name, variant } = describeBlock({ html: table.outerHTML });
     element.className = [
       normalizeBlockName(name).replaceAll(' ', '-'),
-      ...variant.split(',').map((v) => v.trim()).filter(Boolean),
+      // One class per token with inner spaces hyphenated, like EDS: `Columns (fullsize center)` → `fullsize-center`.
+      ...splitTokens(variant).map((token) => token.replace(/\s+/g, '-')),
     ].join(' ');
   }
   element.replaceChildren(...[...table.rows].slice(1).map((row) => {

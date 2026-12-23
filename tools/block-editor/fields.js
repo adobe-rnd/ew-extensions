@@ -101,11 +101,14 @@ export function isMultiBlockConfigured(rows, name) {
 export function processBlockOptions(data) {
   const map = new Map();
   (data || []).forEach((row) => {
-    if (!row.blocks || !row.key || !row.values) return;
+    if (!row?.blocks || !row.key || !row.values) return;
     const values = row.values.split('|').map((entry) => {
-      const [title, value] = entry.split('=').map((part) => part.trim());
-      return { title, value: value || title };
-    });
+      const at = entry.indexOf('=');
+      const [title = '', value = ''] = (at < 0 ? [entry] : [entry.slice(0, at), entry.slice(at + 1)])
+        .map((part) => part.trim());
+      return { title: title || value, value: value || title };
+    }).filter(({ value }) => value);
+    if (!values.length) return;
     row.blocks.split(',').forEach((name) => {
       const key = normalizeForSlashMenu(name);
       if (!map.has(key)) map.set(key, new Map());

@@ -35,16 +35,18 @@ library. The file contains a non-empty array of models:
 [
   {
     "id": "hero",
+    "ew": { "version": 1 },
     "fields": [
-      { "component": "reference", "name": "img[src]", "label": "Image" },
-      { "component": "text", "name": "img[alt]", "label": "Alternative text" },
-      { "component": "text", "name": "h1", "label": "Title" }
+      { "component": "reference", "name": "image", "label": "Image", "ew": { "selector": "img[src]" } },
+      { "component": "text", "name": "imageAlt", "label": "Alternative text", "ew": { "selector": "img[alt]" } },
+      { "component": "text", "name": "title", "label": "Title", "ew": { "selector": "h1" } }
     ]
   },
   {
     "id": "hero.compact",
+    "ew": { "version": 1 },
     "fields": [
-      { "component": "text", "name": "h1", "label": "Compact title" }
+      { "component": "text", "name": "title", "label": "Compact title", "ew": { "selector": "h1" } }
     ]
   }
 ]
@@ -57,25 +59,69 @@ variant classes. IDs must be unique, and class tokens cannot repeat within an ID
 Variant class order does not matter. The model whose variant classes all match
 and which has the most classes wins: `hero.compact.dark` wins over `hero.compact`
 for a `hero` with both variants. A base ID such as `hero` is the fallback for
-variants without a more specific model. Equally specific matches or no matching
-model produce an error, not a fallback to library fields.
+variants without a more specific model. If equally specific models match, the
+base model is used; with no base model, or no matching model at all, the
+library-based form is used. Both cases show a notice naming the models involved.
+Each model also needs `"ew": { "version": 1 }`, the version of this format.
 
 Each model defines its complete form; fields are not inherited from the base
 model. Changing the block's variant reselects the model from the cached file.
-Use the existing block switch action to open the library and choose a different
-block or variant; model selection adds no new variant control or model property.
+The **Variant** picker and the block switch action work as they do without a
+model.
 
-The file uses the Universal Editor model shape, but `name` is a selector rather
-than a property path. Selectors run within the selected **undecorated source
+The file uses the Universal Editor model shape. As in UE, `name` is the field's
+stable id: it starts with a letter, uses letters, digits and hyphens with at most
+one underscore, and is unique within the model. Settings UE does not have live in
+one `ew` object. The field's content location is the CSS selector in
+`ew.selector`. Selectors run within the selected **undecorated source
 block**, not the preview DOM. The root's children represent content rows, whose
 children represent cells. Table sources expose that same `div > div` structure;
 the block header is excluded. Use `:scope` to anchor structural selectors.
 
 The model is the complete form: only its fields appear, in model order.
-Unlisted content is preserved. Supported components are `text`, `textarea` and
-`reference` (image replacement only). Optional `valueType` must be `string`.
-`component`, `name` and `label` are required. Other field settings and rich text
-are not supported in this first version.
+Unlisted content is preserved. Supported components are `text`, `textarea`,
+`reference` (image replacement only), `select` (dropdown) and `radio-group`
+(radio buttons). Optional `valueType` must be `string`.
+
+`select` and `radio-group` fields need exactly one source of choices: UE
+`options`, a list of `{ "name": "Label", "value": "stored" }` pairs, or
+`ew.options`, the name of a list under `options` in the site's
+[Block Editor settings file](#block-editor-settings-file). Option values must be
+unique and non-empty, and choice fields can only edit text, not alt text or link
+URLs. Lists are closed: only option values are written to the document. A value
+already in the document that is not in the list is kept and shown with a warning
+until you choose a listed option. Matching is exact, including case.
+
+Fields named `classes` or `classes_<group>` edit the block's variant tokens in
+its header, not content, and appear with the variant controls rather than in the
+form. Use `select` for a group where one choice applies or `multiselect` for
+independent switches, with inline `options`; `label` is the group name. They
+take no `ew` settings. The groups behave as described under
+[Variant groups](#variant-groups).
+
+`component`, `name`, `label` and `ew.selector` are required. Optional settings
+guide authors and are always shown as plain text:
+
+- `description` is shown under the field and announced as the control's
+  description.
+- `placeholder` is shown in an empty text box, or in a dropdown with no
+  selection instead of "Please Select". Radio buttons have no placeholder.
+- `ew.default` (text, a number or true/false) is shown under the field as
+  `Default: …` for reference. It is not written into the document.
+
+For an image, the notes appear below **Replace image**; `placeholder` does not
+apply. Other field settings and rich text are not supported yet: a field that
+uses one is shown read-only and names the unsupported setting, rather than
+ignoring it.
+
+**Known limitation.** For dropdowns, the description (help, default and any
+off-list warning) is set on the outer picker element only. The picker does not
+pass it to its inner button, so screen readers may not announce it when the
+dropdown has focus; it is still shown on screen. A supported way to forward it
+depends on a future picker update.
+
+UE's `value` is deliberately not supported: Universal Editor writes it to the
+content when the field loads, and these defaults must stay display-only.
 
 Multi-item blocks still use the existing block library `editor` configuration
 (`block=<block-name>`, `property=multi`), not a new model setting. For these blocks,
@@ -89,7 +135,7 @@ disabled when no template is available. The model describes fields, not the
 HTML needed to create new items. Model files do not support UE `multi` containers,
 nested repeaters, or a mixture of fixed and repeated rows.
 
-Recognized terminal suffixes select an editable property:
+Recognized terminal suffixes on `ew.selector` select an editable property:
 
 - `img[src]`: image replacement using the existing upload workflow.
 - `img[alt]`: alternative text, including images without an existing `alt`.
@@ -104,10 +150,51 @@ mixed content disable only their affected fields and show diagnostics.
 Selectors cannot replace structural containers or enable arbitrary HTML edits.
 Existing stale-document, selection and read-only protections still apply.
 
-Use **Refresh model** to reload changes to the file. Only a missing file (404)
-uses the existing library-based form below; invalid files and fetch failures
-show an error rather than silently falling back. Loading a model does not
+Use **Refresh model** to reload changes to the file. A missing file (404), or a
+file with no model for the block (see above), uses the existing library-based
+form below; invalid files and fetch failures show an error rather than silently
+falling back. Loading a model does not
 persist defaults or change document content.
+
+### Block Editor settings file
+
+Site-specific editor settings live in the site's code, not in the editor or in
+DA sheets. A developer adds `tools/block-editor/settings.json` to the site's code
+repository, the same way `tools/sidekick/config.json` configures Sidekick. The
+editor reads it from the site's code through DA's CORS-enabled preview proxy,
+the same origin block models come from:
+`https://<ref>--<site>--<org>.preview.da.live/tools/block-editor/settings.json`
+(`ref` is the branch of the page being edited, so a page opened with
+`?ref=<branch>` reads that branch's settings and models together). It is not read from `aem.live`: that origin sends no
+`Access-Control-Allow-Origin` header, so the browser blocks the request from the
+extension's origin. The preview proxy allows the extension's origin, so the site
+needs no CORS header configuration.
+
+The file is fetched without DA authentication, once per URL, when a block with a
+model is selected. It is fetched again only after the library reloads. A missing
+file (404), or a request the browser blocks (a network failure, or a proxy that
+does not allow the extension's origin), means the site has no settings.
+
+The file is a JSON object. `options` holds named option lists for `ew.options`;
+each list uses the same `{ "name": "Label", "value": "stored" }` pairs as inline
+`options`:
+
+```json
+{
+  "options": {
+    "tout-icon": [
+      { "name": "Checkmark", "value": ":checkmark:" },
+      { "name": "Magnifying glass", "value": ":magnifying-glass:" }
+    ]
+  }
+}
+```
+
+A field whose `ew.options` names a list the file does not have, or a list that
+is not a non-empty list of text pairs with unique values, is shown read-only
+with an error naming the settings file and the list. So is every such field when
+the file cannot be loaded or read. Other fields are unaffected. Unknown keys are
+ignored.
 
 ## Library metadata fallback
 
@@ -229,8 +316,40 @@ library index's `options` sheet:
 `blocks` is a comma-separated list of block names, or `all` for shared options.
 `key` matches the key in the block's key/value row. Separate choices with `|`;
 `Label=value` provides a display label and a stored value. If `=value` is omitted,
-the label itself is stored. These options are separate from the field labels in
+the label itself is stored; `=value` alone shows the value as its label. Empty
+choices are ignored. These options are separate from the field labels in
 Library Metadata.
+Block models do not use this sheet; their lists come from the
+model or the [Block Editor settings file](#block-editor-settings-file).
+
+Option lists are closed: only option values are written to the document. A value
+already in the document that is not in the list is kept and shown with a warning
+until you choose a listed option. Matching is exact, including case.
+
+### Variant groups
+
+To let authors combine variant tokens without a library example for every
+combination, define `classes` or `classes_<group>` fields in the block's model
+(see [Block models](#block-models)). Each field is one group: `select` shows a
+dropdown with **None** (one token from the group), `multiselect` shows
+checkboxes (any tokens). Option values are the tokens and option names their
+labels; a blank name shows the token. Tokens containing `,` or `)` cannot be
+written in the header, so they are shown as read-only notes.
+
+Changing a group rewrites the header as `Name (token, token)`, or `Name` when no
+tokens remain. Only that group's tokens change; new ones take the place of the
+first removed one. Tokens outside every group are kept and listed as read-only
+text. If a dropdown group already has several tokens, the dropdown shows them all
+until the author picks one or **None**. On a `div` block a multi-word token is
+written as one hyphenated class, as EDS renders it. Without groups, the sidebar
+keeps the single **Variant** dropdown.
+
+**Closest example.** When no library example has the block's exact tokens (in
+any order), fields come from the example of the same block whose tokens are all
+on the block, preferring fields that fit the block, then any fields, then no
+`fields` metadata, then broken metadata, and then the most tokens. **Generate
+fields** targets the selected variant, and a fallback example's broken metadata
+is never offered for **Repair fields**.
 
 ## Using the sidebar
 
@@ -240,8 +359,8 @@ to another block updates the sidebar, and moving outside all blocks clears it.
 | Task | How |
 | --- | --- |
 | Edit text or links | Change the field and move focus away to apply it. Simple links expose their text and destination. |
-| Change a configured value | Select an option from its dropdown. |
-| Change the variant | Use **Variant** to apply a variant available in the library. This changes the block's variant classes, not its content template. |
+| Change a configured value | Select an option from its dropdown or radio buttons. |
+| Change the variant | Use the variant group controls (or **Variant** when no groups are configured) to update the block's variant tokens (`Name (token, token)`). Tokens not in any group are kept. |
 | Replace the block | Click the block name to open the canvas's existing **Blocks** library and choose a replacement template. |
 | Edit repeating items | Expand an item to show its fields. Use **Add item** or its delete button to change the item count. |
 | Reorder repeating items | Drag an item by its header, or focus the item and press **Alt+ArrowUp** / **Alt+ArrowDown**. |
@@ -260,8 +379,8 @@ that durable saving has finished.
 
 | Symptom | What to check |
 | --- | --- |
-| No fields appear | Place the caret inside a block, check that its exact variant is in the Blocks library, and add its fields metadata. |
-| **Generate fields** or **Repair fields** appears | The selected template has missing or invalid field metadata. Generate or repair it, save the library document, then click **Refresh**. |
+| No fields appear | Place the caret inside a block, check that the Blocks library has a template for the block's exact variant (or a subset/base template whose tokens are all on the block), and add its fields metadata. |
+| **Generate fields** or **Repair fields** appears | The matched template has missing or invalid field metadata (**Repair fields** is shown only for an exact variant match). Generate or repair it, save the library document, then click **Refresh**. |
 | A field does not match the selected block structure | Compare the page block with its library template and check the metadata's row, cell, and field counts. Incompatible fields are not editable. |
 | A field is read-only | Check document permissions and content structure. Complex rich/nested markup, mixed text/image fields, and fields with multiple images are not editable through the sidebar. |
 | A library template cannot load | Check its library entry and document availability, then click **Retry loading library**. Other successfully loaded templates remain usable. |
