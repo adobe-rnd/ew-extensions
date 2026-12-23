@@ -1,12 +1,47 @@
 import { normalizeBlockName } from './fields.js';
 import { getBlockTableHtml } from './library.js';
+import { inspectRichHtml } from './rich-html.js';
+import { splitTokens, variantGroup } from './schema.js';
+import { parseOptionList } from './settings.js';
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
-const parse = (html) => new DOMParser().parseFromString(html, 'text/html');
+// DA's live HTML shows the `:name:` text it stores as an empty `span.icon.icon-name`. Read it back as that text so
+// selects match their options and a write keeps the icon instead of dropping the span.
+const restoreIcons = (doc) => {
+  doc.querySelectorAll('span.icon').forEach((span) => {
+    const [, name] = span.className.match(/^icon icon-(#?[a-z_-]+[a-z\d]*)$/i) ?? [];
+    if (!name || span.childNodes.length || span.attributes.length > 1) return;
+    const parent = span.parentNode;
+    span.replaceWith(`:${name}:`);
+    parent.normalize();
+  });
+  return doc;
+};
+const parse = (html) => restoreIcons(new DOMParser().parseFromString(html, 'text/html'));
+// DA's live HTML carries editor-only markup: prose indexes, ProseMirror widgets and collaborators'
+// cursor and selection decorations. None of it is content, so it is dropped before anything reads it.
+const parseLive = (html) => {
+  const doc = parse(html);
+  doc.querySelectorAll('.ProseMirror-yjs-cursor, .ProseMirror-trailingBreak, .ProseMirror-separator')
+    .forEach((element) => element.remove());
+  doc.querySelectorAll('span.ProseMirror-yjs-selection').forEach((span) => span.replaceWith(...span.childNodes));
+  doc.querySelectorAll('.ProseMirror-yjs-selection').forEach((element) => {
+    element.removeAttribute('class');
+    element.removeAttribute('style');
+  });
+  doc.querySelectorAll('[data-prose-index]').forEach((element) => element.removeAttribute('data-prose-index'));
+  return doc;
+};
 const text = (value) => value.replace(/\s+/g, ' ').trim();
 const targetFor = (index, extra = {}) => ({ attribute: 'source-block', index, ...extra });
 const sourceRows = new WeakMap();
 const sourceCells = new WeakMap();
+let richCodec;
+// The ProseMirror codec loads only when a rich text cell is written.
+const loadRichCodec = () => {
+  richCodec ??= import('./rich-text-schema.js').catch((error) => { richCodec = undefined; throw error; });
+  return richCodec;
+};
 export const IMAGE_FILE_TYPES = {
   png: 'image/png',
   jpg: 'image/jpeg',
@@ -96,13 +131,20 @@ export function describeBlock({ html, index = 0 }) {
   const variant = match?.[2] || '';
   const target = targetFor(index);
   const rows = [...table.rows].slice(1).map((row, rowIndex) => ({
-    cells: [...row.cells].map((cell, cellIndex) => ({
-      colspan: cell.colSpan,
-      rowspan: cell.rowSpan,
-      fields: contentFields(cell).map((element, fieldIndex) => (
-        describeField(element, { ...target, rowIndex, cellIndex, fieldIndex })
-      )),
-    })),
+    cells: [...row.cells].map((cell, cellIndex) => {
+      const rich = inspectRichHtml(cell);
+      return {
+        colspan: cell.colSpan,
+        rowspan: cell.rowSpan,
+        fields: contentFields(cell).map((element, fieldIndex) => ({
+          ...describeField(element, { ...target, rowIndex, cellIndex, fieldIndex }),
+        })),
+        html: rich.ok ? rich.key : cell.innerHTML,
+        richTarget: { ...target, rowIndex, cellIndex },
+        richReadOnly: !rich.ok,
+        richUses: rich.uses ?? [],
+      };
+    }),
   }));
   rows.forEach((row) => {
     if (row.cells.length !== 2) return;
@@ -137,6 +179,298 @@ function fieldElement(table, target) {
   return target.itemIndex === undefined ? field : field?.children[target.itemIndex];
 }
 
+// Keys each model field may use. Feature PRs extend these sets as they add support;
+// any other key keeps the field read-only rather than silently ignoring it.
+export const MODEL_FIELD_KEYS = new Set([
+  'component', 'name', 'label', 'valueType', 'description', 'placeholder', 'options', 'required', 'validation', 'ew',
+]);
+export const MODEL_FIELD_EW_KEYS = new Set([
+  'selector', 'default', 'options', 'optional', 'template', 'severity', 'marks', 'styles',
+]);
+const MODEL_COMPONENTS = new Set(['text', 'textarea', 'number', 'richtext', 'reference', 'select', 'radio-group']);
+const RICH_UNSUPPORTED = ['placeholder', 'required', 'validation'];
+
+// UE `richtext` edits a whole cell. `ew.marks`/`ew.styles` limit its marks and styles;
+// unknown tokens are reported by the editor.
+function modelRichSettings(definition) {
+  const { ew = {} } = definition;
+  const rich = definition.component === 'richtext';
+  const lists = ['marks', 'styles'].filter((key) => ew[key] !== undefined);
+  if (!rich) return lists.length ? { error: 'Model ew.marks and ew.styles need a richtext component.' } : {};
+  const unsupported = [
+    ...RICH_UNSUPPORTED.filter((key) => definition[key] !== undefined),
+    ...(ew.severity === undefined ? [] : ['ew.severity']),
+  ];
+  if (unsupported.length) return { error: `Unsupported model settings for richtext: ${unsupported.join(', ')}.` };
+  if (ew.optional === true) return { error: 'Rich text fields can only be optional as a whole row ("row").' };
+  const list = (value) => Array.isArray(value) && value.every((token) => typeof token === 'string' && token.trim());
+  if (lists.some((key) => !list(ew[key]))) return { error: 'Model ew.marks and ew.styles must be lists of names.' };
+  const read = (key) => [...new Set((ew[key] ?? []).map((token) => token.trim().toLowerCase()))];
+  return { rules: { type: 'richtext', marks: read('marks'), styles: read('styles') } };
+}
+// UE `classes` fields write block variant tokens to the block header instead of content.
+const isClassesField = (definition) => /^classes(?:_|$)/.test(definition?.name ?? '');
+const CLASSES_KEYS = new Set(['component', 'name', 'label', 'description', 'options']);
+
+function classesGroup(definition) {
+  if (!['select', 'multiselect'].includes(definition.component)) {
+    return { error: 'Model classes fields need a select or multiselect component.' };
+  }
+  const unsupported = Object.keys(definition).filter((key) => !CLASSES_KEYS.has(key));
+  if (unsupported.length) return { error: `Unsupported model settings for classes: ${unsupported.join(', ')}.` };
+  const { options } = definition;
+  const valid = Array.isArray(options) && options.length && options.every((option) => (
+    typeof option?.name === 'string' && typeof option.value === 'string'));
+  if (!valid) return { error: 'Model options must be a non-empty list of { name, value } text pairs.' };
+  const type = definition.component === 'multiselect' ? 'many' : 'one';
+  const group = variantGroup(definition.label.trim(), type, options.map((option) => ({
+    value: option.value.trim(), label: option.name.trim() || option.value.trim(),
+  })));
+  return group ? { group } : { error: 'Model classes options need at least one value.' };
+}
+
+/** Variant groups from valid `classes` fields; invalid ones are reported as fields by resolveModelFields. */
+export function modelVariantGroups(model) {
+  return (model?.fields ?? []).filter((definition) => (
+    isClassesField(definition) && typeof definition.label === 'string' && definition.label.trim()))
+    .map((definition) => classesGroup(definition).group).filter(Boolean);
+}
+const CHOICE_COMPONENTS = new Set(['select', 'radio-group']);
+const DEFAULT_TYPES = new Set(['string', 'number', 'boolean']);
+const MODEL_FIELD_NAME = /^[a-zA-Z][a-zA-Z0-9-]*(?:_[a-zA-Z0-9-]+)?$/;
+
+// Maps UE description/placeholder and ew.default onto the field-settings shape the form renders.
+// A bound as the plain decimal the validator parses: `${1e-7}` is "1e-7", which it would reject and drop.
+const decimalText = (number) => {
+  const [mantissa, exponent] = String(number).split('e');
+  if (!exponent) return mantissa;
+  const sign = mantissa.startsWith('-') ? '-' : '';
+  const [whole, fraction = ''] = mantissa.replace('-', '').split('.');
+  const digits = whole + fraction;
+  const point = whole.length + Number(exponent);
+  if (point <= 0) return `${sign}0.${'0'.repeat(-point)}${digits}`;
+  return point >= digits.length ? `${sign}${digits.padEnd(point, '0')}` : `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
+};
+
+// UE `validation` keys: lengths for text, numberMin/numberMax for the number component.
+function modelValidation(definition) {
+  const { required, validation = {} } = definition;
+  const severity = definition.ew?.severity;
+  const number = definition.component === 'number';
+  const [minKey, maxKey] = number ? ['numberMin', 'numberMax'] : ['minLength', 'maxLength'];
+  if (required !== undefined && typeof required !== 'boolean') return { error: 'Model required must be true or false.' };
+  if (severity !== undefined && !['error', 'warning'].includes(severity)) {
+    return { error: 'Model ew.severity must be "error" or "warning".' };
+  }
+  if (!validation || typeof validation !== 'object' || Array.isArray(validation)) {
+    return { error: 'Model validation must be an object.' };
+  }
+  const unsupported = Object.keys(validation).filter((key) => ![minKey, maxKey].includes(key));
+  if (unsupported.length) {
+    return { error: `Unsupported model settings: ${unsupported.map((key) => `validation.${key}`).join(', ')}.` };
+  }
+  const valid = (bound) => bound === undefined || (number
+    ? Number.isFinite(bound) : Number.isInteger(bound) && bound >= 0);
+  const min = validation[minKey];
+  const max = validation[maxKey];
+  if (!valid(min) || !valid(max)) {
+    return { error: `Model validation.${minKey} and ${maxKey} must be ${number ? 'numbers' : 'whole numbers of 0 or more'}.` };
+  }
+  if (min !== undefined && max !== undefined && min > max) {
+    return { error: `Model validation.${minKey} cannot be greater than ${maxKey}.` };
+  }
+  return {
+    rules: {
+      ...(number ? { type: 'number' } : {}),
+      ...(required ? { required: true } : {}),
+      ...(min === undefined ? {} : { min: decimalText(min) }),
+      ...(max === undefined ? {} : { max: decimalText(max) }),
+      ...(severity ? { severity } : {}),
+    },
+  };
+}
+
+function modelFieldSchema(definition) {
+  const { description = '', placeholder = '' } = definition;
+  const value = definition.ew?.default;
+  if (typeof description !== 'string' || typeof placeholder !== 'string') {
+    return { error: 'Model description and placeholder must be text.' };
+  }
+  if (value !== undefined && !DEFAULT_TYPES.has(typeof value)) {
+    return { error: 'Model ew.default must be text, a number or true/false.' };
+  }
+  const rich = modelRichSettings(definition);
+  if (rich.error) return rich;
+  const { error, rules } = rich.rules ? { rules: rich.rules } : modelValidation(definition);
+  if (error) return { error };
+  const help = description.trim();
+  const hint = placeholder.trim();
+  const fallback = value === undefined ? '' : `${value}`.trim();
+  if (!help && !hint && !fallback && !Object.keys(rules).length) return {};
+  return {
+    schema: {
+      label: definition.label, type: '', help, placeholder: hint, default: fallback, ...rules,
+    },
+  };
+}
+
+// UE `options` lists choices inline; `ew.options` names a list under `options` in the site's settings file instead.
+function modelFieldOptions(definition) {
+  const { options } = definition;
+  const key = definition.ew?.options;
+  const choice = CHOICE_COMPONENTS.has(definition.component);
+  if (!choice) {
+    return options === undefined && key === undefined
+      ? {} : { error: 'Model options need a select or radio-group component.' };
+  }
+  if ((options === undefined) === (key === undefined)) {
+    return { error: 'Choice fields need either options or ew.options, not both.' };
+  }
+  const optionDisplay = definition.component === 'radio-group' ? 'radio' : 'select';
+  if (key !== undefined) {
+    return typeof key === 'string' && key.trim()
+      ? { optionsKey: key.trim(), optionDisplay } : { error: 'Model ew.options must name an option list.' };
+  }
+  const { values, error } = parseOptionList(options);
+  if (error === 'unique') return { error: 'Model option values must be unique.' };
+  if (error) return { error: 'Model options must be a non-empty list of { name, value } text pairs.' };
+  return { values, optionDisplay };
+}
+
+const modelSelector = (located) => located.replace(/\[(src|alt|href)\]$/, '');
+const countMatches = (scope, located) => {
+  try { return scope.querySelectorAll(modelSelector(located)).length; } catch { return -1; }
+};
+// Row, cell and top-level cell child holding `node`, within a div-shaped block root.
+function locate(root, node) {
+  const rowIndex = [...root.children].findIndex((entry) => entry.contains(node));
+  const row = root.children[rowIndex];
+  const cellIndex = row ? [...row.children].findIndex((entry) => entry.contains(node)) : -1;
+  const cell = row?.children[cellIndex];
+  const childIndex = cell && cell !== node ? [...cell.children].findIndex((entry) => entry.contains(node)) : -1;
+  return {
+    row, rowIndex, cell, cellIndex, child: cell?.children[childIndex], childIndex,
+  };
+}
+const UNSAFE_TEMPLATE = 'script, style, iframe, object, embed, link, meta, base, form';
+function templateNode(html, row) {
+  const { body } = parse(`<body>${html}`);
+  const [node, ...rest] = body.children;
+  const loose = [...body.childNodes].some((entry) => entry.nodeType === Node.TEXT_NODE && entry.textContent.trim());
+  if (!node || rest.length || loose) {
+    return { error: 'Model ew.template must be exactly one element.' };
+  }
+  if (node.matches(UNSAFE_TEMPLATE) || node.querySelector(UNSAFE_TEMPLATE)
+    || [node, ...node.querySelectorAll('*')].some((entry) => [...entry.attributes].some(({ name }) => /^on/i.test(name)))) {
+    return { error: 'Model ew.template cannot contain scripts, styles, embeds, forms or event handlers.' };
+  }
+  if (row && (!node.matches('div') || !node.children.length || [...node.children].some((cell) => !cell.matches('div')))) {
+    return { error: 'A row ew.template must be a div of cell divs.' };
+  }
+  return { node };
+}
+
+/**
+ * Add/remove plans for an `ew.optional` field, simulated on a copy so a template that misses its
+ * selector, or a change that moves another field's match, is refused before anything is written.
+ */
+function planOptional(root, { definitions, index, itemIndex, present }) {
+  const definition = definitions[index];
+  const row = definition.ew.optional === 'row';
+  const scopeOf = (base) => (itemIndex === undefined ? base : base.children[itemIndex]);
+  const located = definitions.map((entry) => entry?.ew?.selector);
+  const counts = (scope) => located.map((entry) => (typeof entry === 'string' ? countMatches(scope, entry) : 0));
+  const before = counts(scopeOf(root));
+  const copy = root.cloneNode(true);
+  const scope = scopeOf(copy);
+  // Matched elements, not just counts: a positional selector can keep one match yet move to another element.
+  const bound = () => located.map((entry) => {
+    if (typeof entry !== 'string') return [];
+    try { return [...scope.querySelectorAll(modelSelector(entry))]; } catch { return null; }
+  });
+  const boundBefore = bound();
+  const changes = [];
+  if (present) {
+    const place = locate(copy, scope.querySelector(modelSelector(located[index])));
+    if (row) {
+      if (copy.children.length <= 1) return { error: 'The last row cannot be removed.' };
+      place.row.remove();
+      changes.push({ type: 'deleteBlockRow', rowIndex: place.rowIndex });
+    } else {
+      if (!place.child) return { error: 'Only an element inside a cell can be removed.' };
+      place.child.remove();
+      changes.push({
+        type: 'removeCellContent', rowIndex: place.rowIndex, cellIndex: place.cellIndex, childIndex: place.childIndex,
+      });
+    }
+  } else {
+    const { template } = definition.ew;
+    if (typeof template !== 'string' || !template.trim()) return { error: 'Add needs an ew.template in the model.' };
+    const parsed = templateNode(template, row);
+    if (parsed.error) return parsed;
+    const nearest = (list) => list.find((other) => before[other] === 1);
+    const indices = definitions.map((_, other) => other);
+    const previous = nearest(indices.slice(0, index).reverse());
+    const next = previous === undefined ? nearest(indices.slice(index + 1)) : undefined;
+    const anchor = previous ?? next;
+    const place = anchor === undefined ? null : locate(copy, scope.querySelector(modelSelector(located[anchor])));
+    if (row) {
+      if (!place) scope.append(parsed.node);
+      else place.row[previous === undefined ? 'before' : 'after'](parsed.node);
+      const rowIndex = [...copy.children].indexOf(parsed.node);
+      const cells = [...parsed.node.children].map((cell) => `<td>${cell.innerHTML}</td>`).join('');
+      changes.push({ type: 'appendBlockRow', html: `<tr>${cells}</tr>` });
+      if (rowIndex !== copy.children.length - 1) {
+        changes.push({ type: 'moveBlockRow', from: copy.children.length - 1, to: rowIndex });
+      }
+    } else {
+      if (!place?.child) return { error: 'Add needs another field in the same block, inside a cell, to place the template next to.' };
+      place.child[previous === undefined ? 'before' : 'after'](parsed.node);
+      changes.push({
+        type: 'insertCellContent',
+        rowIndex: place.rowIndex,
+        cellIndex: place.cellIndex,
+        childIndex: [...place.cell.children].indexOf(parsed.node),
+        html: parsed.node.outerHTML,
+      });
+    }
+  }
+  const after = counts(scope);
+  if (!present && after[index] !== 1) return { error: 'The ew.template does not match this field\'s ew.selector.' };
+  const boundAfter = bound();
+  const rebinds = (other) => {
+    const [was, now] = [boundBefore[other], boundAfter[other]];
+    if (was === null || now === null) return was !== now;
+    return was.length !== now.length || was.some((node, i) => node !== now[i]);
+  };
+  if (after.some((count, other) => other !== index && (count !== before[other] || rebinds(other)))) {
+    return { error: `${present ? 'Removing' : 'Adding'} this would change which content other fields edit.` };
+  }
+  const value = definition.ew.default;
+  if (!present && value !== undefined && !/\[(src|alt|href)\]$/.test(located[index])) {
+    const added = scope.querySelector(modelSelector(located[index]));
+    const place = locate(copy, added);
+    // A link's text belongs to the content field that holds the link, as resolveModelFields reads it.
+    const fieldIndex = place.cell ? contentFields(place.cell).findIndex((element) => (
+      element === added || (added.matches('a') && element.querySelector('a') === added))) : -1;
+    if (fieldIndex >= 0) {
+      changes.push({
+        type: 'setText', rowIndex: place.rowIndex, cellIndex: place.cellIndex, fieldIndex, value: `${value}`,
+      });
+    }
+  }
+  return { changes };
+}
+
+function unsupportedModelSettings(definition) {
+  const unsupported = Object.keys(definition).filter((key) => !MODEL_FIELD_KEYS.has(key));
+  const { ew } = definition;
+  if (ew === undefined) return unsupported;
+  if (!ew || typeof ew !== 'object' || Array.isArray(ew)) return [...unsupported, 'ew'];
+  return [...unsupported, ...Object.keys(ew).filter((key) => !MODEL_FIELD_EW_KEYS.has(key))
+    .map((key) => `ew.${key}`)];
+}
+
 export function resolveModelFields(snapshot, model, { multi = false } = {}) {
   const block = snapshot?.blocks.find((entry) => (
     entry.target.index === snapshot.selectedBlock?.index
@@ -163,9 +497,9 @@ export function resolveModelFields(snapshot, model, { multi = false } = {}) {
       });
     });
   });
-  const allowed = new Set(['component', 'name', 'label', 'valueType']);
+  const names = model.fields.map((definition) => definition?.name);
   const scopes = multi ? [...root.children] : [root];
-  const fields = scopes.flatMap((scope, itemIndex) => model.fields.map((definition, index) => {
+  const fields = scopes.flatMap((scope, itemIndex) => model.fields.flatMap((definition, index) => {
     const invalid = (error) => ({
       key: `model-${model.id}-${multi ? `${itemIndex}-` : ''}${index}`,
       label: typeof definition?.label === 'string' ? definition.label : `Field ${index + 1}`,
@@ -176,24 +510,77 @@ export function resolveModelFields(snapshot, model, { multi = false } = {}) {
       itemIndex: multi ? itemIndex : undefined,
       error,
     });
-    if (!definition || typeof definition.name !== 'string' || !definition.name.trim()
-      || typeof definition.label !== 'string' || !definition.label.trim()) {
-      return invalid('Model fields need a non-empty name and label.');
+    if (!definition || typeof definition.label !== 'string' || !definition.label.trim()) {
+      return invalid('Model fields need a non-empty label.');
     }
-    if (!['text', 'textarea', 'reference'].includes(definition.component)
-      || (definition.valueType !== undefined && definition.valueType !== 'string')) {
+    if (typeof definition.name !== 'string' || !MODEL_FIELD_NAME.test(definition.name)) {
+      return invalid('Model field names must start with a letter and use letters, digits, hyphens and at most one underscore.');
+    }
+    if (names.indexOf(definition.name) !== names.lastIndexOf(definition.name)) {
+      return invalid(`Model field names must be unique: ${definition.name}`);
+    }
+    if (isClassesField(definition)) {
+      const { error } = classesGroup(definition);
+      return error && !itemIndex ? invalid(error) : [];
+    }
+    const valueType = definition.component === 'number' ? 'number' : 'string';
+    if (!MODEL_COMPONENTS.has(definition.component)
+      || (definition.valueType !== undefined && definition.valueType !== valueType)) {
       return invalid('This model component or valueType is not supported.');
     }
-    const unsupported = Object.keys(definition).filter((key) => !allowed.has(key));
+    const unsupported = unsupportedModelSettings(definition);
     if (unsupported.length) return invalid(`Unsupported model settings: ${unsupported.join(', ')}.`);
-    const attribute = definition.name.match(/\[(src|alt|href)\]$/)?.[1];
-    const selector = attribute ? definition.name.slice(0, -attribute.length - 2) : definition.name;
+    const settings = modelFieldSchema(definition);
+    if (settings.error) return invalid(settings.error);
+    const { optional } = definition.ew ?? {};
+    if (optional !== undefined && optional !== true && optional !== 'row') {
+      return invalid('Model ew.optional must be true or "row".');
+    }
+    if (optional === 'row' && multi) return invalid('ew.optional "row" is not supported in repeating blocks.');
+    if (definition.ew?.template !== undefined && !optional) return invalid('Model ew.template needs ew.optional.');
+    const choices = modelFieldOptions(definition);
+    if (choices.error) return invalid(choices.error);
+    const located = definition.ew?.selector;
+    if (typeof located !== 'string' || !located.trim()) return invalid('Model fields need an ew.selector.');
+    const attribute = located.match(/\[(src|alt|href)\]$/)?.[1];
+    const selector = attribute ? located.slice(0, -attribute.length - 2) : located;
     let matches;
     try { matches = [...scope.querySelectorAll(selector)]; } catch {
-      return invalid(`Invalid selector: ${definition.name}`);
+      return invalid(`Invalid selector: ${located}`);
     }
-    if (matches.length !== 1) return invalid(`Selector must match exactly one element; found ${matches.length}: ${definition.name}`);
+    const plan = (present) => planOptional(root, {
+      definitions: model.fields, index, itemIndex: multi ? itemIndex : undefined, present,
+    });
+    if (!matches.length && optional) {
+      return {
+        ...invalid(''), label: definition.label, name: definition.name, modelField: true, missing: true, optional: plan(false),
+      };
+    }
+    if (matches.length !== 1) return invalid(`Selector must match exactly one element; found ${matches.length}: ${located}`);
     const selected = matches[0];
+    if (definition.component === 'richtext') {
+      const place = locate(root, selected);
+      const cell = place.cell === selected && !attribute && (!multi || place.row === scope)
+        ? block.rows[place.rowIndex]?.cells[place.cellIndex] : null;
+      if (!cell?.richTarget) return invalid('A richtext field\'s ew.selector must select a whole cell.');
+      return {
+        type: 'richtext',
+        key: `model-${model.id}-${definition.name}-${JSON.stringify(cell.richTarget)}`,
+        name: definition.name,
+        label: definition.label,
+        target: cell.richTarget,
+        value: cell.html,
+        readOnly: cell.richReadOnly,
+        uses: cell.richUses,
+        items: [],
+        schema: settings.schema,
+        ...(optional ? { optional: plan(true) } : {}),
+        modelField: true,
+        itemIndex: multi ? itemIndex : undefined,
+        property: 'value',
+        error: '',
+      };
+    }
     const candidate = candidates.find(({ element, field }) => (
       element === selected
       || (field.type === 'image' && element.querySelector('img') === selected)
@@ -203,15 +590,19 @@ export function resolveModelFields(snapshot, model, { multi = false } = {}) {
     const { field } = candidate;
     const image = field.type === 'image' && selected.matches('img');
     const link = field.href !== undefined && selected.matches('a');
-    const compatible = definition.component === 'reference'
-      ? image && attribute === 'src'
-      : (image && attribute === 'alt') || (link && attribute === 'href')
-        || (!attribute && field.type === 'text');
+    const plainText = !attribute && field.type === 'text';
+    const compatible = { reference: image && attribute === 'src', number: plainText }[definition.component]
+      ?? ((!choices.optionDisplay && ((image && attribute === 'alt') || (link && attribute === 'href')))
+        || plainText);
     if (!compatible) return invalid('The model component and selected content or attribute do not match.');
     const property = { alt: 'alt', href: 'href' }[attribute] || 'value';
     return {
       ...field,
-      key: `model-${model.id}-${index}-${JSON.stringify(field.target)}`,
+      key: `model-${model.id}-${definition.name}-${JSON.stringify(field.target)}`,
+      name: definition.name,
+      ...(settings.schema ? { schema: settings.schema } : {}),
+      ...choices,
+      ...(optional ? { optional: plan(true) } : {}),
       label: definition.label,
       modelField: true,
       itemIndex: multi ? itemIndex : undefined,
@@ -220,8 +611,16 @@ export function resolveModelFields(snapshot, model, { multi = false } = {}) {
       error: field.readOnly ? 'This content cannot be edited safely with the current controls.' : '',
     };
   }));
+  const richCells = fields.filter((field) => field.type === 'richtext' && field.target);
   fields.forEach((field) => {
     if (!field.target) return;
+    const owner = field.type !== 'richtext' && richCells.find(({ target }) => (
+      target.rowIndex === field.target.rowIndex && target.cellIndex === field.target.cellIndex));
+    if (owner) {
+      field.readOnly = true;
+      field.error = `This content is edited by the rich text field ${owner.label}.`;
+      return;
+    }
     const duplicates = fields.filter((other) => (
       other.target && JSON.stringify(other.target) === JSON.stringify(field.target)
       && other.property === field.property
@@ -237,14 +636,18 @@ export function resolveModelFields(snapshot, model, { multi = false } = {}) {
 }
 
 function replaceText(element, value) {
-  element.replaceChildren();
-  String(value).split('\n').forEach((line, index) => {
-    if (index) element.append(document.createElement('br'));
-    element.append(document.createTextNode(line));
+  const written = String(value);
+  // A bare cell holding a <br> would read back as only the <br>, so multiline text gets its own paragraph.
+  const container = element.matches('td, th') && written.includes('\n') ? document.createElement('p') : element;
+  container.replaceChildren();
+  written.split('\n').forEach((line, index) => {
+    if (index) container.append(document.createElement('br'));
+    container.append(document.createTextNode(line));
   });
+  if (container !== element) element.replaceChildren(container);
 }
 
-function applyChange(table, change) {
+function applyChange(table, change, codec) {
   const { target } = change;
   const row = table.rows[change.rowIndex + 1];
   if (change.type === 'setBlockVariant') {
@@ -263,12 +666,33 @@ function applyChange(table, change) {
     row.remove();
     return;
   }
+  if (change.type === 'insertCellContent' || change.type === 'removeCellContent') {
+    const cell = row?.cells[change.cellIndex];
+    const child = cell?.children[change.childIndex];
+    if (!cell || (change.type === 'removeCellContent' && !child)) {
+      throw fail('INVALID_CHANGE', 'The cell content is no longer available.');
+    }
+    if (change.type === 'removeCellContent') child.remove();
+    else cell.insertBefore(parse(`<body>${change.html}`).body.firstElementChild, child ?? null);
+    return;
+  }
   if (change.type === 'moveBlockRow') {
     const rows = [...table.rows].slice(1);
     const moved = rows.splice(change.from, 1)[0];
     if (!moved || change.to < 0 || change.to > rows.length) throw fail('INVALID_CHANGE', 'Invalid row destination.');
     rows.splice(change.to, 0, moved);
     rows.forEach((entry) => table.tBodies[0].append(entry));
+    return;
+  }
+  if (change.type === 'setCellHtml') {
+    const cell = table.rows[target.rowIndex + 1]?.cells[target.cellIndex];
+    if (!cell) throw fail('INVALID_CHANGE', 'The field is no longer available.');
+    if (!codec.checkRichHtml(cell).ok) {
+      throw fail('READ_ONLY', 'This cell has content the rich text editor cannot preserve.');
+    }
+    const value = codec.checkRichHtml(change.value);
+    if (!value.ok) throw fail('INVALID_CHANGE', `Unsupported rich text: ${value.reason}`);
+    cell.replaceChildren(...[...value.container.childNodes].map((node) => cell.ownerDocument.importNode(node, true)));
     return;
   }
   const element = fieldElement(table, target);
@@ -301,7 +725,7 @@ function applyChange(table, change) {
     const items = [...element.children];
     if (change.from === null) {
       const item = document.createElement('li');
-      item.textContent = 'New item';
+      item.textContent = typeof change.value === 'string' && change.value.trim() ? change.value : 'New item';
       element.append(item);
     } else {
       const moved = items.splice(change.from, 1)[0];
@@ -320,11 +744,19 @@ function writeTable(element, table, change) {
     element.replaceWith(table);
     return table;
   }
+  if (change.type === 'setCellHtml') {
+    // Patch only the source cell so the rest of the block keeps its markup and whitespace.
+    const cell = table.rows[change.target.rowIndex + 1].cells[change.target.cellIndex];
+    const nodes = [...cell.childNodes].map((node) => element.ownerDocument.importNode(node, true));
+    sourceCells.get(cell).replaceChildren(...nodes);
+    return element;
+  }
   if (change.type === 'setBlockVariant') {
     const { name, variant } = describeBlock({ html: table.outerHTML });
     element.className = [
       normalizeBlockName(name).replaceAll(' ', '-'),
-      ...variant.split(',').map((v) => v.trim()).filter(Boolean),
+      // One class per token with inner spaces hyphenated, like EDS: `Columns (fullsize center)` → `fullsize-center`.
+      ...splitTokens(variant).map((token) => token.replace(/\s+/g, '-')),
     ].join(' ');
   }
   element.replaceChildren(...[...table.rows].slice(1).map((row) => {
@@ -424,7 +856,7 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
         throw fail('INVALID_LIVE', 'The host did not provide a valid live document and block selection.');
       }
       if (!live || live.html !== html) {
-        const doc = parse(html);
+        const doc = parseLive(html);
         if (!doc.querySelector('main')) throw fail('INVALID_LIVE', 'The live document has no main content.');
         const elements = sourceBlocks(doc);
         const blocks = elements.map((element, blockIndex) => {
@@ -448,7 +880,7 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
       const change = { type: 'setImage', target: request.target };
       const guarded = { ...request, changes: [change] };
       assertRequest(guarded);
-      const element = sourceBlocks(parse(live.html))[live.index];
+      const element = sourceBlocks(parseLive(live.html))[live.index];
       const field = fieldElement(blockTable(element), request.target);
       const descriptor = field && describeField(field, request.target);
       if (descriptor?.type !== 'image' || descriptor.readOnly) {
@@ -485,13 +917,16 @@ export function createDocumentActions(sdk, { admin = 'https://admin.da.live', on
       assertRequest(request);
       busy = true;
       try {
+        const rich = request.changes.some((change) => change.type === 'setCellHtml');
+        const codec = rich ? await loadRichCodec() : null;
+        if (codec) assertRequest(request);
         const expected = { html: live.html, blockIndex: live.index };
-        const doc = parse(live.html);
+        const doc = parseLive(live.html);
         const elements = sourceBlocks(doc);
         let element = elements[live.index];
         request.changes.forEach((change) => {
           const table = blockTable(element);
-          applyChange(table, change);
+          applyChange(table, change, codec);
           element = writeTable(element, table, change);
         });
         const result = await sdk.actions.sendHTML(element.outerHTML, { replace: true, expected });
