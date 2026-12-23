@@ -984,6 +984,109 @@ describe('block editor sidebar workflow', () => {
       await element._reloadLibrary();
     };
 
+    it('shows a model field only while its condition holds, re-rendering on its controller\'s draft', async () => {
+      response = () => Response.json([{
+        ...model[0],
+        fields: [
+          { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' } },
+          {
+            component: 'text', name: 'subtitle', label: 'Subtitle', ew: { selector: 'p:has(strong)' },
+            condition: { '==': [{ var: 'title' }, 'Tea'] },
+          },
+        ],
+      }]);
+      await selectHero();
+      const shown = () => [...renderDom(element._renderFields()).querySelectorAll('[data-field]')]
+        .map((node) => node.dataset.field);
+      expect(shown()).to.deep.equal(['Title']);
+      let updates = 0;
+      element.requestUpdate = () => { updates += 1; };
+      element._draftText(element._fields[0], ' Tea ', false);
+      expect([updates, shown()]).to.deep.equal([1, ['Title', 'Subtitle']]);
+      element._draftText(element._fields[1], 'x', false);
+      expect(updates, 'only the controller requests a render').to.equal(1);
+    });
+
+    describe('conditions', () => {
+      const conditional = (dependent = { name: 'subtitle', label: 'Subtitle', ew: { selector: 'p:has(strong)' } }) => {
+        response = () => Response.json([{
+          ...model[0],
+          fields: [
+            { component: 'text', name: 'title', label: 'Title', ew: { selector: 'h1' } },
+            { component: 'text', condition: { '==': [{ var: 'title' }, 'Tea'] }, ...dependent },
+          ],
+        }]);
+        return selectHero();
+      };
+
+      it('renders a chosen option\'s dependents before the write finishes', async () => {
+        response = () => Response.json([{
+          ...model[0],
+          fields: [
+            {
+              component: 'select', name: 'title', label: 'Title', ew: { selector: 'h1' },
+              options: [{ name: 'Coffee', value: 'Coffee' }, { name: 'Tea', value: 'Tea' }],
+            },
+            { component: 'text', name: 'link-text', label: 'Link text', ew: { selector: 'a' }, condition: { '==': [{ var: 'title' }, 'Tea'] } },
+          ],
+        }]);
+        await selectHero();
+        const shown = () => [...renderDom(element._renderFields()).querySelectorAll('[data-field]')]
+          .map((node) => node.dataset.field);
+        let updates = 0;
+        element.requestUpdate = () => { updates += 1; };
+        const picking = element._pickOption(element._fields[0], 'Tea', false);
+        expect([updates, shown()]).to.deep.equal([1, ['Title', 'Link text']]);
+        await picking;
+      });
+
+      it('does not save a blur caused by hiding the field and keeps its draft', async () => {
+        await conditional();
+        const [title, subtitle] = element._fields;
+        let saves = 0;
+        const blur = async () => { saves += 1; return 'saved'; };
+        element._draftValue(subtitle, 'Typed', false);
+        expect(await element._commitUnlessHidden(subtitle, blur)).to.equal(null);
+        expect([saves, element._session.value(subtitle, 'value')]).to.deep.equal([0, 'Typed']);
+        element._draftText(title, 'Tea', false);
+        expect([await element._commitUnlessHidden(subtitle, blur), saves]).to.deep.equal(['saved', 1]);
+      });
+
+      it('does not validate a field while its condition hides it', async () => {
+        await conditional({
+          name: 'link-text', label: 'Link text', ew: { selector: 'a' }, validation: { minLength: 100 },
+        });
+        expect(element.validation).to.deep.include({ valid: true, issues: [] });
+        element._draftText(element._fields[0], 'Tea', false);
+        expect(element.validation.issues.map(({ field }) => field)).to.deep.equal(['Link text']);
+      });
+
+      it('moves focus to the block name button when the focused field is hidden', async () => {
+        await conditional();
+        const [title] = element._fields;
+        element._session.draft(title, 'value', 'Tea');
+        element.willUpdate(new Map());
+        element.shadowRoot.replaceChildren(...document.importNode(renderDom(element.render()).body, true).childNodes);
+        element.updated(new Map());
+        const input = (label) => element.shadowRoot.querySelector(`[data-field="${label}"] input`);
+        const hideSubtitle = () => {
+          element._session.draft(title, 'value', 'other');
+          element.willUpdate(new Map());
+          element.shadowRoot.querySelector('[data-field="Subtitle"]').remove();
+          element.updated(new Map());
+        };
+        const surviving = input('Title');
+        surviving.focus();
+        hideSubtitle();
+        expect(element.shadowRoot.activeElement, 'a surviving control keeps focus').to.equal(surviving);
+        element.shadowRoot.prepend(...document.importNode(renderDom(element._renderField(element._fields[1], true)).body, true).childNodes);
+        element._session.draft(title, 'value', 'Tea');
+        input('Subtitle').focus();
+        hideSubtitle();
+        expect(element.shadowRoot.activeElement).to.equal(element.shadowRoot.querySelector('.ew-block-name'));
+      });
+    });
+
     it('projects model rich text cells so the session compares each as one field', async () => {
       response = () => Response.json([{
         ...model[0],

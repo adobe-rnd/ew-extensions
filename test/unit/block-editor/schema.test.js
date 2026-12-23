@@ -1,7 +1,50 @@
 import { expect } from '@esm-bundle/chai';
 import {
-  splitTokens, tokenKeys, hasToken, sameTokens, replaceTokens, validateValue,
+  splitTokens, tokenKeys, hasToken, sameTokens, replaceTokens, validateValue, evaluateCondition, projectModelConditions,
 } from '../../../tools/block-editor/schema.js';
+
+describe('block editor model conditions', () => {
+  const read = (values) => (name) => values[name] ?? '';
+
+  it('evaluates the supported JsonLogic operators as json-logic-js does', () => {
+    const values = read({ plan: 'team', count: '2', empty: '' });
+    expect([
+      { '==': [{ var: 'plan' }, 'team'] },
+      { '==': [{ var: 'count' }, 2] },
+      { '===': [{ var: 'count' }, 2] },
+      { '!=': [{ var: 'plan' }, 'solo'] },
+      { '!==': [{ var: 'count' }, '2'] },
+      { '!': { var: 'empty' } },
+      { '!!': [{ var: 'plan' }] },
+      { in: [{ var: 'plan' }, ['solo', 'team']] },
+      { in: ['ea', { var: 'plan' }] },
+      { and: [{ var: 'plan' }, { var: 'empty' }, 'never'] },
+      { or: [{ var: 'empty' }, { var: 'count' }] },
+      { '!!': [[]] },
+    ].map((rule) => evaluateCondition(rule, values))).to.deep.equal([
+      true, true, false, true, false, true, true, true, true, '', '2', false,
+    ]);
+  });
+
+  it('reads vars within the same item, hides dependents of hidden fields and lists controllers', () => {
+    const field = (name, value, condition, itemIndex) => ({
+      key: `${name}-${itemIndex}`, name, value, condition, itemIndex,
+    });
+    const fields = [
+      field('plan', 'team', undefined, 0), field('seats', '', { '==': [{ var: 'plan' }, 'team'] }, 0),
+      field('note', '', { '!!': { var: 'seats' } }, 0), field('always', '', { '!': { var: 'seats' } }, 0),
+      field('plan', 'solo', undefined, 1), field('seats', '5', { '==': [{ var: 'plan' }, 'team'] }, 1),
+      field('note', '', { '!!': { var: 'seats' } }, 1), field('always', '', { '!': { var: 'seats' } }, 1),
+      field('off', '', false, 1),
+    ];
+    const result = projectModelConditions(fields, ({ value }) => ` ${value} `);
+    expect(result.fields.filter(({ hidden }) => hidden).map(({ key }) => key))
+      .to.deep.equal(['note-0', 'seats-1', 'note-1', 'off-1']);
+    expect([...result.controllers].sort()).to.deep.equal(['plan-0', 'plan-1', 'seats-0', 'seats-1']);
+    const plain = [field('plan', 'x')];
+    expect(projectModelConditions(plain, () => '')).to.deep.equal({ fields: plain, controllers: new Set(), configured: false });
+  });
+});
 
 describe('block editor variant tokens', () => {
   it('splits, identifies and compares authored tokens like block names', () => {

@@ -46,6 +46,82 @@ export function replaceTokens(variant, remove = [], add = []) {
   return [...kept.values()].toSpliced(anchor ?? kept.size, 0, ...added.values()).join(', ');
 }
 
+// A small reduce instead of Map.groupBy (ES2024), which needs Safari 17.4+.
+export const groupBy = (items, keyOf) => items.reduce((groups, item) => {
+  const key = keyOf(item);
+  groups.set(key, [...(groups.get(key) ?? []), item]);
+  return groups;
+}, new Map());
+
+// UE `condition` is JsonLogic. EW evaluates this subset, with json-logic-js's meaning for each operator.
+export const CONDITION_OPERATORS = new Set(['var', '==', '===', '!=', '!==', '!', '!!', 'and', 'or', 'in']);
+const truthy = (value) => (Array.isArray(value) ? value.length > 0 : !!value);
+const argsOf = (rule, op) => [rule[op]].flat();
+
+/** The field names a condition reads; document.js has already rejected anything outside the subset. */
+export function conditionVars(rule) {
+  if (Array.isArray(rule)) return rule.flatMap(conditionVars);
+  if (!rule || typeof rule !== 'object') return [];
+  const [op] = Object.keys(rule);
+  return op === 'var' ? [argsOf(rule, op)[0]] : argsOf(rule, op).flatMap(conditionVars);
+}
+
+/* eslint-disable eqeqeq -- JsonLogic `==` and `!=` are JavaScript's loose comparisons. */
+const COMPARE = {
+  '==': (a, b) => a == b,
+  '===': (a, b) => a === b,
+  '!=': (a, b) => a != b,
+  '!==': (a, b) => a !== b,
+};
+/* eslint-enable eqeqeq */
+
+export function evaluateCondition(rule, read) {
+  if (Array.isArray(rule)) return rule.map((entry) => evaluateCondition(entry, read));
+  if (!rule || typeof rule !== 'object') return rule;
+  const [op] = Object.keys(rule);
+  const args = argsOf(rule, op);
+  if (op === 'var') return read(args[0]);
+  const values = args.map((arg) => evaluateCondition(arg, read));
+  if (COMPARE[op]) return COMPARE[op](values[0], values[1]);
+  if (op === '!') return !truthy(values[0]);
+  if (op === '!!') return truthy(values[0]);
+  if (op === 'in') return typeof values[1]?.includes === 'function' && values[1].includes(values[0]);
+  // `and` returns the first falsy value or the last one; `or` the first truthy value or the last one.
+  const stop = values.findIndex((value) => truthy(value) === (op === 'or'));
+  return values[stop === -1 ? values.length - 1 : stop];
+}
+
+/**
+ * Model fields with a `condition` show when it is true. A `var` reads the field with that name in the
+ * same item; a hidden field reads as empty, so its dependents hide with it unless the rule says otherwise.
+ */
+export function projectModelConditions(fields, valueOf) {
+  if (!fields.some((field) => field.condition !== undefined)) {
+    return { fields, controllers: new Set(), configured: false };
+  }
+  const scopes = groupBy(fields, (field) => field.itemIndex ?? -1);
+  const named = (field, name) => scopes.get(field.itemIndex ?? -1).find((other) => other.name === name);
+  const visible = new Map();
+  const isVisible = (field, path = new Set()) => {
+    if (field.condition === undefined || path.has(field)) return true;
+    if (!visible.has(field)) {
+      const read = (name) => {
+        const other = named(field, name);
+        return other && isVisible(other, new Set([...path, field])) ? String(valueOf(other) ?? '').trim() : '';
+      };
+      visible.set(field, truthy(evaluateCondition(field.condition, read)));
+    }
+    return visible.get(field);
+  };
+  const controllers = fields.flatMap((field) => (field.condition === undefined ? [] : conditionVars(field.condition)
+    .map((name) => named(field, name)?.key).filter(Boolean)));
+  return {
+    fields: fields.map((field) => (isVisible(field) ? field : { ...field, hidden: true })),
+    controllers: new Set(controllers),
+    configured: true,
+  };
+}
+
 /** Builds a variant group from `{ label, value }` choices, as read from a model's classes fields. */
 export function variantGroup(name, type, list) {
   const choices = new Map();
