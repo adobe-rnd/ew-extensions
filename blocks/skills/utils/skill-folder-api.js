@@ -21,7 +21,7 @@
  *     content-type allowlist includes markdown.
  */
 
-import { DA_ORIGIN, daFetch } from './da-fetch.js';
+import { DA_ORIGIN, daFetch, isHlx6 } from './da-fetch.js';
 import { isSafeId } from './sheet-utils.js';
 import { parseSkillIndexEntry } from './skill-frontmatter.js';
 
@@ -109,6 +109,8 @@ export async function readSkillFolderMd(org, site, skillId) {
   if (!id || !isSafeId(id)) return { text: '' };
   const path = buildBodyPath(org, site, id);
   try {
+    // Helix 6 can't store .md files.
+    if (await isHlx6(org, site)) return { text: '' };
     const resp = await daFetch(`${DA_ORIGIN}/source${path}`);
     if (!resp.ok) return { text: '', status: resp.status };
     return { text: await resp.text(), status: resp.status };

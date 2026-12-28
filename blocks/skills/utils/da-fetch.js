@@ -7,8 +7,10 @@
  */
 
 const AEM_ORIGIN = 'https://admin.hlx.page';
+export const AEM_API = 'https://api.aem.live';
 
 const TOKEN_URL_PREFIXES = [
+  `${AEM_API}/`,
   'https://admin.da.live',
   'https://stage-admin.da.live',
   'http://localhost:8787',
@@ -100,4 +102,27 @@ export async function daFetch(url, opts = {}) {
   }
 
   return resp;
+}
+
+const siteTypes = {};
+
+/**
+ * Whether a site is on Helix 6, where AEM_API replaces DA admin. Rejects when
+ * the ping fails: the site type is unknown then, so callers must not fall back
+ * to DA admin. A failed ping is not kept; the next call asks again.
+ * @param {string} org
+ * @param {string} site
+ * @returns {Promise<boolean>}
+ */
+export function isHlx6(org, site) {
+  const key = `${org}/${site}`;
+  siteTypes[key] ??= fetch(`${AEM_ORIGIN}/ping/${key}`).then((resp) => {
+    // A site without a site config answers 404.
+    if (!resp.ok && resp.status !== 404) throw new Error(`Could not detect the site type (${resp.status})`);
+    return !!resp.headers?.get('x-api-upgrade-available');
+  }).catch((err) => {
+    delete siteTypes[key];
+    throw err;
+  });
+  return siteTypes[key];
 }
