@@ -6,7 +6,9 @@
  * adapted for nx2 imports and the skills-editor naming convention.
  */
 
-import { DA_ORIGIN, daFetch, getToken, waitForImsToken } from './utils/da-fetch.js';
+import {
+  AEM_API, DA_ORIGIN, daFetch, getToken, isHlx6, waitForImsToken,
+} from './utils/da-fetch.js';
 import { parseSheetBoolean, normaliseRowKey, isSafeId, isSafeSubPath } from './utils/sheet-utils.js';
 import { parseFrontmatter } from './utils/skill-frontmatter.js';
 import { EW_COWORKER_FLAG } from './constants.js';
@@ -140,6 +142,30 @@ export function clearSuggestionSession() {
 
 // ─── config sheet helpers ───────────────────────────────────────────────────
 
+function hlx6SiteUrl(org, site) {
+  return `${AEM_API}/${org}/sites/${site}`;
+}
+
+function hlx6ConfigUrl(org, site) {
+  return `${hlx6SiteUrl(org, site)}/config/editor/da.json`;
+}
+
+// Helix 6 keeps the config as { sheet: rows[] }; the editor works on DA's sheet
+// JSON. A config in any other shape reads as empty, and loadConfigForWrite
+// refuses to write over an empty config.
+function rowsToSheets(config) {
+  const names = Object.keys(config);
+  if (!names.every((name) => Array.isArray(config[name]))) return {};
+  const sheets = names.map((name) => [name, { total: config[name].length, data: config[name] }]);
+  return { ...Object.fromEntries(sheets), ':names': names, ':type': 'multi-sheet' };
+}
+
+function sheetsToRows(cfg) {
+  return Object.fromEntries(Object.entries(cfg)
+    .filter(([name]) => !name.startsWith(':'))
+    .map(([name, sheet]) => [name, sheet.data]));
+}
+
 function rowEnabledState(row, defaultEnabled = true) {
   if (!row || typeof row !== 'object') return defaultEnabled;
   const explicitEnabled = parseSheetBoolean(row.enabled);
@@ -168,11 +194,20 @@ function syncConfigMeta(cfg) {
 export async function saveDaConfig(org, site, fullConfig) {
   const sheets = Object.keys(fullConfig || {}).filter((k) => !k.startsWith(':'));
   if (!sheets.length) return { ok: false, status: 0, error: 'Refusing to save an empty site config' };
-  syncConfigMeta(fullConfig);
-  const path = site ? `${org}/${site}` : org;
-  const body = new FormData();
-  body.append('config', JSON.stringify(fullConfig));
-  const resp = await daFetch(`${DA_ORIGIN}/config/${path}/`, { method: 'POST', body });
+  let resp;
+  if (site && await isHlx6(org, site)) {
+    resp = await daFetch(hlx6ConfigUrl(org, site), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(sheetsToRows(fullConfig)),
+    });
+  } else {
+    syncConfigMeta(fullConfig);
+    const path = site ? `${org}/${site}` : org;
+    const body = new FormData();
+    body.append('config', JSON.stringify(fullConfig));
+    resp = await daFetch(`${DA_ORIGIN}/config/${path}/`, { method: 'POST', body });
+  }
   if (resp.ok) invalidateConfigCache(org, site);
   return { ok: resp.ok, status: resp.status };
 }
@@ -262,10 +297,11 @@ export async function fetchDaConfigSheets(org, site, options = {}) {
   }
 
   const path = site ? `${org}/${site}` : org;
-  const url = `${DA_ORIGIN}/config/${path}/`;
   const promise = (async () => {
     try {
-      const resp = await daFetch(url);
+      // The org config has no Helix 6 store yet.
+      const hlx6 = site && await isHlx6(org, site);
+      const resp = await daFetch(hlx6 ? hlx6ConfigUrl(org, site) : `${DA_ORIGIN}/config/${path}/`);
       if (resp.status === 401) return { ...AUTH_FAIL };
       // A 404 may be a config that exists but hasn't propagated yet: report
       // it as missing (readers see empty, writers refuse), never create one.
@@ -283,7 +319,7 @@ export async function fetchDaConfigSheets(org, site, options = {}) {
         };
       }
 
-      const json = await resp.json();
+      const json = hlx6 ? rowsToSheets(await resp.json()) : await resp.json();
       const mcpRows = json?.['mcp-servers']?.data || [];
       const servers = {};
       const serverHeaders = {};
@@ -420,6 +456,8 @@ async function deleteSheetRow(org, site, sheetName, matchFn, label = 'row') {
 }
 
 // ─── skills CRUD (config sheet + .md file) ──────────────────────────────────
+// Helix 6 can't store .md files, so a skill there is only its config row and
+// the .md helpers below have nothing to do.
 
 const SKILLS_SHEET = 'skills';
 
@@ -474,6 +512,7 @@ async function loadSkillsFromMdFiles(org, site) {
   const folder = `/${org}/${site}/.da/skills`;
   const promise = (async () => {
     try {
+      if (await isHlx6(org, site)) return {};
       const resp = await daFetch(`${DA_ORIGIN}/list${folder}`);
       if (!resp.ok) return {};
       const payload = await resp.json();
@@ -1280,6 +1319,7 @@ export async function writeSkillMdFile(org, site, skillId, markdown) {
   const body = new FormData();
   body.append('data', blob, `${id}.md`);
   try {
+    if (await isHlx6(org, site)) return { ok: true };
     const resp = await daFetch(`${DA_ORIGIN}/source${path}`, { method: 'PUT', body });
     if (resp.ok) invalidateSkillMdCache(org, site);
     return { ok: resp.ok, status: resp.status };
@@ -1294,6 +1334,7 @@ export async function readSkillMdFile(org, site, skillId) {
   if (!id || !isSafeId(id)) return { text: '' };
   const path = `/${org}/${site}/.da/skills/${id}.md`;
   try {
+    if (await isHlx6(org, site)) return { text: '' };
     const resp = await daFetch(`${DA_ORIGIN}/source${path}`);
     if (!resp.ok) return { text: '' };
     return { text: await resp.text() };
@@ -1307,6 +1348,7 @@ export async function deleteSkillMdFile(org, site, skillId) {
   if (!isSafeId(id)) return { ok: false, error: 'Invalid skill id' };
   const path = `/${org}/${site}/.da/skills/${id}.md`;
   try {
+    if (await isHlx6(org, site)) return { ok: true };
     const resp = await daFetch(`${DA_ORIGIN}/source${path}`, { method: 'DELETE' });
     // 404 means the file never existed — treat as success so callers don't error
     const ok = resp.ok || resp.status === 404;
@@ -1889,8 +1931,10 @@ export async function fetchMarketplacePluginSkills({ sourceOwner, sourceRepo, so
 // Unlike fetchSkillsPermission (which fails OPEN/optimistic for a soft
 // write-affordance hint), this is a security gate, so it fails CLOSED: any
 // non-2xx, missing header, or error resolves to `false` (not authorized).
+// Helix 6 doesn't report config permissions, so it's `false` there too.
 export async function canWriteConfig(org, site) {
   try {
+    if (await isHlx6(org, site)) return false;
     const resp = await daFetch(`${DA_ORIGIN}/config/${org}/${site}/`);
     if (!resp.ok) return false;
     const actions = resp.headers?.get('x-da-actions') || '';
@@ -2174,10 +2218,18 @@ export async function uninstallPlugin(ref) {
 
 const AGENTS_PATH = '.da/agents';
 
+async function siteSourceUrl(org, site, path) {
+  return await isHlx6(org, site)
+    ? `${hlx6SiteUrl(org, site)}/source/${path}`
+    : `${DA_ORIGIN}/source/${org}/${site}/${path}`;
+}
+
 export async function loadAgentPresets(org, site) {
   const out = [];
   try {
-    const listResp = await daFetch(`${DA_ORIGIN}/list/${org}/${site}/${AGENTS_PATH}`);
+    const listResp = await daFetch(await isHlx6(org, site)
+      ? `${hlx6SiteUrl(org, site)}/source/${AGENTS_PATH}/`
+      : `${DA_ORIGIN}/list/${org}/${site}/${AGENTS_PATH}`);
     if (!listResp.ok) return out;
     const json = await listResp.json().catch(() => null);
     if (!Array.isArray(json)) return out;
@@ -2186,7 +2238,7 @@ export async function loadAgentPresets(org, site) {
       const id = (item.name || '').replace(/\.json$/i, '');
       if (!id) return;
       try {
-        const src = await daFetch(`${DA_ORIGIN}/source${item.path}`);
+        const src = await daFetch(await siteSourceUrl(org, site, `${AGENTS_PATH}/${id}.json`));
         if (!src.ok) return;
         const preset = JSON.parse(await src.text());
         if (preset && typeof preset === 'object') {
@@ -2206,15 +2258,14 @@ export async function saveAgentPresetFile(org, site, agentId, preset) {
   const id = String(agentId || '').trim().replace(/\.json$/i, '');
   if (!id) return { ok: false, error: 'Agent id required' };
   if (!isSafeId(id)) return { ok: false, error: 'Invalid agent id' };
-  const path = `/${org}/${site}/${AGENTS_PATH}/${id}.json`;
+  const file = new Blob([JSON.stringify(preset, null, 2)], { type: 'application/json' });
   const body = new FormData();
-  body.append(
-    'data',
-    new Blob([JSON.stringify(preset, null, 2)], { type: 'application/json' }),
-    `${id}.json`,
-  );
+  body.append('data', file, `${id}.json`);
   try {
-    const resp = await daFetch(`${DA_ORIGIN}/source${path}`, { method: 'POST', body });
+    const url = await siteSourceUrl(org, site, `${AGENTS_PATH}/${id}.json`);
+    const resp = await daFetch(url, await isHlx6(org, site)
+      ? { method: 'PUT', body: file }
+      : { method: 'POST', body });
     return resp.ok ? { ok: true, status: resp.status } : { ok: false, error: `Save failed (${resp.status})` };
   } catch (err) {
     return { ok: false, error: String(err?.message ?? err) };
@@ -2225,9 +2276,9 @@ export async function deleteAgentPresetFile(org, site, agentId) {
   const id = String(agentId || '').trim().replace(/\.json$/i, '');
   if (!id) return { ok: false, error: 'Agent id required' };
   if (!isSafeId(id)) return { ok: false, error: 'Invalid agent id' };
-  const path = `/${org}/${site}/${AGENTS_PATH}/${id}.json`;
   try {
-    const resp = await daFetch(`${DA_ORIGIN}/source${path}`, { method: 'DELETE' });
+    const url = await siteSourceUrl(org, site, `${AGENTS_PATH}/${id}.json`);
+    const resp = await daFetch(url, { method: 'DELETE' });
     const ok = resp.ok || resp.status === 404;
     return ok ? { ok: true } : { ok: false, error: `Delete failed (${resp.status})` };
   } catch (err) {
@@ -2265,6 +2316,7 @@ export function parseActionsHasWrite(actionsHeader) {
  */
 export async function fetchSkillsPermission(org, site) {
   try {
+    if (await isHlx6(org, site)) return true; // doesn't report config permissions
     const resp = await daFetch(`${DA_ORIGIN}/source/${org}/${site}/.da/skills/`, { method: 'HEAD' });
     if (!resp.ok) return true; // non-2xx: optimistic, header won't be reliable
     const actions = resp.headers?.get('x-da-actions') || '';
@@ -2284,7 +2336,7 @@ export async function fetchSiteSourceText(org, site, pathUnderSite) {
   if (!p) return { error: 'Path required' };
   if (!isSafeSubPath(p)) return { error: 'Invalid path' };
   try {
-    const resp = await daFetch(`${DA_ORIGIN}/source/${org}/${site}/${p}`);
+    const resp = await daFetch(await siteSourceUrl(org, site, p));
     if (resp.status === 404) return { text: '' };
     if (!resp.ok) return { error: `HTTP ${resp.status}` };
     return { text: await resp.text() };

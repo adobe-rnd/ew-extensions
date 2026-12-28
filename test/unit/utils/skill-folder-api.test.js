@@ -97,6 +97,7 @@ describe('writeSkillFolderMd', () => {
 describe('readSkillFolderMd', () => {
   it('GETs skill.md and returns text', async () => {
     fetchHandler = ({ url, method }) => {
+      if (url.includes('/ping/')) return mockResponse();
       expect(method).to.equal('GET');
       expect(url).to.include(`/source/${ORG}/${SITE}/.da/skills/foo/skill.md`);
       return mockResponse({ status: 200, body: '---\nname: foo\n---\n\nbody' });
